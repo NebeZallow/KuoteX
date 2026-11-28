@@ -76,6 +76,13 @@ android {
   testOptions { unitTests { isIncludeAndroidResources = true } }
 }
 
+// Forked JVM test workers (Robolectric sandboxes) need more than Gradle's 512m
+// default heap; without this, unit-test runs OOM on memory-constrained cloud
+// containers right after the build itself succeeds.
+tasks.withType<Test>().configureEach {
+  maxHeapSize = "2g"
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {
