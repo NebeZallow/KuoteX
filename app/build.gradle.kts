@@ -43,11 +43,25 @@ android {
       isMinifyEnabled = false
       buildConfigField("boolean", "E2E_STRICT_MODE", "true")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      // Attach the upload keystore only when the store file and credentials are actually
+      // available; otherwise produce an unsigned release APK instead of failing the build.
+      val releaseKeystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val hasReleaseCredentials = file(releaseKeystorePath).exists() &&
+        !System.getenv("STORE_PASSWORD").isNullOrBlank() &&
+        !System.getenv("KEY_PASSWORD").isNullOrBlank()
+      if (hasReleaseCredentials) {
+        signingConfig = signingConfigs.getByName("release")
+      }
     }
     debug {
       buildConfigField("boolean", "E2E_STRICT_MODE", "false")
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // debug.keystore is gitignored and therefore absent on fresh clones in cloud build
+      // environments such as Google AI Studio. Use the custom config only when the file
+      // exists (stable signatures across local machines); otherwise let AGP fall back to
+      // its auto-generated default debug keystore so `assembleDebug` always succeeds.
+      if (file("${rootDir}/debug.keystore").exists()) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {
