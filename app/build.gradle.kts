@@ -73,7 +73,16 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Robolectric/Roborazzi fork a dedicated test JVM for testDebugUnitTest.
+      // Bound its heap so tests cannot exhaust memory in constrained cloud
+      // containers (12 GB / no swap), while still giving Robolectric more
+      // headroom than Gradle's 512m default.
+      all { it.maxHeapSize = "1536m" }
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
