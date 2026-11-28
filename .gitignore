@@ -1,5 +1,6 @@
 *.iml
 /.gradle
+/oracleJdk-27/
 .kotlin
 /local.properties
 /.idea/caches
