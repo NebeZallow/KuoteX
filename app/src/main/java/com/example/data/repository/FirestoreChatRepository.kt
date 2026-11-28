@@ -18,6 +18,7 @@ import com.example.ui.Draft
 import com.example.ui.Message
 import com.example.data.FirestoreClientProvider
 import com.example.data.OperationType
+import com.example.data.UserPreferencesRepository
 import com.example.data.handleFirestoreError
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -33,7 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -139,7 +142,8 @@ class FirestoreChatRepositoryImpl(
     private val firestoreProvider: () -> FirebaseFirestore? = { FirestoreClientProvider.getFirestoreOrNull() },
     private val signalProtocolManager: SignalProtocolManager? = null,
     private val e2eKeyExchangeRepository: E2EKeyExchangeRepository? = null,
-    private val groupSessionManager: GroupSessionManager? = null
+    private val groupSessionManager: GroupSessionManager? = null,
+    private val userPreferencesRepository: UserPreferencesRepository? = null
 ) : FirestoreChatRepository {
 
     private val repositoryScope = CoroutineScope(Dispatchers.IO)
@@ -595,15 +599,17 @@ class FirestoreChatRepositoryImpl(
     }
 
     override fun observeMessagesRealtime(chatId: String): Flow<List<Message>> = callbackFlow {
+        // Offline-first: immediately stream locally cached Room messages so full history is
+        // available instantly while offline or before Firestore delivers network updates.
+        val localCacheJob = launch {
+            messageDao.getMessagesForChat(chatId).collect { cachedList ->
+                trySend(cachedList.map { decryptMessage(it) })
+            }
+        }
+
         val db = getFirestore()
         if (db == null) {
-            // If Firestore is offline, flow local Room messages
-            val sub = repositoryScope.launch {
-                messageDao.getMessagesForChat(chatId).collect { list ->
-                    trySend(list.map { decryptMessage(it) })
-                }
-            }
-            awaitClose { sub.cancel() }
+            awaitClose { localCacheJob.cancel() }
             return@callbackFlow
         }
 
@@ -616,6 +622,7 @@ class FirestoreChatRepositoryImpl(
                 .orderBy("timestamp", Query.Direction.ASCENDING)
                 .addSnapshotListener { snapshot, error ->
                     if (error != null) {
+                        // Room cache stream stays active even if Firestore listener errors or is offline.
                         handleFirestoreError(error, OperationType.LIST, pathForMessages)
                         return@addSnapshotListener
                     }
@@ -625,7 +632,7 @@ class FirestoreChatRepositoryImpl(
                             parseMessageDocument(doc, chatId)
                         }
 
-                        // Decrypt remote Signal envelopes on Dispatchers.IO before emitting/caching
+                        // Decrypt remote Signal envelopes on Dispatchers.IO before caching/emitting
                         repositoryScope.launch {
                             val currentUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty()
                             var needsOtpReplenish = false
@@ -683,18 +690,30 @@ class FirestoreChatRepositoryImpl(
                                 }
                             }
 
-                            for (msg in decryptedMessages) {
-                                if (msg.id in failedOwnGroupMessages) continue
-                                val encrypted = msg.copy(
-                                    text = CryptoManager.encrypt(msg.text),
-                                    audioPath = msg.audioPath?.let { CryptoManager.encrypt(it) },
-                                    mediaPath = msg.mediaPath?.let { CryptoManager.encrypt(it) },
-                                    documentData = msg.documentData?.let { CryptoManager.encrypt(it) }
-                                )
-                                messageDao.insertMessage(encrypted)
+                            val cacheEnabled = userPreferencesRepository?.offlineMessageCacheEnabled?.firstOrNull() ?: true
+                            if (cacheEnabled) {
+                                val toPersist = decryptedMessages
+                                    .filterNot { it.id in failedOwnGroupMessages }
+                                    .map { msg ->
+                                        msg.copy(
+                                            text = CryptoManager.encrypt(msg.text),
+                                            audioPath = msg.audioPath?.let { CryptoManager.encrypt(it) },
+                                            mediaPath = msg.mediaPath?.let { CryptoManager.encrypt(it) },
+                                            documentData = msg.documentData?.let { CryptoManager.encrypt(it) }
+                                        )
+                                    }
+                                if (toPersist.isNotEmpty()) {
+                                    messageDao.insertMessages(toPersist)
+                                    val maxPerChat = userPreferencesRepository?.maxCachedMessagesPerChat?.firstOrNull()
+                                        ?: UserPreferencesRepository.DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT
+                                    if (maxPerChat > 0) {
+                                        messageDao.trimChatMessageCache(chatId, maxPerChat)
+                                    }
+                                }
+                                userPreferencesRepository?.recordChatCacheSync(chatId)
+                            } else {
+                                trySend(decryptedMessages)
                             }
-
-                            trySend(decryptedMessages)
                         }
                     }
                 }
@@ -703,6 +722,7 @@ class FirestoreChatRepositoryImpl(
         }
 
         awaitClose {
+            localCacheJob.cancel()
             listener?.remove()
         }
     }.flowOn(Dispatchers.IO)
@@ -733,12 +753,16 @@ class FirestoreChatRepositoryImpl(
     }
 
     override fun observeUserChatsRealtime(userId: String): Flow<List<Chat>> = callbackFlow {
+        // Offline-first: emit locally cached Room chats immediately
+        val localChatsJob = launch {
+            chatDao.getAllChats().collect { cachedChats ->
+                trySend(cachedChats)
+            }
+        }
+
         val db = getFirestore()
         if (db == null) {
-            val sub = repositoryScope.launch {
-                chatDao.getAllChats().collect { trySend(it) }
-            }
-            awaitClose { sub.cancel() }
+            awaitClose { localChatsJob.cancel() }
             return@callbackFlow
         }
 
@@ -775,7 +799,7 @@ class FirestoreChatRepositoryImpl(
                             )
                         }
 
-                        // Persist to local Room
+                        // Persist to local Room; localChatsJob automatically emits updated list
                         repositoryScope.launch {
                             for (chat in chats) {
                                 val existing = chatDao.getChatById(chat.id)
@@ -790,8 +814,6 @@ class FirestoreChatRepositoryImpl(
                                 }
                             }
                         }
-
-                        trySend(chats)
                     }
                 }
         } catch (e: Exception) {
@@ -799,6 +821,7 @@ class FirestoreChatRepositoryImpl(
         }
 
         awaitClose {
+            localChatsJob.cancel()
             listener?.remove()
         }
     }.flowOn(Dispatchers.IO)
@@ -1082,7 +1105,9 @@ class FirestoreChatRepositoryImpl(
     }
 
     override fun getLocalMessages(chatId: String): Flow<List<Message>> {
-        return messageDao.getMessagesForChat(chatId).flowOn(Dispatchers.IO)
+        return messageDao.getMessagesForChat(chatId)
+            .map { list -> list.map { decryptMessage(it) } }
+            .flowOn(Dispatchers.IO)
     }
 
     override fun getLocalChats(): Flow<List<Chat>> {

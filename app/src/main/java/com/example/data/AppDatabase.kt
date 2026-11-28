@@ -147,6 +147,24 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: Message)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessages(messages: List<Message>)
+
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND senderId != 'system_sync' ORDER BY timestamp ASC")
+    suspend fun getCachedMessagesForChatSync(chatId: String): List<Message>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE senderId != 'system_sync'")
+    fun observeTotalCachedMessageCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE senderId != 'system_sync'")
+    suspend fun getTotalCachedMessageCount(): Int
+
+    @Query("DELETE FROM messages WHERE chatId = :chatId AND id NOT IN (SELECT id FROM messages WHERE chatId = :chatId AND senderId != 'system_sync' ORDER BY timestamp DESC LIMIT :keepLimit)")
+    suspend fun trimChatMessageCache(chatId: String, keepLimit: Int)
+
+    @Query("DELETE FROM messages")
+    suspend fun clearAllCachedMessages()
+
     @Query("UPDATE messages SET reaction = :reaction WHERE id = :messageId")
     suspend fun updateReaction(messageId: String, reaction: String)
 
@@ -525,15 +543,16 @@ class MessengerRepository(
     fun saveDarkThemeEnabled(enabled: Boolean) = sharedPrefs.edit().putBoolean("dark_theme", enabled).apply()
 
     suspend fun handleNewMessage(event: InboundEvent.NewMessage, currentActiveChatId: String?) {
-        // Save the message
+        // Save the message encrypted at rest in Room cache
         val message = Message(
             id = event.messageId,
             chatId = event.chatId,
             senderId = event.senderId,
             text = event.text,
-            timestamp = event.timestamp
+            timestamp = event.timestamp,
+            isDelivered = true
         )
-        messageDao.insertMessage(message)
+        insertMessage(message)
 
         // Update the chat
         val chat = chatDao.getChatById(event.chatId)
@@ -582,10 +601,63 @@ class MessengerRepository(
     fun getChatTagsEnabled(): Boolean = sharedPrefs.getBoolean("chat_tags_enabled", true)
     fun saveChatTagsEnabled(enabled: Boolean) = sharedPrefs.edit().putBoolean("chat_tags_enabled", enabled).apply()
 
-    fun getMessages(chatId: String) = messageDao.getMessagesForChat(chatId).map { list -> list.map { it.copy(text = CryptoManager.decrypt(it.text), audioPath = it.audioPath?.let { p -> CryptoManager.decrypt(p) }, mediaPath = it.mediaPath?.let { p -> CryptoManager.decrypt(p) }, documentData = it.documentData?.let { p -> CryptoManager.decrypt(p) }) } }
-    fun getPagedMessages(chatId: String, limit: Int) = messageDao.getRecentMessagesForChat(chatId, limit).map { list -> list.map { it.copy(text = CryptoManager.decrypt(it.text), audioPath = it.audioPath?.let { p -> CryptoManager.decrypt(p) }, mediaPath = it.mediaPath?.let { p -> CryptoManager.decrypt(p) }, documentData = it.documentData?.let { p -> CryptoManager.decrypt(p) }) } }
+    private fun encryptMessageForCache(message: Message): Message {
+        return message.copy(
+            text = CryptoManager.encrypt(message.text),
+            audioPath = message.audioPath?.let { CryptoManager.encrypt(it) },
+            mediaPath = message.mediaPath?.let { CryptoManager.encrypt(it) },
+            documentData = message.documentData?.let { CryptoManager.encrypt(it) }
+        )
+    }
+
+    private fun decryptMessageFromCache(message: Message): Message {
+        return message.copy(
+            text = CryptoManager.decrypt(message.text),
+            audioPath = message.audioPath?.let { CryptoManager.decrypt(it) },
+            mediaPath = message.mediaPath?.let { CryptoManager.decrypt(it) },
+            documentData = message.documentData?.let { CryptoManager.decrypt(it) }
+        )
+    }
+
+    fun getMessages(chatId: String): Flow<List<Message>> =
+        messageDao.getMessagesForChat(chatId).map { list -> list.map(::decryptMessageFromCache) }
+
+    fun getPagedMessages(chatId: String, limit: Int): Flow<List<Message>> =
+        messageDao.getRecentMessagesForChat(chatId, limit).map { list -> list.map(::decryptMessageFromCache) }
+
     fun getMessageCountForChat(chatId: String): Flow<Int> = messageDao.getMessageCountForChat(chatId)
-    suspend fun getMessagesPage(chatId: String, limit: Int, offset: Int): List<Message> = messageDao.getMessagesPage(chatId, limit, offset).map { it.copy(text = CryptoManager.decrypt(it.text), audioPath = it.audioPath?.let { p -> CryptoManager.decrypt(p) }, mediaPath = it.mediaPath?.let { p -> CryptoManager.decrypt(p) }, documentData = it.documentData?.let { p -> CryptoManager.decrypt(p) }) }
+
+    suspend fun getMessagesPage(chatId: String, limit: Int, offset: Int): List<Message> =
+        messageDao.getMessagesPage(chatId, limit, offset).map(::decryptMessageFromCache)
+
+    suspend fun getCachedMessagesSync(chatId: String): List<Message> =
+        messageDao.getCachedMessagesForChatSync(chatId).map(::decryptMessageFromCache)
+
+    fun observeTotalCachedMessageCount(): Flow<Int> = messageDao.observeTotalCachedMessageCount()
+
+    suspend fun getTotalCachedMessageCount(): Int = messageDao.getTotalCachedMessageCount()
+
+    suspend fun cacheMessages(messages: List<Message>, maxPerChat: Int = 0) {
+        if (messages.isEmpty()) return
+        messageDao.insertMessages(messages.map(::encryptMessageForCache))
+        if (maxPerChat > 0) {
+            messages.map { it.chatId }.distinct().forEach { chatId ->
+                if (chatId.isNotBlank()) {
+                    messageDao.trimChatMessageCache(chatId, maxPerChat)
+                }
+            }
+        }
+    }
+
+    suspend fun trimChatCache(chatId: String, maxPerChat: Int) {
+        if (maxPerChat > 0 && chatId.isNotBlank()) {
+            messageDao.trimChatMessageCache(chatId, maxPerChat)
+        }
+    }
+
+    suspend fun clearAllCachedMessages() {
+        messageDao.clearAllCachedMessages()
+    }
     
     suspend fun getDraft(chatId: String) = draftDao.getDraft(chatId)
 
@@ -606,7 +678,7 @@ class MessengerRepository(
     suspend fun updateChatTitle(chatId: String, title: String) = chatDao.updateChatTitle(chatId, title)
     suspend fun updateContactStatus(chatId: String, isContact: Boolean) = chatDao.updateContactStatus(chatId, isContact)
     suspend fun updateActionMenuDismissed(chatId: String, isDismissed: Boolean) = chatDao.updateActionMenuDismissed(chatId, isDismissed)
-    suspend fun insertMessage(message: Message) = messageDao.insertMessage(message.copy(text = CryptoManager.encrypt(message.text), audioPath = message.audioPath?.let { CryptoManager.encrypt(it) }, mediaPath = message.mediaPath?.let { CryptoManager.encrypt(it) }, documentData = message.documentData?.let { CryptoManager.encrypt(it) }))
+    suspend fun insertMessage(message: Message) = messageDao.insertMessage(encryptMessageForCache(message))
     
     suspend fun insertMessageAndUpdateChat(message: Message, plainText: String, senderName: String? = null) {
         insertMessage(message)

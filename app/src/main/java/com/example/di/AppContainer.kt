@@ -127,7 +127,8 @@ class DefaultAppContainer(override val context: Context) : AppContainer {
             firestoreProvider = { com.example.data.FirestoreClientProvider.getFirestore(context) },
             signalProtocolManager = createSignalProtocolManager(),
             e2eKeyExchangeRepository = e2eKeyExchangeRepository,
-            groupSessionManager = groupSessionManager
+            groupSessionManager = groupSessionManager,
+            userPreferencesRepository = userPreferencesRepository
         )
     }
 

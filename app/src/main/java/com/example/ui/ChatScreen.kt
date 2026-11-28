@@ -174,6 +174,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
     val chatQueuedCount by viewModel.getQueuedCountForChat(chatId).collectAsStateWithLifecycle(initialValue = 0)
     val isSyncingQueue by viewModel.isSyncingQueue.collectAsStateWithLifecycle()
+    val chatLastSyncTime by viewModel.observeChatLastSyncTime(chatId).collectAsStateWithLifecycle(initialValue = null)
     var replyingToMessage by remember { mutableStateOf<Message?>(null) }
     var customQuoteText by remember { mutableStateOf<String?>(null) }
     var isFragmentQuote by remember { mutableStateOf(false) }
@@ -2942,6 +2943,87 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                         )
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = connectionStatus == ConnectionStatus.OFFLINE || chatQueuedCount > 0,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_offline_cache_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (connectionStatus == ConnectionStatus.OFFLINE) {
+                                Icons.Outlined.CloudOff
+                            } else {
+                                Icons.Filled.Schedule
+                            },
+                            contentDescription = "Статус офлайн-кэша",
+                            tint = if (connectionStatus == ConnectionStatus.OFFLINE) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            val titleText = when {
+                                connectionStatus == ConnectionStatus.OFFLINE && totalMessageCount > 0 ->
+                                    "Офлайн-режим • Кэш: $totalMessageCount сообщ."
+                                connectionStatus == ConnectionStatus.OFFLINE ->
+                                    "Офлайн-режим • История из локального кэша"
+                                isSyncingQueue ->
+                                    "Отправка отложенных сообщений ($chatQueuedCount)..."
+                                else ->
+                                    "Ожидает отправки: $chatQueuedCount"
+                            }
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val subtitleText = buildString {
+                                if (connectionStatus == ConnectionStatus.OFFLINE && chatQueuedCount > 0) {
+                                    append("В очереди на отправку: $chatQueuedCount")
+                                }
+                                chatLastSyncTime?.takeIf { it > 0L }?.let { ts ->
+                                    if (isNotEmpty()) append(" • ")
+                                    append("Синхр.: ${formatTime(ts)}")
+                                }
+                            }
+                            if (subtitleText.isNotBlank()) {
+                                Text(
+                                    text = subtitleText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (connectionStatus != ConnectionStatus.OFFLINE && chatQueuedCount > 0 && !isSyncingQueue) {
+                            TextButton(
+                                onClick = { viewModel.retrySyncQueue() },
+                                modifier = Modifier.testTag("chat_retry_sync_button")
+                            ) {
+                                Text("Отправить")
+                            }
+                        }
                     }
                 }
             }

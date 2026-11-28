@@ -143,7 +143,8 @@ val repositoryModule = module {
             firestoreProvider = { get<com.google.firebase.firestore.FirebaseFirestore>() },
             signalProtocolManager = SignalProtocolManager(androidContext()),
             e2eKeyExchangeRepository = get(),
-            groupSessionManager = get()
+            groupSessionManager = get(),
+            userPreferencesRepository = get()
         )
     }
     single<ChatDataRepository> {

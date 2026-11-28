@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -39,10 +40,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -307,6 +310,120 @@ fun SettingsStorageScreen(viewModel: AppViewModel, navController: NavController)
                         supportingContent = { Text("Фото, Видео (15 MB), Файлы (3 MB)") },
                         trailingContent = { Switch(checked = roamingEnabled, onCheckedChange = { roamingEnabled = it }) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            val offlineCacheEnabled by viewModel.offlineMessageCacheEnabled.collectAsStateWithLifecycle()
+            val maxCachedPerChat by viewModel.maxCachedMessagesPerChat.collectAsStateWithLifecycle()
+            val cachedMessageCount by viewModel.totalCachedMessagesCount.collectAsStateWithLifecycle()
+            var showClearMessageCacheDialog by remember { mutableStateOf(false) }
+
+            if (showClearMessageCacheDialog) {
+                AlertDialog(
+                    onDismissRequest = { showClearMessageCacheDialog = false },
+                    title = { Text("Очистить кэш сообщений?") },
+                    text = {
+                        Text("Удалить $cachedMessageCount локально кэшированных сообщений? История чатов будет недоступна офлайн до следующей синхронизации.")
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                viewModel.clearOfflineMessageCache(null)
+                                showClearMessageCacheDialog = false
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Локальный кэш сообщений очищен")
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.testTag("confirm_clear_message_cache_button")
+                        ) {
+                            Text("Очистить")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showClearMessageCacheDialog = false }) {
+                            Text("Отмена")
+                        }
+                    }
+                )
+            }
+
+            Text(
+                text = "Офлайн-кэш сообщений",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp)
+            )
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Сохранять историю офлайн") },
+                        supportingContent = {
+                            Text("В кэше: $cachedMessageCount сообщ. (Room + DataStore)")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = offlineCacheEnabled,
+                                onCheckedChange = { viewModel.setOfflineMessageCacheEnabled(it) },
+                                modifier = Modifier.testTag("offline_message_cache_switch")
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                    val limitOptions = listOf(100 to "100", 500 to "500", 2000 to "2000", 0 to "Без лимита")
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text(
+                            text = "Лимит сообщений на чат",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            limitOptions.forEach { (limitVal, label) ->
+                                FilterChip(
+                                    selected = maxCachedPerChat == limitVal,
+                                    onClick = { viewModel.setMaxCachedMessagesPerChat(limitVal) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("cache_limit_chip_$limitVal")
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                "Очистить кэш сообщений",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        supportingContent = { Text("Удалит сохранённую офлайн-историю") },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier
+                            .clickable(enabled = cachedMessageCount > 0) {
+                                showClearMessageCacheDialog = true
+                            }
+                            .testTag("clear_offline_message_cache_item")
                     )
                 }
             }

@@ -22,6 +22,8 @@ import com.example.data.FirebaseMessageSyncManager
 import com.example.data.FirestoreClientProvider
 import com.example.data.OperationType
 import com.example.data.SecureDatabaseHelper
+import com.example.data.UserPreferencesRepository
+import com.example.data.dataStore
 import com.example.data.handleFirestoreError
 import com.example.data.repository.FirestoreChatRepositoryImpl
 import com.example.ui.Chat
@@ -172,6 +174,11 @@ class FirestoreBackgroundSyncWorker(
                 firestoreProvider = { firestore }
             )
 
+            val userPrefs = UserPreferencesRepository(applicationContext.dataStore)
+            val cacheEnabled = runCatching { userPrefs.offlineMessageCacheEnabled.first() }.getOrDefault(true)
+            val maxCachedPerChat = runCatching { userPrefs.maxCachedMessagesPerChat.first() }
+                .getOrDefault(UserPreferencesRepository.DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT)
+
             // 1. Sync pending offline queued messages to Firestore & Firebase
             try {
                 val queuedDao = db.queuedMessageDao()
@@ -184,7 +191,8 @@ class FirestoreBackgroundSyncWorker(
                     firestoreProvider = { firestore },
                     signalProtocolManager = signalManager,
                     e2eKeyExchangeRepository = keyExchangeRepo,
-                    groupSessionManager = groupSessionManager
+                    groupSessionManager = groupSessionManager,
+                    userPreferencesRepository = userPrefs
                 )
                 val syncResult = firestoreChatRepo.syncPendingMessages()
                 if (syncResult.isSuccess) {
@@ -245,106 +253,116 @@ class FirestoreBackgroundSyncWorker(
                     totalSyncedChats++
 
                     // Pull latest messages for this chat and update Room cache
-                    try {
-                        val messagesSnapshot = chatDoc.reference.collection("messages")
-                            .orderBy("timestamp", Query.Direction.DESCENDING)
-                            .limit(30)
-                            .get()
-                            .await()
+                    if (cacheEnabled) {
+                        try {
+                            val messagesSnapshot = chatDoc.reference.collection("messages")
+                                .orderBy("timestamp", Query.Direction.DESCENDING)
+                                .limit(30)
+                                .get()
+                                .await()
 
-                        for (msgDoc in messagesSnapshot.documents) {
-                            val msgId = msgDoc.getString("id") ?: msgDoc.id
-                            val senderId = msgDoc.getString("senderId") ?: continue
-                            val rawText = msgDoc.getString("text") ?: ""
-                            if (rawText.startsWith("e2e:signal:3:") && senderId != currentUserId) {
-                                runCatching { keyExchangeRepo.replenishOneTimePreKeysIfNeeded(currentUserId) }
-                            }
-                            val peerId = if (senderId == currentUserId) {
-                                FirestoreChatRepositoryImpl.resolveOtherUserId(chatId, currentUserId) ?: chatId
-                            } else {
-                                senderId
-                            }
-                            // --- E2E text resolution (group Sender Keys vs pairwise Signal) ---
-                            val resolvedText: String
-                            var keepOptimisticRoomCopy = false
-                            when {
-                                rawText.startsWith(GroupSessionManager.WIRE_PREFIX) -> {
-                                    val plain = groupSessionManager.decryptGroupMessage(chatId, senderId, rawText)
-                                    if (plain == SignalProtocolManager.DECRYPTION_FAILED) {
+                            val batchToCache = mutableListOf<Message>()
+                            for (msgDoc in messagesSnapshot.documents) {
+                                val msgId = msgDoc.getString("id") ?: msgDoc.id
+                                val senderId = msgDoc.getString("senderId") ?: continue
+                                val rawText = msgDoc.getString("text") ?: ""
+                                if (rawText.startsWith("e2e:signal:3:") && senderId != currentUserId) {
+                                    runCatching { keyExchangeRepo.replenishOneTimePreKeysIfNeeded(currentUserId) }
+                                }
+                                val peerId = if (senderId == currentUserId) {
+                                    FirestoreChatRepositoryImpl.resolveOtherUserId(chatId, currentUserId) ?: chatId
+                                } else {
+                                    senderId
+                                }
+                                // --- E2E text resolution (group Sender Keys vs pairwise Signal) ---
+                                val resolvedText: String
+                                var keepOptimisticRoomCopy = false
+                                when {
+                                    rawText.startsWith(GroupSessionManager.WIRE_PREFIX) -> {
+                                        val plain = groupSessionManager.decryptGroupMessage(chatId, senderId, rawText)
+                                        if (plain == SignalProtocolManager.DECRYPTION_FAILED) {
+                                            resolvedText = rawText
+                                            // Keep the optimistic plaintext copy already stored by the sender flow
+                                            keepOptimisticRoomCopy = senderId == currentUserId
+                                        } else {
+                                            resolvedText = plain
+                                        }
+                                    }
+                                    rawText.startsWith("e2e:") || (chatId.startsWith("direct_") && rawText.isNotBlank()) -> {
+                                        resolvedText = signalManager.decryptFromPeer(peerId, rawText)
+                                    }
+                                    else -> {
                                         resolvedText = rawText
-                                        // Keep the optimistic plaintext copy already stored by the sender flow
-                                        keepOptimisticRoomCopy = senderId == currentUserId
-                                    } else {
-                                        resolvedText = plain
                                     }
                                 }
-                                rawText.startsWith("e2e:") || (chatId.startsWith("direct_") && rawText.isNotBlank()) -> {
-                                    resolvedText = signalManager.decryptFromPeer(peerId, rawText)
+                                if (keepOptimisticRoomCopy) continue
+
+                                // Attachment reference fields (storage URLs, document/location payloads)
+                                suspend fun resolveAttachmentField(fieldValue: String?): String? {
+                                    val raw = fieldValue ?: return null
+                                    return when {
+                                        raw.startsWith(GroupSessionManager.WIRE_PREFIX) ->
+                                            groupSessionManager.decryptGroupMessage(chatId, senderId, raw)
+                                                .takeUnless { it == SignalProtocolManager.DECRYPTION_FAILED } ?: raw
+                                        raw.startsWith("e2e:") ->
+                                            signalManager.tryDecryptFromPeer(peerId, raw) ?: raw
+                                        else -> raw
+                                    }
                                 }
-                                else -> {
-                                    resolvedText = rawText
+
+                                val audioPath = resolveAttachmentField(msgDoc.getString("audioPath"))
+                                val mediaPath = resolveAttachmentField(msgDoc.getString("mediaPath"))
+                                val mediaType = msgDoc.getString("mediaType")
+                                val documentData = resolveAttachmentField(msgDoc.getString("documentData"))
+                                val locationData = resolveAttachmentField(msgDoc.getString("locationData"))
+                                val timestamp = msgDoc.getLong("timestamp") ?: System.currentTimeMillis()
+                                val isDelivered = msgDoc.getBoolean("isDelivered") ?: true
+                                val isRead = msgDoc.getBoolean("isRead") ?: false
+                                val replyToMessageId = msgDoc.getString("replyToMessageId")
+                                val replyToMessageText = msgDoc.getString("replyToMessageText")
+                                val replyAuthorName = msgDoc.getString("replyAuthorName")
+                                val replySourceChatId = msgDoc.getString("replySourceChatId")
+                                val replySourceChatTitle = msgDoc.getString("replySourceChatTitle")
+                                val replyIsFragmentQuote = msgDoc.getBoolean("replyIsFragmentQuote") ?: false
+                                val reaction = msgDoc.getString("reaction")
+                                val expiresAt = msgDoc.getLong("expiresAt")
+
+                                val encryptedMsg = Message(
+                                    id = msgId,
+                                    chatId = chatId,
+                                    senderId = senderId,
+                                    text = CryptoManager.encrypt(resolvedText),
+                                    audioPath = audioPath?.let { CryptoManager.encrypt(it) },
+                                    mediaPath = mediaPath?.let { CryptoManager.encrypt(it) },
+                                    mediaType = mediaType,
+                                    documentData = documentData?.let { CryptoManager.encrypt(it) },
+                                    locationData = locationData,
+                                    replyToMessageId = replyToMessageId,
+                                    replyToMessageText = replyToMessageText,
+                                    replyAuthorName = replyAuthorName,
+                                    replySourceChatId = replySourceChatId,
+                                    replySourceChatTitle = replySourceChatTitle,
+                                    replyIsFragmentQuote = replyIsFragmentQuote,
+                                    timestamp = timestamp,
+                                    reaction = reaction,
+                                    expiresAt = expiresAt,
+                                    isDelivered = isDelivered,
+                                    isRead = isRead
+                                )
+                                batchToCache.add(encryptedMsg)
+                            }
+                            if (batchToCache.isNotEmpty()) {
+                                messageDao.insertMessages(batchToCache)
+                                if (maxCachedPerChat > 0) {
+                                    messageDao.trimChatMessageCache(chatId, maxCachedPerChat)
                                 }
                             }
-                            if (keepOptimisticRoomCopy) continue
-
-                            // Attachment reference fields (storage URLs, document/location payloads)
-                            suspend fun resolveAttachmentField(fieldValue: String?): String? {
-                                val raw = fieldValue ?: return null
-                                return when {
-                                    raw.startsWith(GroupSessionManager.WIRE_PREFIX) ->
-                                        groupSessionManager.decryptGroupMessage(chatId, senderId, raw)
-                                            .takeUnless { it == SignalProtocolManager.DECRYPTION_FAILED } ?: raw
-                                    raw.startsWith("e2e:") ->
-                                        signalManager.tryDecryptFromPeer(peerId, raw) ?: raw
-                                    else -> raw
-                                }
-                            }
-
-                            val audioPath = resolveAttachmentField(msgDoc.getString("audioPath"))
-                            val mediaPath = resolveAttachmentField(msgDoc.getString("mediaPath"))
-                            val mediaType = msgDoc.getString("mediaType")
-                            val documentData = resolveAttachmentField(msgDoc.getString("documentData"))
-                            val locationData = resolveAttachmentField(msgDoc.getString("locationData"))
-                            val timestamp = msgDoc.getLong("timestamp") ?: System.currentTimeMillis()
-                            val isDelivered = msgDoc.getBoolean("isDelivered") ?: true
-                            val isRead = msgDoc.getBoolean("isRead") ?: false
-                            val replyToMessageId = msgDoc.getString("replyToMessageId")
-                            val replyToMessageText = msgDoc.getString("replyToMessageText")
-                            val replyAuthorName = msgDoc.getString("replyAuthorName")
-                            val replySourceChatId = msgDoc.getString("replySourceChatId")
-                            val replySourceChatTitle = msgDoc.getString("replySourceChatTitle")
-                            val replyIsFragmentQuote = msgDoc.getBoolean("replyIsFragmentQuote") ?: false
-                            val reaction = msgDoc.getString("reaction")
-                            val expiresAt = msgDoc.getLong("expiresAt")
-
-                            val encryptedMsg = Message(
-                                id = msgId,
-                                chatId = chatId,
-                                senderId = senderId,
-                                text = CryptoManager.encrypt(resolvedText),
-                                audioPath = audioPath?.let { CryptoManager.encrypt(it) },
-                                mediaPath = mediaPath?.let { CryptoManager.encrypt(it) },
-                                mediaType = mediaType,
-                                documentData = documentData?.let { CryptoManager.encrypt(it) },
-                                locationData = locationData,
-                                replyToMessageId = replyToMessageId,
-                                replyToMessageText = replyToMessageText,
-                                replyAuthorName = replyAuthorName,
-                                replySourceChatId = replySourceChatId,
-                                replySourceChatTitle = replySourceChatTitle,
-                                replyIsFragmentQuote = replyIsFragmentQuote,
-                                timestamp = timestamp,
-                                reaction = reaction,
-                                expiresAt = expiresAt,
-                                isDelivered = isDelivered,
-                                isRead = isRead
-                            )
-                            messageDao.insertMessage(encryptedMsg)
+                            userPrefs.recordChatCacheSync(chatId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            handleFirestoreError(e, OperationType.LIST, "chats/$chatId/messages")
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        handleFirestoreError(e, OperationType.LIST, "chats/$chatId/messages")
                     }
                 }
             } catch (e: CancellationException) {

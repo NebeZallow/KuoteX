@@ -769,6 +769,57 @@ class AppViewModel(
     private val _isSyncingQueue = MutableStateFlow(false)
     val isSyncingQueue: StateFlow<Boolean> = _isSyncingQueue.asStateFlow()
 
+    // Offline chat message cache preferences & telemetry (DataStore + Room)
+    val offlineMessageCacheEnabled: StateFlow<Boolean> = userPrefs.offlineMessageCacheEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val maxCachedMessagesPerChat: StateFlow<Int> = userPrefs.maxCachedMessagesPerChat
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            com.example.data.UserPreferencesRepository.DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT
+        )
+
+    val lastMessageCacheSyncTime: StateFlow<Long> = userPrefs.lastMessageCacheSyncTime
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+    val totalCachedMessagesCount: StateFlow<Int> = repository.observeTotalCachedMessageCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    private var activeChatSyncJob: kotlinx.coroutines.Job? = null
+
+    fun observeChatLastSyncTime(chatId: String): Flow<Long?> = userPrefs.observeChatLastSyncTime(chatId)
+
+    fun setOfflineMessageCacheEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            userPrefs.saveOfflineMessageCacheEnabled(enabled)
+        }
+    }
+
+    fun setMaxCachedMessagesPerChat(limit: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            userPrefs.saveMaxCachedMessagesPerChat(limit)
+            if (limit > 0) {
+                val allChats = repository.allChats.firstOrNull().orEmpty()
+                allChats.forEach { ch ->
+                    repository.trimChatCache(ch.id, limit)
+                }
+            }
+        }
+    }
+
+    fun clearOfflineMessageCache(chatId: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (chatId.isNullOrBlank()) {
+                repository.clearAllCachedMessages()
+                userPrefs.clearChatCacheSyncMetadata(null)
+            } else {
+                repository.clearHistory(chatId)
+                userPrefs.clearChatCacheSyncMetadata(chatId)
+            }
+        }
+    }
+
     fun getQueuedCountForChat(chatId: String): Flow<Int> = repository.getQueuedCountForChat(chatId)
     fun getQueuedMessagesForChat(chatId: String): Flow<List<com.example.data.QueuedMessage>> = repository.getQueuedMessagesForChat(chatId)
 
@@ -1486,7 +1537,9 @@ class AppViewModel(
             _isRefreshing.value = true
             try {
                 // Silently sync any pending messages with Firebase and Firestore
-                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository, null)
+                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository, signalProtocolManager)
+                firestoreChatRepository?.syncPendingMessages()
+                userPrefs.saveLastSyncTime(System.currentTimeMillis())
             } catch (e: Exception) {
                 // Silent background sync
             }
@@ -2843,11 +2896,13 @@ class AppViewModel(
         viewModelScope.launch {
             _isSyncingQueue.value = true
             try {
-                // Auto-push all Room-cached outgoing messages to Firebase
+                // Auto-push all Room-cached outgoing messages to Firebase & Firestore
                 com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(
                     repository = repository,
                     signalProtocolManager = signalProtocolManager
                 )
+                firestoreChatRepository?.syncPendingMessages()
+                userPrefs.saveLastSyncTime(System.currentTimeMillis())
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Error auto-pushing Room offline queue to Firebase", e)
             } finally {
@@ -2880,6 +2935,35 @@ class AppViewModel(
     fun setActiveChat(chatId: String?) {
         repository.currentActiveChatId = chatId
         com.example.notifications.InAppNotificationManager.setActiveChatId(chatId)
+        if (chatId == null) {
+            activeChatSyncJob?.cancel()
+            activeChatSyncJob = null
+        } else {
+            startRealtimeChatSync(chatId)
+        }
+    }
+
+    fun startRealtimeChatSync(chatId: String) {
+        activeChatSyncJob?.cancel()
+        val isCloudChat = chatId.startsWith("direct_") || chatId.startsWith("group_")
+        val firebaseUid = runCatching {
+            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+        }.getOrNull()
+        val fsRepo = firestoreChatRepository
+        if (!isCloudChat || firebaseUid.isNullOrBlank() || fsRepo == null) {
+            return
+        }
+        activeChatSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                fsRepo.observeMessagesRealtime(chatId).collect {
+                    // Messages are decrypted, cached into Room, and DataStore sync timestamp updated
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Normal lifecycle cancellation when leaving chat
+            } catch (e: Exception) {
+                android.util.Log.w("AppViewModel", "Chat sync notice for $chatId: ${e.message}")
+            }
+        }
     }
     
     fun markMessagesAsRead(chatId: String, myUserId: String) {

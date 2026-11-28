@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.ChatDao
 import com.example.data.ContactDao
+import com.example.data.CryptoManager
 import com.example.data.DraftDao
 import com.example.data.FirebaseMessageSyncManager
 import com.example.data.FirestoreUserRoleManager
@@ -19,6 +20,7 @@ import com.example.ui.Message
 import com.example.ui.UserAccount
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 
 /**
  * Unified repository abstraction decoupling ViewModels from direct Room DAO & Firestore interactions.
@@ -65,8 +67,12 @@ interface ChatDataRepository {
     
     fun getMessagesForChat(chatId: String): Flow<List<Message>>
     fun getRecentMessagesForChat(chatId: String, limit: Int): Flow<List<Message>>
+    suspend fun getCachedMessagesSync(chatId: String): List<Message>
     suspend fun insertMessage(message: Message)
+    suspend fun cacheMessages(messages: List<Message>, maxPerChat: Int = 0)
     suspend fun deleteMessage(messageId: String)
+    suspend fun clearAllCachedMessages()
+    fun observeTotalCachedMessageCount(): Flow<Int>
     
     suspend fun getDraft(chatId: String): Draft?
     suspend fun saveDraft(draft: Draft)
@@ -188,12 +194,48 @@ class ChatDataRepositoryImpl(
     override suspend fun updateChatPinStatus(chatId: String, isPinned: Boolean, pinnedTimestamp: Long) = chatDao.updateChatPinStatus(chatId, isPinned, pinnedTimestamp)
     override suspend fun deleteChat(chatId: String) = chatDao.deleteChat(chatId)
 
-    override fun getMessagesForChat(chatId: String): Flow<List<Message>> = messageDao.getMessagesForChat(chatId)
-    override fun getRecentMessagesForChat(chatId: String, limit: Int): Flow<List<Message>> = messageDao.getRecentMessagesForChat(chatId, limit)
+    private fun encryptMessage(message: Message): Message = message.copy(
+        text = CryptoManager.encrypt(message.text),
+        audioPath = message.audioPath?.let { CryptoManager.encrypt(it) },
+        mediaPath = message.mediaPath?.let { CryptoManager.encrypt(it) },
+        documentData = message.documentData?.let { CryptoManager.encrypt(it) }
+    )
+
+    private fun decryptMessage(message: Message): Message = message.copy(
+        text = CryptoManager.decrypt(message.text),
+        audioPath = message.audioPath?.let { CryptoManager.decrypt(it) },
+        mediaPath = message.mediaPath?.let { CryptoManager.decrypt(it) },
+        documentData = message.documentData?.let { CryptoManager.decrypt(it) }
+    )
+
+    override fun getMessagesForChat(chatId: String): Flow<List<Message>> =
+        messageDao.getMessagesForChat(chatId).map { list -> list.map(::decryptMessage) }
+
+    override fun getRecentMessagesForChat(chatId: String, limit: Int): Flow<List<Message>> =
+        messageDao.getRecentMessagesForChat(chatId, limit).map { list -> list.map(::decryptMessage) }
+
+    override suspend fun getCachedMessagesSync(chatId: String): List<Message> =
+        messageDao.getCachedMessagesForChatSync(chatId).map(::decryptMessage)
+
     override suspend fun insertMessage(message: Message) {
-        messageDao.insertMessage(message)
+        messageDao.insertMessage(encryptMessage(message))
     }
+
+    override suspend fun cacheMessages(messages: List<Message>, maxPerChat: Int) {
+        if (messages.isEmpty()) return
+        messageDao.insertMessages(messages.map(::encryptMessage))
+        if (maxPerChat > 0) {
+            messages.map { it.chatId }.distinct().forEach { chatId ->
+                if (chatId.isNotBlank()) {
+                    messageDao.trimChatMessageCache(chatId, maxPerChat)
+                }
+            }
+        }
+    }
+
     override suspend fun deleteMessage(messageId: String) = messageDao.deleteMessage(messageId)
+    override suspend fun clearAllCachedMessages() = messageDao.clearAllCachedMessages()
+    override fun observeTotalCachedMessageCount(): Flow<Int> = messageDao.observeTotalCachedMessageCount()
 
     override suspend fun getDraft(chatId: String): Draft? = draftDao.getDraft(chatId)
     override suspend fun saveDraft(draft: Draft) = draftDao.insertDraft(draft)
@@ -203,7 +245,8 @@ class ChatDataRepositoryImpl(
     override suspend fun syncContacts(contacts: List<Contact>) = contactDao.insertContacts(contacts)
 
     override fun observeRealtimeMessages(chatId: String): Flow<List<Message>> {
-        return firestoreChatRepo?.observeMessagesRealtime(chatId) ?: messageDao.getMessagesForChat(chatId)
+        return firestoreChatRepo?.observeMessagesRealtime(chatId)
+            ?: getMessagesForChat(chatId)
     }
 
     override fun observeRealtimeChats(userId: String): Flow<List<Chat>> {
