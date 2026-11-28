@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">KuoteX</string>
+    <string name="call_video_title">Видеозвонок</string>
+    <string name="call_voice_title">Голосовой звонок</string>
+    <string name="call_connecting">Подключение…</string>
+    <string name="call_ringing">Вызов…</string>
+    <string name="call_incoming_video">Входящий видеозвонок</string>
+    <string name="call_incoming_voice">Входящий звонок</string>
+    <string name="call_accept">Ответить</string>
+    <string name="call_decline">Отклонить</string>
+    <string name="call_end">Завершить</string>
+    <string name="call_minimize">Свернуть</string>
+    <string name="call_expand">Развернуть</string>
+    <string name="call_encrypted">Сквозное шифрование (WebRTC DTLS)</string>
+</resources>
