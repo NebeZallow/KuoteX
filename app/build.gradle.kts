@@ -29,6 +29,9 @@ android {
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
+    // Project-local debug keystore. It is gitignored, so it only exists on machines where
+    // it was generated manually. It is assigned to the debug build type ONLY when present
+    // (see buildTypes below); otherwise AGP's default debug signing config is used.
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
       storePassword = "android"
@@ -47,7 +50,15 @@ android {
     }
     debug {
       buildConfigField("boolean", "E2E_STRICT_MODE", "false")
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Use the project-local debug.keystore when it exists (keeps a stable debug
+      // signature across checkouts). When it is absent — fresh clone, CI, or
+      // Google AI Studio, since the file is gitignored — keep AGP's default debug
+      // signing config (~/.android/debug.keystore, auto-generated) instead of failing
+      // the build with:
+      //   "Keystore file '.../debug.keystore' not found for signing config 'debugConfig'"
+      if (rootProject.file("debug.keystore").exists()) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {
@@ -66,7 +77,7 @@ android {
 // to match the convention used in Web projects.
 secrets {
   propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
+  defaultPropertiesFileName = "..env.example"
 }
 
 // Some unused dependencies are commented out below instead of being removed.
