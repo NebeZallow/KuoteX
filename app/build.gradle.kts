@@ -24,13 +24,19 @@ android {
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val keystoreFile = rootProject.file(keystorePath)
+      if (keystoreFile.exists()) {
+        storeFile = keystoreFile
+        storePassword = System.getenv("STORE_PASSWORD") ?: "android"
+        keyAlias = "upload"
+        keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
+      }
+      // If the release keystore or credentials are absent (fresh clones, AI Studio, CI),
+      // this config stays empty and the release buildType below is left unsigned
+      // instead of failing build configuration.
     }
     create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
+      storeFile = rootProject.file("debug.keystore")
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
@@ -43,11 +49,23 @@ android {
       isMinifyEnabled = false
       buildConfigField("boolean", "E2E_STRICT_MODE", "true")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      // Only sign with the dedicated release key when the keystore actually exists;
+      // otherwise fall back to an unsigned APK so clean environments still build.
+      if (signingConfigs.getByName("release").storeFile != null) {
+        signingConfig = signingConfigs.getByName("release")
+      }
     }
     debug {
       buildConfigField("boolean", "E2E_STRICT_MODE", "false")
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Use the repo-local debug keystore when present; otherwise fall back to AGP's
+      // default debug keystore (auto-generated under ~/.android/debug.keystore).
+      // Previously the debug buildType unconditionally used "debugConfig", whose
+      // debug.keystore is gitignored and therefore missing on fresh clones
+      // (e.g. Google AI Studio), which broke every debug build with
+      // "Keystore file not found for signing config 'debugConfig'".
+      if (rootProject.file("debug.keystore").exists()) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {
