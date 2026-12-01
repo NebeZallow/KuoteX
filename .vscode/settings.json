@@ -1,6 +1,10 @@
 {
     "jdk.jdkhome": "${workspaceFolder}/oracleJdk-27",
     "java.import.gradle.java.home": "C:/Program Files/Android/Android Studio/jbr",
+    "kotlin.java.home": "C:/Users/Admin/AppData/Roaming/Code/User/globalStorage/pleiades.java-extension-pack-jdk/java/17",
+    "kotlin.debugAdapter.enabled": false,
+    "kotlin-debug.javaHome": "C:/Users/Admin/AppData/Roaming/Code/User/globalStorage/pleiades.java-extension-pack-jdk/java/17",
+    "emulator.emulatorPathWindows": "C:\\Users\\Admin\\AppData\\Local\\Android\\Sdk\\emulator",
     "files.readonlyInclude": {
         "{**/.c4z/.extsrcs/*.PROTSYM.cbl,**/.c4z/.extsrcs/*.PROTSYM.listing}": true
     },
