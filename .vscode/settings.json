@@ -1,5 +1,6 @@
 {
     "jdk.jdkhome": "${workspaceFolder}/oracleJdk-27",
+    "java.import.gradle.java.home": "C:/Program Files/Android/Android Studio/jbr",
     "files.readonlyInclude": {
         "{**/.c4z/.extsrcs/*.PROTSYM.cbl,**/.c4z/.extsrcs/*.PROTSYM.listing}": true
     },
