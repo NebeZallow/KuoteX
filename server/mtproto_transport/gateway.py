@@ -19,6 +19,7 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
+from weakref import WeakKeyDictionary
 
 from . import crypto
 from .crypto import SecurityViolation, ServerSession
@@ -70,7 +71,7 @@ class MTProtoGateway:
         self._purge_interval = purge_interval_seconds
         self._purge_task: asyncio.Task | None = None
         # Незавершённые handshake, по одному на соединение.
-        self._handshakes: dict[int, ServerHandshake] = {}
+        self._handshakes: WeakKeyDictionary[Connection, ServerHandshake] = WeakKeyDictionary()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -125,12 +126,11 @@ class MTProtoGateway:
             await self._send_error(conn, TRANSPORT_ERROR_BAD_REQUEST)
             return
 
-        conn_id = id(conn)
-        handshake = self._handshakes.get(conn_id)
+        handshake = self._handshakes.get(conn)
 
         if handshake is None:
             handshake = ServerHandshake(rsa_keys=self.rsa_keys)
-            self._handshakes[conn_id] = handshake
+            self._handshakes[conn] = handshake
             self.stats.handshakes_started += 1
 
         try:
@@ -139,19 +139,23 @@ class MTProtoGateway:
             self.stats.handshakes_failed += 1
             log.debug("handshake failed for %s: %s", conn.peer, exc)
             # Автомат уже в FAILED — соединение переиспользовать нельзя.
-            self._handshakes.pop(conn_id, None)
+            self._handshakes.pop(conn, None)
             conn.close()
             return
 
-        await conn.send(self._wrap_unencrypted(response))
-
         if handshake.state is State.DONE and handshake.auth_key is not None:
-            key_id = self.registry.register(
-                handshake.auth_key, server_salt=handshake.server_salt
-            )
+            self._handshakes.pop(conn, None)
+            try:
+                key_id = self.registry.register(
+                    handshake.auth_key, server_salt=handshake.server_salt
+                )
+            except Exception:
+                self.stats.handshakes_failed += 1
+                conn.close()
+                raise
             self.stats.handshakes_completed += 1
-            self._handshakes.pop(conn_id, None)
             log.info("auth_key %s created for %s", key_id, conn.peer)
+        await conn.send(self._wrap_unencrypted(response))
 
     def _unwrap_unencrypted(self, payload: bytes) -> bytes | None:
         """auth_key_id(0) + msg_id(8) + length(4) + body."""

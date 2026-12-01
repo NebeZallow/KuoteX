@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers import Cipher, CipherContext, algorithms, modes
 
 ABRIDGED_TAG = b"\xef\xef\xef\xef"
 HEADER_SIZE = 64
@@ -33,7 +33,7 @@ class ObfuscationError(ValueError):
     """Заголовок не является валидным obfuscated2."""
 
 
-def _ctr(key: bytes, iv: bytes):
+def _ctr(key: bytes, iv: bytes) -> CipherContext:
     return Cipher(algorithms.AES(key), modes.CTR(iv)).encryptor()
 
 
@@ -43,8 +43,8 @@ class ObfuscatedStream:
 
     dc_id: int
     protocol: bytes
-    _decryptor: object   # расшифровывает входящее от клиента
-    _encryptor: object   # шифрует исходящее к клиенту
+    _decryptor: CipherContext
+    _encryptor: CipherContext
 
     def decrypt(self, data: bytes) -> bytes:
         return self._decryptor.update(data)

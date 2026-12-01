@@ -300,6 +300,16 @@ def test_double_refund_is_blocked(ledger):
     assert ledger.balance("user1", Currency.STARS) == 500
 
 
+def test_refund_cannot_exceed_original_purchase(ledger):
+    ledger.topup("user1", 500, Currency.STARS, "tx-1")
+    purchase = ledger.purchase_gift("user1", "rose", 150, Currency.STARS, "req-1")
+
+    with pytest.raises(PaymentError, match="original purchase"):
+        ledger.refund("user1", 151, Currency.STARS, purchase.tx_id)
+
+    assert ledger.balance("user1", Currency.STARS) == 350
+
+
 # ---------------------------------------------------------------- integrity
 
 def test_double_entry_always_balances(ledger):
@@ -323,6 +333,15 @@ def test_cached_balance_matches_entries(ledger):
 
     assert ledger.balance("user1", Currency.STARS) == 150
     assert ledger.verify_balances() == []
+
+
+def test_balance_audit_includes_balances_without_entries(ledger):
+    ledger._conn.execute(
+        "INSERT INTO balances(account, currency, amount) VALUES (?, ?, ?)",
+        ("user1", Currency.STARS.value, 20),
+    )
+
+    assert ledger.verify_balances() == ["user1/STARS: cached=20 computed=0"]
 
 
 def test_history_records_operations(ledger):

@@ -66,8 +66,8 @@ class GatewayClient:
     def __init__(self, rsa_key: RsaPrivateKey, dc_id: int = 2):
         self.rsa = rsa_key
         self.header, self.enc, self.dec = make_client_header(dc_id)
-        self.reader = None
-        self.writer = None
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
         self.auth_key: bytes | None = None
         self.server_salt = 0
         self.session_id = int.from_bytes(os.urandom(8), "little", signed=True)
@@ -79,16 +79,20 @@ class GatewayClient:
         await self.writer.drain()
 
     async def _send_raw(self, payload: bytes):
-        self.writer.write(self.enc(frame(payload)))
-        await self.writer.drain()
+        writer = self.writer
+        assert writer is not None, "Connect the client before sending"
+        writer.write(self.enc(frame(payload)))
+        await writer.drain()
 
     async def _recv_raw(self) -> bytes:
-        first = self.dec(await self.reader.readexactly(1))[0]
+        reader = self.reader
+        assert reader is not None, "Connect the client before receiving"
+        first = self.dec(await reader.readexactly(1))[0]
         if first < 0x7F:
             words = first
         else:
-            words = int.from_bytes(self.dec(await self.reader.readexactly(3)), "little")
-        return self.dec(await self.reader.readexactly(words * 4))
+            words = int.from_bytes(self.dec(await reader.readexactly(3)), "little")
+        return self.dec(await reader.readexactly(words * 4))
 
     # -------------------------------------------------- handshake
 
@@ -110,7 +114,7 @@ class GatewayClient:
         await self._send_raw(self._wrap_unencrypted(body))
         return self._unwrap_unencrypted(await self._recv_raw())
 
-    async def handshake(self):
+    async def handshake(self) -> bytes:
         nonce = os.urandom(16)
         new_nonce = os.urandom(32)
 
@@ -172,7 +176,7 @@ class GatewayClient:
 
         b = int.from_bytes(os.urandom(256), "big") % (DH_PRIME - 3) + 2
         g_b = pow(DH_G, b, DH_PRIME)
-        self.auth_key = pow(g_a, b, DH_PRIME).to_bytes(256, "big")
+        auth_key = pow(g_a, b, DH_PRIME).to_bytes(256, "big")
 
         cw = tl.Writer()
         cw.int32(tl.CLIENT_DH_INNER_DATA)
@@ -193,11 +197,12 @@ class GatewayClient:
         dh_gen = await self._rpc_plain(sw.data())
 
         assert tl.Reader(dh_gen).int32() == tl.DH_GEN_OK
+        self.auth_key = auth_key
         self.server_salt = int.from_bytes(
             bytes(a ^ c for a, c in zip(new_nonce[:8], server_nonce[:8])),
             "little", signed=True,
         )
-        return self.auth_key
+        return auth_key
 
     # -------------------------------------------------- messages
 
@@ -207,6 +212,8 @@ class GatewayClient:
         return ((int(time.time()) << 32) & ~3) + self._msg_seq * 4
 
     async def send_encrypted(self, body: bytes, msg_id: int | None = None) -> bytes:
+        auth_key = self.auth_key
+        assert auth_key is not None, "An auth key is required for encrypted messages"
         payload = (
             self.server_salt.to_bytes(8, "little", signed=True)
             + self.session_id.to_bytes(8, "little", signed=True)
@@ -215,19 +222,23 @@ class GatewayClient:
             + len(body).to_bytes(4, "little")
             + body
         )
-        await self._send_raw(crypto.encrypt(self.auth_key, payload, from_client=True))
+        await self._send_raw(crypto.encrypt(auth_key, payload, from_client=True))
         return await self._recv_raw()
 
-    def decrypt_reply(self, envelope: bytes):
-        decrypted = crypto.decrypt(self.auth_key, envelope, from_client=False)
+    def decrypt_reply(self, envelope: bytes) -> bytes:
+        auth_key = self.auth_key
+        assert auth_key is not None, "An auth key is required for encrypted replies"
+        decrypted = crypto.decrypt(auth_key, envelope, from_client=False)
         length = int.from_bytes(decrypted[28:32], "little", signed=True)
         return decrypted[32:32 + length]
 
     async def close(self):
-        if self.writer:
-            self.writer.close()
+        writer = self.writer
+        self.reader = self.writer = None
+        if writer is not None:
+            writer.close()
             with contextlib.suppress(Exception):
-                await self.writer.wait_closed()
+                await writer.wait_closed()
 
 
 def _strip(b: bytes) -> bytes:
@@ -363,7 +374,7 @@ async def test_replay_blocked_after_reconnect(db_path, encryptor, rsa_key):
 
     client = GatewayClient(rsa_key)
     await client.connect(server.port)
-    await client.handshake()
+    auth_key = await client.handshake()
 
     fixed_msg_id = client._next_msg_id()
     await client.send_encrypted(b"pay!", msg_id=fixed_msg_id)
@@ -371,12 +382,12 @@ async def test_replay_blocked_after_reconnect(db_path, encryptor, rsa_key):
 
     # Новое TCP-соединение, тот же ключ и тот же msg_id.
     replay = GatewayClient(rsa_key)
-    replay.auth_key = client.auth_key
+    replay.auth_key = auth_key
     replay.server_salt = client.server_salt
     replay.session_id = client.session_id
     await replay.connect(server.port)
     await replay._send_raw(crypto.encrypt(
-        replay.auth_key,
+        auth_key,
         replay.server_salt.to_bytes(8, "little", signed=True)
         + replay.session_id.to_bytes(8, "little", signed=True)
         + fixed_msg_id.to_bytes(8, "little", signed=True)

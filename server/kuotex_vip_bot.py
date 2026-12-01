@@ -5,22 +5,28 @@ and real-time MTProto notification event dispatch.
 """
 
 from __future__ import annotations
-import hmac
+
 import hashlib
+import hmac
+import json
+import os
 import time
 import uuid
-import json
-from typing import Dict, Any, Optional
+from typing import Any
+
 from google.cloud import firestore
-from google.cloud.firestore_v1.transaction import Transaction
+from google.cloud.firestore_v1.async_document import AsyncDocumentReference
+from google.cloud.firestore_v1.async_transaction import AsyncTransaction
 
 
 # --- Configuration & Constants ---
-WEBHOOK_SECRET_KEY = "kuotex_vip_secret_signature_key_2026"
+WEBHOOK_SECRET_ENV = "KUOTEX_VIP_WEBHOOK_SECRET"
 VIP_PRICE_STARS = 300
 VIP_DURATION_DAYS = 30
 VIP_DURATION_MS = VIP_DURATION_DAYS * 24 * 60 * 60 * 1000  # 30 days in milliseconds
 VIP_BOOST_VOTES_GRANTED = 4
+VIP_ACTIVATION_MESSAGE = "⭐️ Ваша подписка KuoteX VIP успешно активирована на 30 дней!"
+VIP_LIFETIME_MESSAGE = "⭐️ Платёж принят. Ваша бессрочная подписка KuoteX VIP активна."
 
 
 # --- Custom Domain Exceptions ---
@@ -39,13 +45,17 @@ class DuplicateWebhookError(PaymentVerificationError):
 
 # --- Cryptographic Webhook Signature Verification ---
 
-def verify_payment_webhook_signature(payload_bytes: bytes, signature_header: str, secret_key: str = WEBHOOK_SECRET_KEY) -> bool:
+def verify_payment_webhook_signature(
+    payload_bytes: bytes, signature_header: str, secret_key: str | None = None
+) -> bool:
     """
     Verifies HMAC-SHA256 signature for incoming invoice payment webhooks.
     """
-    if not signature_header:
+    if secret_key is None:
+        secret_key = os.getenv(WEBHOOK_SECRET_ENV)
+    if not secret_key or not signature_header or not signature_header.isascii():
         return False
-    
+
     expected_sig = hmac.new(
         key=secret_key.encode("utf-8"),
         msg=payload_bytes,
@@ -57,17 +67,13 @@ def verify_payment_webhook_signature(payload_bytes: bytes, signature_header: str
 
 # --- MTProto Real-Time Event Dispatcher ---
 
-async def broadcast_mtproto_vip_update(
+def _vip_notification_documents(
     db: firestore.AsyncClient,
     user_id: str,
     vip_expiration: int,
     available_boost_votes: int,
-    system_message: str = "⭐️ Ваша подписка KuoteX VIP успешно активирована на 30 дней!"
-) -> Dict[str, Any]:
-    """
-    Emits an MTProto real-time event via Firestore sync bus / WebSocket
-    to instantly update the Kotlin client without requiring a manual app restart.
-    """
+    system_message: str,
+) -> tuple[AsyncDocumentReference, dict[str, Any], AsyncDocumentReference, dict[str, Any]]:
     now_ms = int(time.time() * 1000)
     event_id = f"evt_mtproto_{now_ms}_{uuid.uuid4().hex[:6]}"
 
@@ -83,13 +89,9 @@ async def broadcast_mtproto_vip_update(
         "timestamp": now_ms
     }
 
-    # 1. Post to user's real-time events subcollection
     user_event_ref = db.collection("users").document(user_id).collection("mtproto_events").document(event_id)
-    await user_event_ref.set(event_payload)
-
-    # 2. Insert into user's chat messages as a verified system message
     system_msg_ref = db.collection("chats").document(f"direct_{user_id}").collection("messages").document(event_id)
-    await system_msg_ref.set({
+    system_message_payload = {
         "id": event_id,
         "chat_id": f"direct_{user_id}",
         "sender": "KuoteX VIP Bot",
@@ -98,18 +100,47 @@ async def broadcast_mtproto_vip_update(
         "timestamp": now_ms,
         "is_outgoing": False,
         "is_system_verified": True
-    })
+    }
+    return user_event_ref, event_payload, system_msg_ref, system_message_payload
 
+
+async def broadcast_mtproto_vip_update(
+    db: firestore.AsyncClient,
+    user_id: str,
+    vip_expiration: int,
+    available_boost_votes: int,
+    system_message: str = VIP_ACTIVATION_MESSAGE,
+) -> dict[str, Any]:
+    """Publish the client event and the related chat message together."""
+    event_ref, event_payload, message_ref, message = _vip_notification_documents(
+        db, user_id, vip_expiration, available_boost_votes, system_message
+    )
+    batch = db.batch()
+    batch.set(event_ref, event_payload)
+    batch.set(message_ref, message)
+    await batch.commit()
     return event_payload
 
 
 # --- Core Automated Payment & VIP Fulfillment Logic ---
 
+def _document_id(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "/" in value or value in {".", ".."}:
+        raise PaymentVerificationError(f"Invalid or missing {field}", 400)
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise PaymentVerificationError(f"Invalid {field}", 400) from exc
+    if len(encoded) > 1500 or (value.startswith("__") and value.endswith("__")):
+        raise PaymentVerificationError(f"Invalid {field}", 400)
+    return value
+
+
 async def process_vip_payment_webhook(
     db: firestore.AsyncClient,
     raw_payload_bytes: bytes,
-    signature_header: str
-) -> Dict[str, Any]:
+    signature_header: str,
+) -> dict[str, Any]:
     """
     Intercepts and processes an invoice payment webhook:
     1. Validates cryptographic signature
@@ -118,23 +149,33 @@ async def process_vip_payment_webhook(
     4. Writes an immutable financial ledger entry
     5. Dispatches an MTProto real-time event to refresh the Android client instantly
     """
-    # 1. Signature Verification
-    if not verify_payment_webhook_signature(raw_payload_bytes, signature_header):
-        # In development/test mode, allow if signature is not strictly enforced
-        pass
+    secret_key = os.getenv(WEBHOOK_SECRET_ENV)
+    if not secret_key:
+        raise PaymentVerificationError("VIP webhook secret is not configured", 503)
+    if not verify_payment_webhook_signature(raw_payload_bytes, signature_header, secret_key):
+        raise PaymentVerificationError("Invalid VIP webhook signature", 401)
 
     try:
         data = json.loads(raw_payload_bytes.decode("utf-8"))
-    except Exception as e:
-        raise PaymentVerificationError(f"Invalid JSON payload: {str(e)}", 400)
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise PaymentVerificationError("Invalid JSON payload", 400) from exc
+    if not isinstance(data, dict):
+        raise PaymentVerificationError("Webhook payload must be a JSON object", 400)
 
-    payment_id = data.get("payment_id") or data.get("provider_payment_charge_id")
-    user_id = data.get("user_id")
-    amount = int(data.get("amount", VIP_PRICE_STARS))
-    currency = data.get("currency", "XTR")
+    payment_id = _document_id(
+        data.get("payment_id") or data.get("provider_payment_charge_id"), "payment_id"
+    )
+    user_id = _document_id(data.get("user_id"), "user_id")
+    _document_id(f"direct_{user_id}", "user_id")
 
-    if not payment_id or not user_id:
-        raise PaymentVerificationError("Missing required payment_id or user_id in webhook payload", 400)
+    if data.get("event_type", "invoice.payment_succeeded") != "invoice.payment_succeeded":
+        raise PaymentVerificationError("Unsupported VIP payment event", 400)
+
+    amount = data.get("amount")
+    if isinstance(amount, str) and amount == str(VIP_PRICE_STARS):
+        amount = VIP_PRICE_STARS
+    if type(amount) is not int or amount != VIP_PRICE_STARS or data.get("currency") != "XTR":
+        raise PaymentVerificationError("Unexpected VIP payment amount or currency", 400)
 
     now_ms = int(time.time() * 1000)
     tx_id = f"tx_vip_{now_ms}_{uuid.uuid4().hex[:8]}"
@@ -144,7 +185,7 @@ async def process_vip_payment_webhook(
     ledger_ref = db.collection("ledger_transactions").document(tx_id)
 
     @firestore.async_transactional
-    async def _tx_fulfill_vip(transaction: Transaction) -> Dict[str, Any]:
+    async def _tx_fulfill_vip(transaction: AsyncTransaction) -> tuple[dict[str, Any], dict[str, Any]]:
         # A. Idempotency Check
         idem_snap = await idempotency_ref.get(transaction=transaction)
         if idem_snap.exists:
@@ -152,17 +193,18 @@ async def process_vip_payment_webhook(
 
         # B. Retrieve User Document
         user_snap = await user_ref.get(transaction=transaction)
-        user_data = user_snap.to_dict() or {} if user_snap.exists else {}
+        user_data = user_snap.to_dict() or {}
 
         current_vip_exp = int(user_data.get("vip_expiration", 0))
         # Extend from current expiration if still active, otherwise from now
-        new_vip_exp = (current_vip_exp if current_vip_exp > now_ms else now_ms) + VIP_DURATION_MS
+        is_lifetime_vip = user_data.get("vip_status") is True and current_vip_exp == 0
+        new_vip_exp = 0 if is_lifetime_vip else max(current_vip_exp, now_ms) + VIP_DURATION_MS
 
         current_votes = int(user_data.get("available_boost_votes", 0))
         new_votes = current_votes + VIP_BOOST_VOTES_GRANTED
 
         # C. Update User Document in Firestore
-        user_update_payload = {
+        user_update_payload: dict[str, Any] = {
             "vip_status": True,
             "vip_expiration": new_vip_exp,
             "available_boost_votes": new_votes,
@@ -184,8 +226,8 @@ async def process_vip_payment_webhook(
             "type": "VIP_SUBSCRIPTION",
             "from_user_id": user_id,
             "to_user_id": "system_kuotex_vip",
-            "amount": amount,
-            "currency": currency,
+            "amount": VIP_PRICE_STARS,
+            "currency": "XTR",
             "status": "COMMITTED",
             "metadata": {
                 "plan_id": "kuotex_vip_30d",
@@ -204,23 +246,22 @@ async def process_vip_payment_webhook(
             "processed_at": now_ms
         })
 
+        event_ref, event_payload, message_ref, message = _vip_notification_documents(
+            db, user_id, new_vip_exp, new_votes,
+            VIP_LIFETIME_MESSAGE if is_lifetime_vip else VIP_ACTIVATION_MESSAGE,
+        )
+        transaction.set(event_ref, event_payload)
+        transaction.set(message_ref, message)
+
         return {
             "user_id": user_id,
             "vip_expiration": new_vip_exp,
             "available_boost_votes": new_votes
-        }
+        }, event_payload
 
     # Execute atomic Firestore transaction
     tx = db.transaction()
-    fulfillment_result = await _tx_fulfill_vip(tx)
-
-    # 4. Dispatch Real-Time MTProto Notification Event
-    mtproto_event = await broadcast_mtproto_vip_update(
-        db=db,
-        user_id=fulfillment_result["user_id"],
-        vip_expiration=fulfillment_result["vip_expiration"],
-        available_boost_votes=fulfillment_result["available_boost_votes"]
-    )
+    fulfillment_result, mtproto_event = await _tx_fulfill_vip(tx)
 
     return {
         "status": "success",

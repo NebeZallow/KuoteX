@@ -132,7 +132,9 @@ class FakeClient:
         r.raw(16)
         r.raw(16)
         received = r.raw(16)
-        aux = hashlib.sha1(self.auth_key).digest()[:8]
+        auth_key = self.auth_key
+        assert auth_key is not None
+        aux = hashlib.sha1(auth_key).digest()[:8]
         expected = hashlib.sha1(self.new_nonce + bytes([1]) + aux).digest()[4:20]
         return received == expected
 
@@ -199,6 +201,7 @@ def test_full_handshake_produces_matching_keys(rsa_key):
 
     assert client.on_dh_gen(dh_gen), "new_nonce_hash mismatch"
     assert server.state is State.DONE
+    assert server.auth_key is not None
     assert server.auth_key == client.auth_key
     assert len(server.auth_key) == 256
 
@@ -211,6 +214,7 @@ def test_derived_key_encrypts_real_messages(rsa_key):
     server.handle(client.on_server_dh(server_dh))
 
     key = server.auth_key
+    assert key is not None
     session = crypto.ServerSession(auth_key=key, session_id=12345,
                                    server_salt=server.server_salt)
 

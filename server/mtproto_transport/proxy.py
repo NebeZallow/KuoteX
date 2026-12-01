@@ -22,7 +22,8 @@ import hashlib
 import logging
 import os
 import socket
-import time
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .obfuscation import (
@@ -119,43 +120,62 @@ class MTProtoProxy:
         if self._secret is not None and len(self._secret) != 16:
             raise ValueError("secret must be exactly 16 bytes (32 hex chars)")
         self._per_ip: dict[str, int] = {}
-        self._server: asyncio.AbstractServer | None = None
-        self._tasks: set[asyncio.Task] = set()
+        self._server: asyncio.Server | None = None
+        self._client_tasks: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
+        self._lifecycle = asyncio.Lock()
 
     # ------------------------------------------------------------ lifecycle
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(
-            self._on_client,
-            host=self.config.host,
-            port=self.config.port,
-            backlog=self.config.backlog,
-            reuse_address=True,
-        )
-        addrs = ", ".join(str(s.getsockname()) for s in self._server.sockets)
-        mode = "secret" if self._secret else "open (debug)"
-        log.info("MTProto proxy listening on %s, mode=%s", addrs, mode)
+        async with self._lifecycle:
+            if self._server is not None:
+                return
+            server = await asyncio.start_server(
+                self._accept_client,
+                host=self.config.host,
+                port=self.config.port,
+                backlog=self.config.backlog,
+                reuse_address=True,
+                start_serving=False,
+            )
+            self._server = server
+            try:
+                await server.start_serving()
+            except (Exception, asyncio.CancelledError):
+                await self._stop(server)
+                raise
+            addrs = ", ".join(str(s.getsockname()) for s in server.sockets)
+            mode = "secret" if self._secret else "open (debug)"
+            log.info("MTProto proxy listening on %s, mode=%s", addrs, mode)
 
     async def serve_forever(self) -> None:
-        if self._server is None:
-            await self.start()
-        async with self._server:
-            await self._server.serve_forever()
+        await self.start()
+        server = self._server
+        assert server is not None
+        serving = asyncio.create_task(server.serve_forever())
+        try:
+            await asyncio.shield(serving)
+        finally:
+            async with self._lifecycle:
+                if self._server is server:
+                    await self._stop(server)
+            await asyncio.gather(serving, return_exceptions=True)
 
     async def stop(self) -> None:
-        # Сначала снимаем соединения: wait_closed() ждёт обработчики,
-        # и при обратном порядке остановка висит до idle_timeout.
-        for task in list(self._tasks):
-            task.cancel()
-        await asyncio.sleep(0)
+        async with self._lifecycle:
+            if self._server is not None:
+                await self._stop(self._server)
 
-        if self._server is not None:
-            self._server.close()
-            with contextlib.suppress(Exception, asyncio.TimeoutError):
-                await asyncio.wait_for(self._server.wait_closed(), timeout=5.0)
-        self._tasks.clear()
-        self._per_ip.clear()
-        self.stats.active = 0
+    async def _stop(self, server: asyncio.Server) -> None:
+        server.close()
+
+        tasks = self._client_tasks.copy()
+        for task, writer in tasks.items():
+            writer.close()
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await server.wait_closed()
+        self._server = None
 
     @property
     def port(self) -> int:
@@ -188,7 +208,19 @@ class MTProtoProxy:
 
     # ------------------------------------------------------------ accept
 
-    async def _on_client(self, reader, writer) -> None:
+    def _accept_client(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+    ) -> None:
+        if self._server is None or not self._server.is_serving():
+            writer.close()
+            return
+        task = asyncio.create_task(self._on_client(reader, writer))
+        self._client_tasks[task] = writer
+        task.add_done_callback(self._client_tasks.pop)
+
+    async def _on_client(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+    ) -> None:
         peer = writer.get_extra_info("peername")
         ip = peer[0] if peer else "unknown"
 
@@ -259,17 +291,24 @@ class MTProtoProxy:
             self._per_ip[ip] = self._per_ip.get(ip, 1) - 1
             if self._per_ip.get(ip, 0) <= 0:
                 self._per_ip.pop(ip, None)
-            for w in (writer, upstream_writer):
-                if w is not None:
-                    with contextlib.suppress(Exception):
-                        w.close()
-                        await asyncio.wait_for(w.wait_closed(), timeout=5.0)
+            writers = (writer,) if upstream_writer is None else (writer, upstream_writer)
+            for connected_writer in writers:
+                connected_writer.close()
+            for connected_writer in writers:
+                with contextlib.suppress(OSError, asyncio.TimeoutError):
+                    await asyncio.wait_for(connected_writer.wait_closed(), timeout=5.0)
 
     # ------------------------------------------------------------ pumping
 
     async def _pump(
-        self, client_reader, client_writer, stream,
-        up_reader, up_writer, up_encrypt, up_decrypt,
+        self,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+        stream: ObfuscatedStream,
+        up_reader: asyncio.StreamReader,
+        up_writer: asyncio.StreamWriter,
+        up_encrypt: Callable[[bytes], bytes],
+        up_decrypt: Callable[[bytes], bytes],
     ) -> None:
         """Два независимых потока: клиент->ДЦ и ДЦ->клиент.
 
@@ -298,20 +337,12 @@ class MTProtoProxy:
                 client_writer.write(stream.encrypt(frame(payload)))
                 await client_writer.drain()
 
-        tasks = [
-            asyncio.ensure_future(client_to_dc()),
-            asyncio.ensure_future(dc_to_client()),
-        ]
-        self._tasks.update(tasks)
+        tasks = [asyncio.create_task(client_to_dc()), asyncio.create_task(dc_to_client())]
         try:
             # Обрыв любой стороны закрывает всё соединение.
-            done, pending = await asyncio.wait(
+            done, _ = await asyncio.wait(
                 tasks, return_when=asyncio.FIRST_COMPLETED
             )
-            for task in pending:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
             for task in done:
                 if task.cancelled():
                     continue
@@ -323,10 +354,13 @@ class MTProtoProxy:
                     raise exc
         finally:
             for task in tasks:
-                self._tasks.discard(task)
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _read_frame(reader, decrypt) -> bytes:
+async def _read_frame(
+    reader: asyncio.StreamReader, decrypt: Callable[[bytes], bytes],
+) -> bytes:
     """Читает один abridged-кадр и снимает обфускацию."""
     first = decrypt(await reader.readexactly(1))[0]
     if first < 0x7F:
@@ -365,15 +399,18 @@ async def main() -> None:
         },
     )
 
-    with contextlib.suppress(ImportError):
-        import uvloop
-        uvloop.install()
-        log.info("uvloop enabled")
-
     proxy = MTProtoProxy(config)
     await proxy.serve_forever()
 
 
-if __name__ == "__main__":
+def run() -> None:
+    if sys.platform != "win32":
+        with contextlib.suppress(ImportError):
+            import uvloop
+            uvloop.install()
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())
+
+
+if __name__ == "__main__":
+    run()

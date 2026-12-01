@@ -65,31 +65,37 @@ def make_client_header_with_secret(dc_id: int, secret: bytes | None):
 class ProxyClient:
     def __init__(self, dc_id: int = 2, secret: bytes | None = None):
         self.header, self.enc, self.dec = make_client_header_with_secret(dc_id, secret)
-        self.reader = None
-        self.writer = None
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
 
-    async def connect(self, port: int):
-        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", port)
-        self.writer.write(self.header)
-        await self.writer.drain()
+    async def connect(self, port: int) -> None:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        self.reader, self.writer = reader, writer
+        writer.write(self.header)
+        await writer.drain()
 
-    async def send(self, payload: bytes):
-        self.writer.write(self.enc(frame(payload)))
-        await self.writer.drain()
+    async def send(self, payload: bytes) -> None:
+        writer = self.writer
+        assert writer is not None
+        writer.write(self.enc(frame(payload)))
+        await writer.drain()
 
     async def recv(self) -> bytes:
-        first = self.dec(await self.reader.readexactly(1))[0]
+        reader = self.reader
+        assert reader is not None
+        first = self.dec(await reader.readexactly(1))[0]
         if first < 0x7F:
             words = first
         else:
-            words = int.from_bytes(self.dec(await self.reader.readexactly(3)), "little")
-        return self.dec(await self.reader.readexactly(words * 4))
+            words = int.from_bytes(self.dec(await reader.readexactly(3)), "little")
+        return self.dec(await reader.readexactly(words * 4))
 
-    async def close(self):
-        if self.writer:
-            self.writer.close()
+    async def close(self) -> None:
+        writer = self.writer
+        if writer is not None:
+            writer.close()
             with contextlib.suppress(Exception):
-                await self.writer.wait_closed()
+                await writer.wait_closed()
 
 
 async def start_datacenter(handler=None) -> MTProtoServer:
@@ -284,25 +290,35 @@ async def test_handshake_timeout_drops_silent_client():
     await dc.stop()
 
 
-async def test_unreachable_datacenter_is_handled():
+async def test_unreachable_datacenter_is_handled(monkeypatch: pytest.MonkeyPatch):
     """ДЦ лежит — прокси не должен падать."""
+    unreachable = ("127.0.0.1", 1)
+    open_connection = asyncio.open_connection
+
+    async def connect(host: str, port: int):
+        if (host, port) == unreachable:
+            raise ConnectionRefusedError("test datacenter is unavailable")
+        return await open_connection(host, port)
+
+    monkeypatch.setattr(asyncio, "open_connection", connect)
     secret = generate_secret()
     proxy = MTProtoProxy(ProxyConfig(
         host="127.0.0.1", port=0, secret=secret,
-        datacenters={2: ("127.0.0.1", 1)},     # заведомо закрытый порт
-        connect_timeout=1.0,
+        datacenters={2: unreachable},
     ))
     await proxy.start()
 
     client = ProxyClient(secret=bytes.fromhex(secret))
-    await client.connect(proxy.port)
-    await asyncio.sleep(0.5)
-
-    assert proxy.stats.upstream_failures >= 1
-    assert proxy.stats.active == 0
-
-    await client.close()
-    await proxy.stop()
+    try:
+        await client.connect(proxy.port)
+        reader = client.reader
+        assert reader is not None
+        assert await asyncio.wait_for(reader.read(1), timeout=2) == b""
+        assert proxy.stats.upstream_failures == 1
+        assert proxy.stats.active == 0
+    finally:
+        await client.close()
+        await proxy.stop()
 
 
 async def test_client_disconnect_frees_slot():
@@ -316,7 +332,9 @@ async def test_client_disconnect_frees_slot():
     assert proxy.stats.active == 10
 
     for c in clients:
-        c.writer.transport.abort()          # резкий обрыв
+        writer = c.writer
+        assert writer is not None
+        writer.transport.abort()
     await asyncio.sleep(0.5)
 
     assert proxy.stats.active == 0, "connections leaked"
@@ -387,3 +405,39 @@ async def test_proxy_stops_quickly():
     for c in clients:
         await c.close()
     await dc.stop()
+
+
+@pytest.mark.parametrize("cancel_serve", [False, True])
+async def test_shutdown_closes_client_waiting_for_header(cancel_serve: bool):
+    proxy = MTProtoProxy(ProxyConfig(host="127.0.0.1", port=0, handshake_timeout=30))
+    await proxy.start()
+    serving = asyncio.create_task(proxy.serve_forever()) if cancel_serve else None
+    reader, writer = await asyncio.open_connection("127.0.0.1", proxy.port)
+
+    async def wait_for_client() -> None:
+        while proxy.stats.active == 0:
+            await asyncio.sleep(0)
+
+    try:
+        await asyncio.wait_for(wait_for_client(), timeout=2)
+        if serving is None:
+            await asyncio.wait_for(proxy.stop(), timeout=2)
+        else:
+            serving.cancel()
+            done, _ = await asyncio.wait({serving}, timeout=2)
+            assert serving in done
+            assert serving.cancelled()
+        assert await asyncio.wait_for(reader.read(1), timeout=2) == b""
+        assert proxy.stats.active == 0
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await proxy.stop()
+        if serving is not None:
+            await asyncio.gather(serving, return_exceptions=True)
+
+    await proxy.start()
+    try:
+        assert proxy.port > 0
+    finally:
+        await proxy.stop()

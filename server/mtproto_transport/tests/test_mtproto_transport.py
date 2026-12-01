@@ -6,17 +6,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-from mtproto_transport.obfuscation import (  # noqa: E402
+from mtproto_transport.obfuscation import (
     ObfuscationError, accept_header, frame, make_client_header,
 )
-from mtproto_transport.server import (  # noqa: E402
+from mtproto_transport.server import (
     Connection, MTProtoServer, ServerConfig,
 )
 
@@ -30,8 +28,8 @@ class Client:
 
     def __init__(self, dc_id: int = 2):
         self.header, self.enc, self.dec = make_client_header(dc_id)
-        self.reader = None
-        self.writer = None
+        self.reader: asyncio.StreamReader | None = None
+        self.writer: asyncio.StreamWriter | None = None
 
     async def connect(self, port: int):
         self.reader, self.writer = await asyncio.open_connection("127.0.0.1", port)
@@ -39,21 +37,25 @@ class Client:
         await self.writer.drain()
 
     async def send(self, payload: bytes):
-        self.writer.write(self.enc(frame(payload)))
-        await self.writer.drain()
+        writer = self.writer
+        assert writer is not None
+        writer.write(self.enc(frame(payload)))
+        await writer.drain()
 
     async def recv(self) -> bytes:
-        first = self.dec(await self.reader.readexactly(1))[0]
+        reader = self.reader
+        assert reader is not None
+        first = self.dec(await reader.readexactly(1))[0]
         if first < 0x7F:
             words = first
         else:
-            words = int.from_bytes(self.dec(await self.reader.readexactly(3)), "little")
-        return self.dec(await self.reader.readexactly(words * 4))
+            words = int.from_bytes(self.dec(await reader.readexactly(3)), "little")
+        return self.dec(await reader.readexactly(words * 4))
 
     async def close(self):
-        if self.writer:
+        if self.writer is not None:
             self.writer.close()
-            with __import__("contextlib").suppress(Exception):
+            with contextlib.suppress(ConnectionError):
                 await self.writer.wait_closed()
 
 
@@ -171,6 +173,7 @@ async def test_abrupt_disconnect_frees_slot():
 
     # Рвём соединения без всякого прощания.
     for c in clients:
+        assert c.writer is not None
         c.writer.transport.abort()
 
     await asyncio.sleep(0.5)
@@ -279,6 +282,34 @@ async def test_server_stop_closes_everything():
 
     for c in clients:
         await c.close()
+
+
+async def test_server_stop_closes_clients_waiting_for_header():
+    server = await start_server(handshake_timeout=30)
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    try:
+        await asyncio.wait_for(server.stop(), timeout=3)
+        assert await asyncio.wait_for(reader.read(1), timeout=3) == b""
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.stop()
+
+
+async def test_server_times_out_incomplete_frame():
+    server = await start_server(idle_timeout=0.2)
+    client = Client()
+    try:
+        await client.connect(server.port)
+        reader, writer = client.reader, client.writer
+        assert reader is not None and writer is not None
+        writer.write(client.enc(frame(b"test")[:2]))
+        await writer.drain()
+        assert await asyncio.wait_for(reader.read(1), timeout=3) == b""
+        assert server.stats.timeouts == 1
+    finally:
+        await client.close()
+        await server.stop()
 
 
 # ---------------------------------------------------------------- framing

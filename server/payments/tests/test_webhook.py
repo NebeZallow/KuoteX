@@ -74,6 +74,7 @@ def test_wrong_signature_rejected():
     raw, _ = sign({"a": 1})
     assert not verify_signature(raw, "deadbeef", SECRET)
     assert not verify_signature(raw, "", SECRET)
+    assert not verify_signature(raw, "подпись", SECRET)
 
 
 def test_tampered_payload_rejected(processor):
@@ -162,6 +163,25 @@ def test_amount_tampering_rejected(processor, ledger):
     assert ledger.balance("user1", Currency.STARS) == 1000
 
 
+@pytest.mark.parametrize("amount", ["invalid", 300.5])
+def test_invalid_vip_amount_is_a_webhook_error(processor, ledger, amount):
+    ledger.topup("user1", 1000, Currency.STARS, "init")
+    raw, signature = sign(vip_payload(amount=amount, currency="XTR"))
+
+    with pytest.raises(WebhookError, match="amount") as exc:
+        processor.handle(raw, signature)
+
+    assert exc.value.code == 409
+    assert ledger.balance("user1", Currency.STARS) == 1000
+
+
+def test_vip_accepts_star_currency_alias(processor, ledger):
+    ledger.topup("user1", 1000, Currency.STARS, "init")
+    raw, signature = sign(vip_payload(amount=300, currency="XTR"))
+
+    assert processor.handle(raw, signature)["balance_stars"] == 700
+
+
 def test_insufficient_funds_blocks_vip(processor, ledger, granted):
     ledger.topup("user1", 100, Currency.STARS, "init")
     raw, signature = sign(vip_payload())
@@ -213,6 +233,16 @@ def test_star_pack_credited(processor, ledger, granted):
     assert result["stars_credited"] == 500
     assert ledger.balance("user1", Currency.STARS) == 500
     assert granted["stars"] == [("user1", 500)]
+
+
+def test_star_pack_requires_the_configured_currency_when_provided(processor, ledger):
+    raw, signature = sign(vip_payload(product="stars_500", amount=449, currency="USD"))
+
+    with pytest.raises(WebhookError, match="currency") as exc:
+        processor.handle(raw, signature)
+
+    assert exc.value.code == 409
+    assert ledger.balance("user1", Currency.STARS) == 0
 
 
 def test_star_spam_credits_once(processor, ledger, granted):

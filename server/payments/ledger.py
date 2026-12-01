@@ -26,7 +26,6 @@ from __future__ import annotations
 import contextlib
 import enum
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -219,6 +218,8 @@ class PaymentLedger:
         # Проверка баланса по валютам: деньги не должны появляться из воздуха.
         totals: dict[Currency, int] = {}
         for _account, currency, amount in entries:
+            if type(amount) is not int:
+                raise PaymentError("ledger amounts must be whole units")
             totals[currency] = totals.get(currency, 0) + amount
         for currency, total in totals.items():
             if total != 0:
@@ -456,6 +457,26 @@ class PaymentLedger:
         if amount <= 0:
             raise PaymentError("refund amount must be positive")
 
+        with self._lock:
+            paid = self._conn.execute(
+                """
+                SELECT SUM(p.amount)
+                FROM ledger_entries AS p
+                WHERE p.tx_id = ? AND p.account = ? AND p.currency = ?
+                  AND p.entry_type IN (?, ?) AND p.amount > 0
+                  AND EXISTS (
+                    SELECT 1 FROM ledger_entries AS debit
+                    WHERE debit.tx_id = p.tx_id AND debit.account = ?
+                      AND debit.currency = p.currency AND debit.entry_type = p.entry_type
+                      AND debit.amount = -p.amount
+                  )
+                """,
+                (original_tx_id, SYSTEM_REVENUE, currency.value,
+                 EntryType.GIFT_PURCHASE.value, EntryType.VIP_SUBSCRIPTION.value, user_id),
+            ).fetchone()
+        if paid is None or paid[0] is None or amount > paid[0]:
+            raise PaymentError("refund does not match the original purchase")
+
         return self.post(
             idempotency_key=f"refund:{original_tx_id}",
             entries=[
@@ -509,20 +530,26 @@ class PaymentLedger:
 
         Возвращает список расхождений. Пустой список = всё сходится.
         """
-        problems = []
         with self._lock:
             rows = self._conn.execute(
-                "SELECT account, currency, SUM(amount) FROM ledger_entries"
-                " GROUP BY account, currency"
+                """
+                WITH computed AS (
+                    SELECT account, currency, SUM(amount) AS amount
+                    FROM ledger_entries GROUP BY account, currency
+                )
+                SELECT c.account, c.currency, COALESCE(b.amount, 0), c.amount
+                FROM computed AS c
+                LEFT JOIN balances AS b USING (account, currency)
+                WHERE COALESCE(b.amount, 0) != c.amount
+                UNION ALL
+                SELECT b.account, b.currency, b.amount, 0
+                FROM balances AS b
+                LEFT JOIN computed AS c USING (account, currency)
+                WHERE c.account IS NULL AND b.amount != 0
+                ORDER BY 1, 2
+                """
             ).fetchall()
-            for account, currency, computed in rows:
-                cached_row = self._conn.execute(
-                    "SELECT amount FROM balances WHERE account = ? AND currency = ?",
-                    (account, currency),
-                ).fetchone()
-                cached = cached_row[0] if cached_row else 0
-                if cached != computed:
-                    problems.append(
-                        f"{account}/{currency}: cached={cached} computed={computed}"
-                    )
-        return problems
+        return [
+            f"{account}/{currency}: cached={cached} computed={computed}"
+            for account, currency, cached, computed in rows
+        ]

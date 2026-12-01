@@ -17,12 +17,13 @@ import contextlib
 import logging
 import os
 import socket
+import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from .obfuscation import ObfuscationError, accept_header, frame
+from .obfuscation import ObfuscatedStream, ObfuscationError, accept_header, frame
 
 log = logging.getLogger("kuotex.mtproto.server")
 
@@ -60,10 +61,11 @@ class ConnectionStats:
 class Connection:
     """Одно клиентское соединение."""
 
-    __slots__ = ("reader", "writer", "stream", "peer", "queue",
+    __slots__ = ("__weakref__", "reader", "writer", "stream", "peer", "queue",
                  "_closed", "created_at", "auth_key_id", "tasks")
 
-    def __init__(self, reader, writer, stream, peer, queue_size: int):
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                 stream: ObfuscatedStream, peer: str, queue_size: int):
         self.reader = reader
         self.writer = writer
         self.stream = stream
@@ -118,46 +120,61 @@ class MTProtoServer:
         self.handler = handler
         self.stats = ConnectionStats()
         self._connections: set[Connection] = set()
+        self._clients: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
         self._per_ip: dict[str, int] = defaultdict(int)
-        self._server: asyncio.AbstractServer | None = None
+        self._server: asyncio.Server | None = None
+        self._lifecycle = asyncio.Lock()
 
     # ------------------------------------------------------------ lifecycle
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(
-            self._on_client,
-            host=self.config.host,
-            port=self.config.port,
-            backlog=self.config.backlog,
-            reuse_address=True,
-        )
-        addrs = ", ".join(str(s.getsockname()) for s in self._server.sockets)
-        log.info("MTProto server listening on %s", addrs)
+        async with self._lifecycle:
+            if self._server is not None:
+                return
+            server = await asyncio.start_server(
+                self._accept_client,
+                host=self.config.host,
+                port=self.config.port,
+                backlog=self.config.backlog,
+                reuse_address=True,
+                start_serving=False,
+            )
+            self._server = server
+            try:
+                await server.start_serving()
+            except (Exception, asyncio.CancelledError):
+                await self._stop(server)
+                raise
+            addrs = ", ".join(str(s.getsockname()) for s in server.sockets)
+            log.info("MTProto server listening on %s", addrs)
 
     async def serve_forever(self) -> None:
-        if self._server is None:
-            await self.start()
-        async with self._server:
-            await self._server.serve_forever()
+        await self.start()
+        server = self._server
+        assert server is not None
+        serving = asyncio.create_task(server.serve_forever())
+        try:
+            await asyncio.shield(serving)
+        finally:
+            async with self._lifecycle:
+                if self._server is server:
+                    await self._stop(server)
+            await asyncio.gather(serving, return_exceptions=True)
 
     async def stop(self) -> None:
-        # Порядок важен: сначала снимаем соединения, потом ждём сервер.
-        # Server.wait_closed() дожидается завершения всех обработчиков,
-        # поэтому при обратном порядке он висит до idle_timeout.
-        for conn in list(self._connections):
-            conn.close()
-        await asyncio.sleep(0)
+        async with self._lifecycle:
+            if self._server is not None:
+                await self._stop(self._server)
 
-        if self._server is not None:
-            self._server.close()
-            with contextlib.suppress(Exception, asyncio.TimeoutError):
-                await asyncio.wait_for(self._server.wait_closed(), timeout=5.0)
-        # Даём отменённым задачам один оборот цикла, чтобы обработчики
-        # успели отработать finally и снять соединения с учёта.
-        await asyncio.sleep(0)
-        self._connections.clear()
-        self._per_ip.clear()
-        self.stats.active = 0
+    async def _stop(self, server: asyncio.Server) -> None:
+        server.close()
+        clients = list(self._clients.items())
+        for task, writer in clients:
+            writer.close()
+            task.cancel()
+        await asyncio.gather(*(task for task, _ in clients), return_exceptions=True)
+        await server.wait_closed()
+        self._server = None
 
     @property
     def port(self) -> int:
@@ -185,17 +202,27 @@ class MTProtoServer:
 
     # ------------------------------------------------------------ accept
 
+    def _accept_client(self, reader: asyncio.StreamReader,
+                       writer: asyncio.StreamWriter) -> None:
+        if self._server is None or not self._server.is_serving():
+            writer.close()
+            return
+        # Включаем в лимит клиентов, которые ещё не прислали заголовок.
+        if len(self._clients) >= self.config.max_connections:
+            self.stats.rejected_limit += 1
+            writer.close()
+            return
+        task = asyncio.create_task(self._on_client(reader, writer))
+        self._clients[task] = writer
+        task.add_done_callback(self._clients.pop)
+
     async def _on_client(self, reader: asyncio.StreamReader,
                          writer: asyncio.StreamWriter) -> None:
         peer_info = writer.get_extra_info("peername")
         ip = peer_info[0] if peer_info else "unknown"
 
         # Лимиты проверяем до любой работы — так дешевле отбить флуд.
-        if len(self._connections) >= self.config.max_connections:
-            self.stats.rejected_limit += 1
-            writer.close()
-            return
-        if self._per_ip[ip] >= self.config.max_connections_per_ip:
+        if self._per_ip.get(ip, 0) >= self.config.max_connections_per_ip:
             self.stats.rejected_limit += 1
             log.warning("per-IP limit reached for %s", ip)
             writer.close()
@@ -263,6 +290,7 @@ class MTProtoServer:
         finally:
             if conn is not None:
                 conn.close()
+                await asyncio.gather(*conn.tasks, return_exceptions=True)
                 self._connections.discard(conn)
                 self.stats.active = len(self._connections)
             self._per_ip[ip] -= 1
@@ -281,29 +309,17 @@ class MTProtoServer:
     async def _read_loop(self, conn: Connection) -> None:
         while not conn.closed:
             try:
-                first = await asyncio.wait_for(
-                    conn.reader.readexactly(1), timeout=self.config.idle_timeout
+                body = await asyncio.wait_for(
+                    self._read_frame(conn), timeout=self.config.idle_timeout
                 )
             except asyncio.TimeoutError:
                 self.stats.timeouts += 1
                 log.debug("idle timeout for %s", conn.peer)
                 conn.close()
                 return
-
-            length_byte = conn.stream.decrypt(first)[0]
-            if length_byte < 0x7F:
-                words = length_byte
-            else:
-                ext = conn.stream.decrypt(await conn.reader.readexactly(3))
-                words = int.from_bytes(ext, "little")
-
-            if words <= 0 or words > MAX_FRAME_WORDS:
-                log.warning("bad frame length %s from %s", words, conn.peer)
-                conn.close()
+            if body is None:
                 return
-
-            body = conn.stream.decrypt(await conn.reader.readexactly(words * 4))
-            self.stats.bytes_in += words * 4
+            self.stats.bytes_in += len(body)
 
             try:
                 await self.handler(conn, body)
@@ -313,6 +329,19 @@ class MTProtoServer:
             except Exception:
                 # Ошибка прикладного уровня не должна ронять соединение.
                 log.exception("handler failed for %s", conn.peer)
+
+    async def _read_frame(self, conn: Connection) -> bytes | None:
+        length_byte = conn.stream.decrypt(await conn.reader.readexactly(1))[0]
+        if length_byte < 0x7F:
+            words = length_byte
+        else:
+            ext = conn.stream.decrypt(await conn.reader.readexactly(3))
+            words = int.from_bytes(ext, "little")
+        if not 0 < words <= MAX_FRAME_WORDS:
+            log.warning("bad frame length %s from %s", words, conn.peer)
+            conn.close()
+            return None
+        return conn.stream.decrypt(await conn.reader.readexactly(words * 4))
 
     async def _write_loop(self, conn: Connection) -> None:
         while not conn.closed:
@@ -347,15 +376,13 @@ async def main() -> None:
     )
     server = MTProtoServer(config, echo_handler)
 
-    # uvloop ускоряет asyncio в 2-4 раза. Ставится опционально.
-    with contextlib.suppress(ImportError):
-        import uvloop
-        uvloop.install()
-        log.info("uvloop enabled")
-
     await server.serve_forever()
 
 
 if __name__ == "__main__":
+    if sys.platform != "win32":
+        with contextlib.suppress(ImportError):
+            import uvloop
+            uvloop.install()
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())

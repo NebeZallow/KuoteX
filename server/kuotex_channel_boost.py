@@ -4,12 +4,13 @@ Implements custom MTProto architecture validation and Google Cloud Firestore ACI
 """
 
 from __future__ import annotations
-import math
+
 import time
 import uuid
-from typing import Dict, Any, Tuple, Optional
+from typing import Any
+
 from google.cloud import firestore
-from google.cloud.firestore_v1.transaction import Transaction
+from google.cloud.firestore_v1.async_transaction import AsyncTransaction
 
 
 # --- Custom Domain Exceptions ---
@@ -46,7 +47,7 @@ class UserNotFoundError(BoostSecurityException):
 
 # --- Mathematical Level Progression Table (Exponential MTProto Curve) ---
 
-LEVEL_THRESHOLDS: Dict[int, int] = {
+LEVEL_THRESHOLDS: dict[int, int] = {
     1: 5,
     2: 10,
     3: 20,
@@ -60,7 +61,7 @@ LEVEL_THRESHOLDS: Dict[int, int] = {
 }
 
 
-def compute_channel_level_from_votes(total_votes: int) -> Tuple[int, int]:
+def compute_channel_level_from_votes(total_votes: int) -> tuple[int, int]:
     """
     Computes (level, next_level_required_votes) from raw vote count.
     Level 1: 5 boosts
@@ -80,7 +81,7 @@ def compute_channel_level_from_votes(total_votes: int) -> Tuple[int, int]:
     return min(level, 10), next_req
 
 
-def calculate_perks_for_level(level: int, current_votes: int) -> Dict[str, Any]:
+def calculate_perks_for_level(level: int, current_votes: int) -> dict[str, Any]:
     """
     Derives unlocked perks and feature gates for Telegram/KuoteX channel level.
     """
@@ -103,8 +104,8 @@ def calculate_perks_for_level(level: int, current_votes: int) -> Dict[str, Any]:
 async def recalculate_channel_level(
     db: firestore.AsyncClient,
     channel_id: str,
-    transaction: Optional[Transaction] = None
-) -> Dict[str, Any]:
+    transaction: AsyncTransaction | None = None,
+) -> dict[str, Any]:
     """
     Recalculates level, next-level requirements, and updates feature flags
     for the specified channel document.
@@ -113,39 +114,24 @@ async def recalculate_channel_level(
     channel_ref = db.collection("channels").document(channel_id)
     now_ms = int(time.time() * 1000)
 
-    if transaction is not None:
-        channel_snap = await channel_ref.get(transaction=transaction)
+    async def update_level(active_transaction: AsyncTransaction) -> dict[str, Any]:
+        channel_snap = await channel_ref.get(transaction=active_transaction)
         if not channel_snap.exists:
             raise ChannelNotFoundError(channel_id)
-        
+
         channel_data = channel_snap.to_dict() or {}
         current_votes = int(channel_data.get("current_votes", 0))
-        level, next_req = compute_channel_level_from_votes(current_votes)
-        perks = calculate_perks_for_level(level, current_votes)
-        
+        level, _ = compute_channel_level_from_votes(current_votes)
         update_payload = {
-            **perks,
-            "updated_at": now_ms
+            **calculate_perks_for_level(level, current_votes),
+            "updated_at": now_ms,
         }
-        transaction.update(channel_ref, update_payload)
+        active_transaction.update(channel_ref, update_payload)
         return update_payload
 
-    # Non-transactional fallback
-    channel_snap = await channel_ref.get()
-    if not channel_snap.exists:
-        raise ChannelNotFoundError(channel_id)
-
-    channel_data = channel_snap.to_dict() or {}
-    current_votes = int(channel_data.get("current_votes", 0))
-    level, next_req = compute_channel_level_from_votes(current_votes)
-    perks = calculate_perks_for_level(level, current_votes)
-
-    update_payload = {
-        **perks,
-        "updated_at": now_ms
-    }
-    await channel_ref.update(update_payload)
-    return update_payload
+    if transaction is not None:
+        return await update_level(transaction)
+    return await firestore.async_transactional(update_level)(db.transaction())
 
 
 async def apply_channel_boost(
@@ -153,7 +139,7 @@ async def apply_channel_boost(
     user_id: str,
     channel_id: str,
     votes_count: int = 1
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Validates user privileges, decrements available vote balance,
     increments channel vote tally, and recalculates channel level progression atomically.
@@ -168,8 +154,8 @@ async def apply_channel_boost(
        - channel doc (current_votes + level progression)
        - ledger_transactions doc (immutable audit trace)
     """
-    if votes_count <= 0:
-        raise ValueError("votes_count must be greater than 0")
+    if isinstance(votes_count, bool) or not isinstance(votes_count, int) or votes_count <= 0:
+        raise ValueError("votes_count must be a positive integer")
 
     now_ms = int(time.time() * 1000)
     tx_id = f"tx_boost_{now_ms}_{uuid.uuid4().hex[:8]}"
@@ -179,7 +165,7 @@ async def apply_channel_boost(
     ledger_ref = db.collection("ledger_transactions").document(tx_id)
 
     @firestore.async_transactional
-    async def _tx_boost_step(transaction: Transaction) -> Dict[str, Any]:
+    async def _tx_boost_step(transaction: AsyncTransaction) -> dict[str, Any]:
         # 1. Fetch User & Channel Document snapshots
         user_snap = await user_ref.get(transaction=transaction)
         channel_snap = await channel_ref.get(transaction=transaction)
@@ -194,7 +180,7 @@ async def apply_channel_boost(
 
         # 2. Privilege Validation
         user_role = str(user_data.get("role", "user")).lower()
-        vip_status = bool(user_data.get("vip_status", False))
+        vip_status = user_data.get("vip_status") is True
         vip_expiration = int(user_data.get("vip_expiration", 0))
 
         is_vip_active = vip_status and (vip_expiration == 0 or now_ms < vip_expiration)
@@ -215,7 +201,7 @@ async def apply_channel_boost(
         remaining_votes = available_votes if is_dev else (available_votes - votes_count)
 
         # 4. User Allocated Boosts Update
-        allocated_boosts = list(user_data.get("allocated_boosts", []))
+        allocated_boosts = [dict(entry) for entry in user_data.get("allocated_boosts", [])]
         found_existing = False
         for entry in allocated_boosts:
             if entry.get("channel_id") == channel_id:
@@ -240,7 +226,7 @@ async def apply_channel_boost(
         # 5. Channel Vote Count & Level Recalculation
         current_votes = int(channel_data.get("current_votes", 0))
         new_total_votes = current_votes + votes_count
-        new_level, next_req = compute_channel_level_from_votes(new_total_votes)
+        new_level, _ = compute_channel_level_from_votes(new_total_votes)
         perks_payload = calculate_perks_for_level(new_level, new_total_votes)
 
         transaction.update(channel_ref, {

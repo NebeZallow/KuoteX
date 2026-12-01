@@ -15,17 +15,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import logging
+import math
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .ledger import (
-    Currency, DuplicateOperation, InsufficientFunds, PaymentError,
-    PaymentLedger, TransactionResult,
+    Currency, InsufficientFunds, PaymentLedger,
 )
-
-log = logging.getLogger("kuotex.payments.webhook")
 
 VIP_PRICE_STARS = 300
 VIP_DURATION_DAYS = 30
@@ -54,19 +52,16 @@ class WebhookConfig:
     secret: str
     # Прайс-лист на сервере. Клиент не может назначить свою цену.
     vip_price_stars: int = VIP_PRICE_STARS
-    star_packs: dict[str, tuple[int, int, Currency]] = None  # id -> (звёзды, цена, валюта)
+    star_packs: dict[str, tuple[int, int, Currency]] = field(default_factory=lambda: {
+        "stars_100": (100, 99, Currency.FIAT_RUB),
+        "stars_500": (500, 449, Currency.FIAT_RUB),
+        "stars_1000": (1000, 849, Currency.FIAT_RUB),
+    })
     verify_timestamp: bool = True
 
     def __post_init__(self):
         if not self.secret or len(self.secret) < 16:
             raise ValueError("webhook secret must be at least 16 characters")
-        if self.star_packs is None:
-            # Пакеты звёзд: сколько начисляем и сколько стоит.
-            self.star_packs = {
-                "stars_100": (100, 99, Currency.FIAT_RUB),
-                "stars_500": (500, 449, Currency.FIAT_RUB),
-                "stars_1000": (1000, 849, Currency.FIAT_RUB),
-            }
 
 
 def verify_signature(payload: bytes, signature: str, secret: str) -> bool:
@@ -75,7 +70,7 @@ def verify_signature(payload: bytes, signature: str, secret: str) -> bool:
     Обычное `==` выходит на первом различии и позволяет подобрать
     подпись по времени ответа.
     """
-    if not signature:
+    if not signature or not signature.isascii():
         return False
     expected = hmac.new(
         key=secret.encode("utf-8"), msg=payload, digestmod=hashlib.sha256
@@ -109,7 +104,7 @@ class PaymentWebhookProcessor:
 
         try:
             data = json.loads(raw_payload.decode("utf-8"))
-        except Exception as exc:
+        except (ValueError, RecursionError) as exc:
             raise WebhookError(f"invalid JSON: {exc}") from exc
 
         if not isinstance(data, dict):
@@ -123,8 +118,16 @@ class PaymentWebhookProcessor:
         user_id = data.get("user_id")
         if not payment_id or not user_id:
             raise WebhookError("missing payment_id or user_id")
+        if type(payment_id) not in (str, int) or type(user_id) not in (str, int):
+            raise WebhookError("invalid payment_id or user_id")
 
-        product = data.get("product") or data.get("invoice_payload") or "vip"
+        product = data.get("product")
+        if product is None or product == "":
+            product = data.get("invoice_payload")
+        if product is None or product == "":
+            product = "vip"
+        elif not isinstance(product, str):
+            raise WebhookError("invalid product")
 
         if product == "vip":
             return self._fulfill_vip(str(user_id), str(payment_id), data)
@@ -133,14 +136,16 @@ class PaymentWebhookProcessor:
 
         raise WebhookError(f"unknown product: {product}")
 
-    def _check_timestamp(self, data: dict) -> None:
+    def _check_timestamp(self, data: dict[str, Any]) -> None:
         raw = data.get("timestamp")
         if raw is None:
             raise WebhookError("missing timestamp")
         try:
             timestamp = float(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise WebhookError("invalid timestamp") from exc
+        if not math.isfinite(timestamp):
+            raise WebhookError("invalid timestamp")
 
         # Провайдеры шлют и в секундах, и в миллисекундах.
         if timestamp > 1e12:
@@ -152,22 +157,38 @@ class PaymentWebhookProcessor:
         if age < -MAX_WEBHOOK_AGE_SECONDS:
             raise WebhookError("webhook timestamp is in the future")
 
+    @staticmethod
+    def _check_price(data: dict[str, Any], price: int, currency: Currency) -> None:
+        claimed_amount = data.get("amount")
+        if claimed_amount is not None:
+            if isinstance(claimed_amount, str):
+                claimed_amount = claimed_amount.strip()
+            if isinstance(claimed_amount, str) and claimed_amount.isascii() and claimed_amount.isdecimal():
+                try:
+                    claimed_amount = int(claimed_amount)
+                except ValueError as exc:
+                    raise WebhookError("invalid amount", code=409) from exc
+            if type(claimed_amount) is not int or claimed_amount != price:
+                raise WebhookError(f"amount mismatch: expected {price}", code=409)
+
+        claimed_currency = data.get("currency")
+        if claimed_currency is not None:
+            accepted = (currency.value,)
+            if currency is Currency.STARS:
+                accepted += ("XTR",)
+            if claimed_currency not in accepted:
+                raise WebhookError(f"currency mismatch: expected {currency.value}", code=409)
+
     # ------------------------------------------------------------ vip
 
     def _fulfill_vip(
-        self, user_id: str, payment_id: str, data: dict
+        self, user_id: str, payment_id: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         """Выдача VIP. Цену берём из конфига, а не из запроса."""
         price = self.config.vip_price_stars
         currency = Currency.STARS
 
-        # Если провайдер прислал сумму, она обязана совпасть с нашей.
-        # Иначе это попытка купить VIP за 1 звезду.
-        claimed = data.get("amount")
-        if claimed is not None and int(claimed) != price:
-            raise WebhookError(
-                f"amount mismatch: expected {price}, got {claimed}", code=409
-            )
+        self._check_price(data, price, currency)
 
         try:
             result = self.ledger.purchase_vip(user_id, price, currency, payment_id)
@@ -196,7 +217,7 @@ class PaymentWebhookProcessor:
     # ------------------------------------------------------------ stars
 
     def _fulfill_stars(
-        self, user_id: str, payment_id: str, pack_id: str, data: dict
+        self, user_id: str, payment_id: str, pack_id: str, data: dict[str, Any]
     ) -> dict[str, Any]:
         """Начисление звёзд после оплаты фиатом.
 
@@ -204,12 +225,7 @@ class PaymentWebhookProcessor:
         провайдер ни прислал вебхук, начисление произойдёт один раз.
         """
         stars, price, price_currency = self.config.star_packs[pack_id]
-
-        claimed = data.get("amount")
-        if claimed is not None and int(claimed) != price:
-            raise WebhookError(
-                f"amount mismatch: expected {price}, got {claimed}", code=409
-            )
+        self._check_price(data, price, price_currency)
 
         result = self.ledger.topup(user_id, stars, Currency.STARS, payment_id)
 
@@ -241,7 +257,7 @@ class GiftPurchaseService:
         self.ledger = ledger
         # catalog: gift_id -> {"price_stars": int, "price_fiat": {...}, "supply": int}
         self.catalog = catalog or {}
-        self._supply_lock = __import__("threading").RLock()
+        self._supply_lock = threading.RLock()
 
     def purchase(
         self,
