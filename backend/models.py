@@ -1,24 +1,29 @@
-from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Float, ForeignKey
-from datetime import datetime
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from datetime import datetime, timezone
 
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    pass
+
 
 class Bot(Base):
     __tablename__ = 'bots'
-    
-    id = Column(Integer, primary_key=True, index=True)
-    owner_id = Column(Integer, index=True)
-    token_hash = Column(String, unique=True, index=True)
-    name = Column(String)
-    username = Column(String, unique=True)
-    about = Column(String, nullable=True)
-    description = Column(String, nullable=True)
-    botpic_url = Column(String, nullable=True)
-    is_inline = Column(Boolean, default=False)
-    webhook_url = Column(String, nullable=True)
-    webhook_secret = Column(String, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    owner_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    token_hash: Mapped[str | None] = mapped_column(String, unique=True, index=True)
+    name: Mapped[str | None] = mapped_column(String)
+    username: Mapped[str | None] = mapped_column(String, unique=True)
+    about: Mapped[str | None] = mapped_column(String)
+    description: Mapped[str | None] = mapped_column(String)
+    botpic_url: Mapped[str | None] = mapped_column(String)
+    is_inline: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    webhook_url: Mapped[str | None] = mapped_column(String)
+    webhook_secret: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
 
 class BotCommand(Base):
     __tablename__ = 'bot_commands'
