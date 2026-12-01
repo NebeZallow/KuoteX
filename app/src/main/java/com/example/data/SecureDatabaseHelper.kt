@@ -6,7 +6,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
-import net.sqlcipher.database.SupportFactory
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import java.nio.CharBuffer
+import java.nio.charset.StandardCharsets
 
 class SecureDatabaseHelper private constructor(context: Context) {
 
@@ -54,15 +56,16 @@ class SecureDatabaseHelper private constructor(context: Context) {
             return synchronized(lock) {
                 delegate?.let { return it }
                 val created = try {
-                    net.sqlcipher.database.SQLiteDatabase.loadLibs(appContext)
+                    System.loadLibrary("sqlcipher")
                     val passphrase = CryptoManager.getDatabasePassphrase(appContext)
-                    val passphraseBytes = net.sqlcipher.database.SQLiteDatabase.getBytes(passphrase)
+                    val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(passphrase))
+                    val passphraseBytes = ByteArray(byteBuffer.remaining()).also { byteBuffer.get(it) }
                     try {
                         DatabaseDiagnosticUtility.performStartupDiagnostics(appContext, dbName, passphrase)
                     } catch (_: Throwable) {
                         // Ignore diagnostic failures
                     }
-                    SupportFactory(passphraseBytes).create(configuration)
+                    SupportOpenHelperFactory(passphraseBytes).create(configuration)
                 } catch (_: Throwable) {
                     FrameworkSQLiteOpenHelperFactory().create(configuration)
                 }

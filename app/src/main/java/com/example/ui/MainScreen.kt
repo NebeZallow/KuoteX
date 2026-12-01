@@ -279,7 +279,12 @@ fun MainAppNavigation(
             }
         }
         runCatching {
-            context.registerReceiver(receiver, filter)
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             registeredBatteryReceiver = receiver
         }
     }

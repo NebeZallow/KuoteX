@@ -41,9 +41,9 @@
 # ------------------------------------------------------------------------------
 # 3. Security, Encryption & Database (SQLCipher, Tink, Signal Protocol)
 # ------------------------------------------------------------------------------
--keep class net.sqlcipher.** { *; }
--keep class net.sqlcipher.database.** { *; }
--dontwarn net.sqlcipher.**
+-keep class net.zetetic.** { *; }
+-keep class net.zetetic.database.sqlcipher.** { *; }
+-dontwarn net.zetetic.**
 
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**

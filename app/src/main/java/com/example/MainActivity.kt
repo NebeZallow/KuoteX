@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.IO) {
                             try {
                                 com.example.data.CryptoManager.init(appCtx)
-                                net.sqlcipher.database.SQLiteDatabase.loadLibs(appCtx)
+                                System.loadLibrary("sqlcipher")
                             } catch (_: Throwable) {
                             }
                             try {

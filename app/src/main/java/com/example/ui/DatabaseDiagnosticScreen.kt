@@ -11,8 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.data.CryptoManager
-import net.sqlcipher.database.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import java.io.File
+import java.nio.CharBuffer
+import java.nio.charset.StandardCharsets
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,12 +31,15 @@ fun DatabaseDiagnosticScreen() {
             val dbFile = context.getDatabasePath(dbName)
             
             if (dbFile.exists()) {
-                SQLiteDatabase.loadLibs(context.applicationContext)
+                System.loadLibrary("sqlcipher")
+                val byteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(passphrase))
+                val passphraseBytes = ByteArray(byteBuffer.remaining()).also { byteBuffer.get(it) }
                 val db = SQLiteDatabase.openDatabase(
                     dbFile.absolutePath,
-                    passphrase,
+                    passphraseBytes,
                     null,
-                    SQLiteDatabase.OPEN_READWRITE
+                    SQLiteDatabase.OPEN_READWRITE,
+                    null
                 )
                 
                 val schemaCursor = db.rawQuery("PRAGMA user_version;", null)

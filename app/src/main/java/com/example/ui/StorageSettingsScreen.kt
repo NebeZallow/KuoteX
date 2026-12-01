@@ -641,7 +641,9 @@ fun StorageUsageScreen(viewModel: AppViewModel, navController: NavController) {
     var animationTrigger by remember { mutableStateOf(false) }
     
     LaunchedEffect(Unit) {
-        if (!storagePermissionState.status.isGranted) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU &&
+            !storagePermissionState.status.isGranted
+        ) {
             storagePermissionState.launchPermissionRequest()
         }
         animationTrigger = true

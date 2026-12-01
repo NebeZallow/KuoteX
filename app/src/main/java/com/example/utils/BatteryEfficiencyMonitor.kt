@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,16 +65,27 @@ object BatteryEfficiencyMonitor {
         sessionStartTimestamp = System.currentTimeMillis()
         sessionStartUptimeMs = SystemClock.uptimeMillis()
 
+        val appContext = context.applicationContext
         try {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-            val batteryStatus: Intent? = context.registerReceiver(null, filter)
+            val batteryStatus: Intent? = ContextCompat.registerReceiver(
+                appContext,
+                null,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             batteryStatus?.let { updateFromIntent(it) }
 
-            context.registerReceiver(object : BroadcastReceiver() {
-                override fun onReceive(c: Context?, intent: Intent?) {
-                    intent?.let { updateFromIntent(it) }
-                }
-            }, filter)
+            ContextCompat.registerReceiver(
+                appContext,
+                object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        intent?.let { updateFromIntent(it) }
+                    }
+                },
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to register battery receiver", e)
         }

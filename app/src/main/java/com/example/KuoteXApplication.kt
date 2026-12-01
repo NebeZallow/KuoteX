@@ -56,7 +56,7 @@ class KuoteXApplication : Application(), ImageLoaderFactory {
         applicationScope.launch {
             try {
                 com.example.data.CryptoManager.init(appContext)
-                net.sqlcipher.database.SQLiteDatabase.loadLibs(appContext)
+                System.loadLibrary("sqlcipher")
             } catch (e: Throwable) {
                 Log.w("KuoteXApplication", "Security subsystems init: ${e.message}")
             }

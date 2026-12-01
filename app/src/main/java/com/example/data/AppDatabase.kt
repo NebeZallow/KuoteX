@@ -11,7 +11,6 @@ import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import net.sqlcipher.database.SupportFactory
 
 import com.example.ui.Chat
 import com.example.ui.Draft

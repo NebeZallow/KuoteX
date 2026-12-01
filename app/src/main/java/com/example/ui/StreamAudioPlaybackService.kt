@@ -60,10 +60,14 @@ class StreamAudioPlaybackService : Service() {
                 putExtra(EXTRA_STREAM_HOST_USER_ID, session.hostUserId)
                 putExtra(EXTRA_STREAM_AVATAR, session.hostAvatarUrl)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("StreamAudioService", "Unable to start foreground service: ${e.message}")
             }
         }
 
@@ -147,20 +151,29 @@ class StreamAudioPlaybackService : Service() {
 
     private fun startForegroundServiceWithNotification(session: LiveStreamSession) {
         val notification = buildNotification(session)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("StreamAudioService", "startForeground failed: ${e.message}")
+            stopSelf()
         }
     }
 
     private fun updateNotification(session: LiveStreamSession) {
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(session))
+        try {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.notify(NOTIFICATION_ID, buildNotification(session))
+        } catch (e: SecurityException) {
+            android.util.Log.w("StreamAudioService", "Notification update denied: ${e.message}")
+        }
     }
 
     private fun buildNotification(session: LiveStreamSession): Notification {
@@ -346,6 +359,11 @@ class StreamAudioPlaybackService : Service() {
             stopForeground(true)
         }
         stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopPlaybackAndService()
+        super.onTimeout(startId, fgsType)
     }
 
     override fun onDestroy() {

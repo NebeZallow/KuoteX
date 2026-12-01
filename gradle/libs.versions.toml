@@ -2,7 +2,7 @@
 credentials = "1.3.0"
 googleid = "1.1.1"
 workRuntimeKtx = "2.9.0"
-agp = "9.5.3"
+agp = "9.1.1"
 coreKtx = "1.18.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
@@ -43,7 +43,7 @@ leakcanary = "2.14"
 roborazzi = "1.59.0"
 firebaseBom = "34.12.0"
 secretsGradlePlugin = "2.0.1"
-sqlcipher = "4.5.4"
+sqlcipher = "4.21.0"
 sqliteKtx = "2.4.0"
 tink = "1.8.0"
 
@@ -120,7 +120,7 @@ roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "robora
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-ai = { group = "com.google.firebase", name = "firebase-ai" }
 tink-android = { group = "com.google.crypto.tink", name = "tink-android", version.ref = "tink" }
-android-database-sqlcipher = { group = "net.zetetic", name = "android-database-sqlcipher", version.ref = "sqlcipher" }
+android-database-sqlcipher = { group = "net.zetetic", name = "sqlcipher-android", version.ref = "sqlcipher" }
 androidx-sqlite-ktx = { group = "androidx.sqlite", name = "sqlite-ktx", version.ref = "sqliteKtx" }
 lottie-compose = { group = "com.airbnb.android", name = "lottie-compose", version.ref = "lottieCompose" }
 
