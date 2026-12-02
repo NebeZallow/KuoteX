@@ -541,15 +541,26 @@ fun ChannelWallpaperCanvas(
 fun ChannelBackgroundLayer(
     customization: ChannelCustomization,
     modifier: Modifier = Modifier,
-    transparentWhenNone: Boolean = false
+    transparentWhenNone: Boolean = false,
+    activeTheme: com.example.ui.AppTheme = com.example.ui.AppTheme.DEFAULT
 ) {
     if (customization.chatWallpaperId == "none" && customization.wallpaperCustomUri.isNullOrBlank()) {
         if (transparentWhenNone) {
-            WallpaperLuxuryEdgeFadeOverlay(
-                fadeColor = Color(0xFF070A10),
-                modifier = modifier,
-                edgeIntensity = 0.72f
-            )
+            Box(modifier = modifier) {
+                when (activeTheme) {
+                    com.example.ui.AppTheme.NEON_SNOWFLAKES -> com.example.ui.NeonSnowflakesBackground(isStatic = true, opacity = 1f)
+                    com.example.ui.AppTheme.NEON_CHERRY_BLOSSOM -> com.example.ui.NeonCherryBlossomBackground(isStatic = true, opacity = 1f)
+                    com.example.ui.AppTheme.NEON_CONFETTI -> com.example.ui.NeonConfettiBackground(isStatic = true, opacity = 1f)
+                    com.example.ui.AppTheme.NEON_MOON -> com.example.ui.NeonMoonBackground(opacity = 1f)
+                    com.example.ui.AppTheme.NEON_ROOM_FOG -> com.example.ui.NeonRoomFogBackground(opacity = 1f)
+                    com.example.ui.AppTheme.DEFAULT -> com.example.ui.ElegantDarkBackground(opacity = 1f)
+                }
+                WallpaperLuxuryEdgeFadeOverlay(
+                    fadeColor = Color(0xFF070A10),
+                    modifier = Modifier.fillMaxSize(),
+                    edgeIntensity = 0.72f
+                )
+            }
         } else {
             Box(
                 modifier = modifier.background(MaterialTheme.colorScheme.background)

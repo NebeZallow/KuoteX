@@ -66,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.ui.channel.*
 import com.example.ui.group.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.text.BasicTextField
@@ -73,10 +74,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
 import com.example.ui.media.*
 import com.example.ui.components.ReplyMediaMeta
 import com.example.ui.components.TelegramReplyCustomizationOverlay
@@ -478,8 +481,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
     }
     
     LaunchedEffect(chatId) {
-        MediaExpressionManager.init(context)
-        ChannelCustomizationManager.init(context)
+        withContext(Dispatchers.IO) {
+            MediaExpressionManager.init(context)
+            ChannelCustomizationManager.init(context)
+        }
         viewModel.markMessagesAsRead(chatId, activeAccount?.id ?: "")
     }
 
@@ -642,11 +647,38 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
         navController.navigateSafe(AppDestinations.chatTargetPicker("forward"))
     }
     
-    Box(modifier = Modifier.fillMaxSize()) {
+    val activeTheme by viewModel.theme.collectAsStateWithLifecycle()
+    val edgeSwipeOffset = remember { Animatable(0f) }
+    var isNavigatingBack by remember { mutableStateOf(false) }
+    val triggerSmoothBack: () -> Unit = {
+        if (!isNavigatingBack) {
+            isNavigatingBack = true
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            navController.popBackStackSafe()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationX = edgeSwipeOffset.value
+            }
+    ) {
         com.example.ui.channel.ChannelBackgroundLayer(
             customization = channelCustomization,
             transparentWhenNone = true,
+            activeTheme = activeTheme,
             modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .width(1.dp)
+                .zIndex(25f)
+                .background(Color.White.copy(alpha = 0.08f))
         )
         Scaffold(
             containerColor = Color.Transparent,
@@ -923,11 +955,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = { 
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
-                        navController.popBackStack() 
-                    }) {
+                    IconButton(onClick = triggerSmoothBack) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "Назад к списку чатов")
                     }
                 },
@@ -1056,7 +1084,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 },
                                 onDeleteChannel = {
                                     viewModel.deleteChat(chatId)
-                                    navController.popBackStack()
+                                    triggerSmoothBack()
                                 }
                             )
                         }
@@ -4654,7 +4682,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                 onConfirm = {
                     showLeaveChannelDialog = false
                     viewModel.deleteChat(chatId)
-                    navController.popBackStack()
+                    triggerSmoothBack()
                     android.widget.Toast.makeText(context, "Вы покинули чат", android.widget.Toast.LENGTH_SHORT).show()
                 }
             )
@@ -4679,7 +4707,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     if (shouldBlock) {
                         viewModel.blockUser(chat.id)
                         viewModel.deleteChat(chat.id)
-                        navController.popBackStack()
+                        triggerSmoothBack()
                     }
                     android.widget.Toast.makeText(context, "Жалоба отправлена модераторам", android.widget.Toast.LENGTH_SHORT).show()
                     showBotReportDialog = false
@@ -4704,7 +4732,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     viewModel.blockUser(chat.id)
                     viewModel.deleteChat(chat.id)
                     android.widget.Toast.makeText(context, "Бот ${chat.title} заблокирован", android.widget.Toast.LENGTH_SHORT).show()
-                    navController.popBackStack()
+                    triggerSmoothBack()
                 }
             )
         }
@@ -5601,6 +5629,52 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     isVideoRecording = false
                     recordingSeconds = 0
                 }
+            )
+        }
+
+        if (!isSelectionMode && !isSearchMode && !showMediaPanel && !showLightboxViewer && !isVideoRecording && !isVoiceRecording) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(20.dp)
+                    .zIndex(20f)
+                    .pointerInput(chatId) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { _, dragAmount ->
+                                val next = (edgeSwipeOffset.value + dragAmount).coerceIn(0f, 360f)
+                                coroutineScope.launch {
+                                    edgeSwipeOffset.snapTo(next)
+                                }
+                            },
+                            onDragEnd = {
+                                if (edgeSwipeOffset.value > 110f) {
+                                    triggerSmoothBack()
+                                } else {
+                                    coroutineScope.launch {
+                                        edgeSwipeOffset.animateTo(
+                                            0f,
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                coroutineScope.launch {
+                                    edgeSwipeOffset.animateTo(
+                                        0f,
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
             )
         }
         }

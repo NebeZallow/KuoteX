@@ -188,6 +188,11 @@ class MainActivity : ComponentActivity() {
                                 com.google.firebase.auth.FirebaseAuth.getInstance()
                             } catch (_: Throwable) {
                             }
+                            try {
+                                com.example.ui.media.MediaExpressionManager.init(appCtx)
+                                com.example.ui.channel.ChannelCustomizationManager.init(appCtx)
+                            } catch (_: Throwable) {
+                            }
                         }
                     } finally {
                         if (!startupPrewarmDeferred.isCompleted) {

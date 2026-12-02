@@ -3,9 +3,16 @@ package com.example.ui.navigation
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -268,6 +275,9 @@ fun AuthNavGraph(
  * Centralized Authenticated Application Navigation Graph.
  * Ensures each screen retrieves its required ViewModel using the koinViewModel delegate.
  */
+private val NavForwardEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+private val NavBackEasing = CubicBezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
+
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppNavGraph(
@@ -281,16 +291,53 @@ fun MainAppNavGraph(
     storiesProgress: Float = 0f,
     onStoriesProgressChange: (Float) -> Unit = {},
     requestSearchFocus: Boolean = false,
-    onSearchFocusHandled: () -> Unit = {}
+    onSearchFocusHandled: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {},
+    onCreateGroupClick: () -> Unit = {},
+    onCreateChannelClick: () -> Unit = {}
 ) {
     NavHost(
         navController = navController,
         startDestination = AppDestinations.CHAT_LIST,
         modifier = modifier,
-        enterTransition = { fadeIn(animationSpec = tween(180)) },
-        exitTransition = { fadeOut(animationSpec = tween(180)) },
-        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
-        popExitTransition = { fadeOut(animationSpec = tween(180)) }
+        enterTransition = {
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = 300, easing = NavForwardEasing)
+            ) { fullWidth -> (fullWidth * 0.92f).toInt() } +
+                fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing))
+        },
+        exitTransition = {
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = 300, easing = NavForwardEasing)
+            ) { fullWidth -> -(fullWidth * 0.22f).toInt() } +
+                scaleOut(
+                    targetScale = 0.96f,
+                    animationSpec = tween(durationMillis = 300, easing = NavForwardEasing)
+                ) +
+                fadeOut(animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing))
+        },
+        popEnterTransition = {
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = 300, easing = NavBackEasing)
+            ) { fullWidth -> -(fullWidth * 0.22f).toInt() } +
+                scaleIn(
+                    initialScale = 0.96f,
+                    animationSpec = tween(durationMillis = 300, easing = NavBackEasing)
+                ) +
+                fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        },
+        popExitTransition = {
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = 280, easing = NavBackEasing)
+            ) { fullWidth -> fullWidth } +
+                fadeOut(
+                    animationSpec = tween(
+                        durationMillis = 210,
+                        delayMillis = 55,
+                        easing = FastOutLinearInEasing
+                    )
+                )
+        }
     ) {
         composable(AppDestinations.CHAT_LIST) {
             ChatListScreen(
@@ -303,7 +350,10 @@ fun MainAppNavGraph(
                 storiesProgress = storiesProgress,
                 onStoriesProgressChange = onStoriesProgressChange,
                 requestSearchFocus = requestSearchFocus,
-                onSearchFocusHandled = onSearchFocusHandled
+                onSearchFocusHandled = onSearchFocusHandled,
+                onOpenDrawer = onOpenDrawer,
+                onCreateGroupClick = onCreateGroupClick,
+                onCreateChannelClick = onCreateChannelClick
             )
         }
         composable(AppDestinations.ARCHIVED_CHATS) {

@@ -386,8 +386,24 @@ fun MainAppNavigation(
                         mainNavController.removeOnDestinationChangedListener(listener)
                     }
                 }
+                val currentBackStackEntry by mainNavController.currentBackStackEntryAsState()
+                val currentRoute = currentBackStackEntry?.destination?.route?.substringBefore("/")
+                val fullRoute = currentBackStackEntry?.destination?.route
+
+                // Firebase Analytics: Track Screen Transitions
+                LaunchedEffect(fullRoute) {
+                    if (!fullRoute.isNullOrEmpty()) {
+                        com.example.analytics.AnalyticsTracker.logScreenView(
+                            screenName = fullRoute,
+                            screenClass = fullRoute.substringBefore("?").substringBefore("/{"),
+                            params = mapOf("route" to fullRoute)
+                        )
+                    }
+                }
+
                 ModalNavigationDrawer(
                     drawerState = drawerState,
+                    gesturesEnabled = currentRoute == AppDestinations.CHAT_LIST || currentRoute == null,
                     drawerContent = {
                         ModalDrawerSheet(
                             modifier = Modifier.width(300.dp),
@@ -453,257 +469,10 @@ fun MainAppNavigation(
                     }
                 )
             }
-                    val currentBackStackEntry by mainNavController.currentBackStackEntryAsState()
-                    val currentRoute = currentBackStackEntry?.destination?.route?.substringBefore("/")
-                    val fullRoute = currentBackStackEntry?.destination?.route
-                    val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
-                    val totalQueuedCount by viewModel.totalQueuedMessagesCount.collectAsStateWithLifecycle()
-                    val isSyncingQueue by viewModel.isSyncingQueue.collectAsStateWithLifecycle()
-
-                    // Firebase Analytics: Track Screen Transitions
-                    LaunchedEffect(fullRoute) {
-                        if (!fullRoute.isNullOrEmpty()) {
-                            com.example.analytics.AnalyticsTracker.logScreenView(
-                                screenName = fullRoute,
-                                screenClass = fullRoute.substringBefore("?").substringBefore("/{"),
-                                params = mapOf("route" to fullRoute)
-                            )
-                        }
-                    }
-
-                    Scaffold(
-                        containerColor = Color.Transparent, // Let Canvas show through
-                        topBar = {
-                            if (currentRoute == "chat_list") {
-                                val activeAccount = LocalActiveAccount.current
-                                val activeStreams by viewModel.activeStreams.collectAsStateWithLifecycle()
-                                val isSelfStreaming = activeAccount?.let { viewModel.isUserStreaming(it.id) } ?: false
-                                val headerStories = remember(activeAccount, activeStreams, isSelfStreaming) {
-                                    getEffectiveStories(activeAccount, activeStreams, isSelfStreaming)
-                                }
-
-                                TopAppBar(
-                                    title = { 
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Start
-                                        ) {
-                                            // Telegram-style Compact Avatar Group shown in TopAppBar header
-                                            // Smoothly scales down and fades out when big stories panel expands below!
-                                            val compactAvatarScale = (1f - storiesProgress).coerceIn(0f, 1f)
-                                            val compactAvatarAlpha = (1f - storiesProgress * 1.5f).coerceIn(0f, 1f)
-                                            if (compactAvatarScale > 0.01f) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .graphicsLayer {
-                                                            scaleX = compactAvatarScale
-                                                            scaleY = compactAvatarScale
-                                                            alpha = compactAvatarAlpha
-                                                            transformOrigin = TransformOrigin(0f, 0.5f)
-                                                        }
-                                                ) {
-                                                    CompactStoryAvatarGroup(
-                                                        stories = headerStories,
-                                                        onClick = {
-                                                            isStoryExpanded = !isStoryExpanded
-                                                        }
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width((6 * compactAvatarScale).dp))
-                                            }
-
-                                            AnimatedContent(
-                                                targetState = connectionStatus,
-                                                transitionSpec = {
-                                                    fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
-                                                },
-                                                label = "connectionStatusAnim"
-                                            ) { status ->
-                                                when (status) {
-                                                    ConnectionStatus.OFFLINE -> {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                        ) {
-                                                            CircularProgressIndicator(
-                                                                modifier = Modifier.size(14.dp),
-                                                                strokeWidth = 2.dp,
-                                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                                                            )
-                                                            Text(
-                                                                text = if (totalQueuedCount > 0) "Ожидание сети ($totalQueuedCount)..." else "Ожидание сети...",
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                                                maxLines = 1,
-                                                                softWrap = false,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                    ConnectionStatus.CONNECTING -> {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                        ) {
-                                                            CircularProgressIndicator(
-                                                                modifier = Modifier.size(14.dp),
-                                                                strokeWidth = 2.dp,
-                                                                color = MaterialTheme.colorScheme.primary
-                                                            )
-                                                            Text(
-                                                                text = if (totalQueuedCount > 0) "Синхронизация ($totalQueuedCount)..." else "Подключение...",
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                                                maxLines = 1,
-                                                                softWrap = false,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                    ConnectionStatus.ONLINE -> {
-                                                        if (isSyncingQueue && totalQueuedCount > 0) {
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                            ) {
-                                                                CircularProgressIndicator(
-                                                                    modifier = Modifier.size(14.dp),
-                                                                    strokeWidth = 2.dp,
-                                                                    color = MaterialTheme.colorScheme.primary
-                                                                )
-                                                                Text(
-                                                                    text = "Отправка очереди ($totalQueuedCount)...",
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                                                    maxLines = 1,
-                                                                    softWrap = false,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                            }
-                                                        } else {
-                                                            Text(
-                                                                text = "KuoteX",
-                                                                fontWeight = FontWeight.Bold,
-                                                                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
-                                                                maxLines = 1,
-                                                                softWrap = false,
-                                                                overflow = TextOverflow.Clip
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                                    navigationIcon = {
-                                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                            Icon(Icons.Filled.Menu, contentDescription = "Меню")
-                                        }
-                                    },
-                                    colors = TopAppBarDefaults.topAppBarColors(
-                                        containerColor = Color(0xFF18181B).copy(alpha = 0.4f), // bg-zinc-900/40
-                                        titleContentColor = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    actions = {
-                                        // Лупа (Search icon) appears when the search bar below is collapsed on scroll down!
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = isSearchCollapsed,
-                                            enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.8f),
-                                            exit = fadeOut(animationSpec = tween(140)) + scaleOut(targetScale = 0.8f)
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    isSearchCollapsed = false
-                                                    requestSearchFocus = true
-                                                }
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Search,
-                                                    contentDescription = "Поиск по базе данных KuoteX",
-                                                    tint = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        }
-
-                                        // Lock icon (Passcode Lock toggle as seen in Telegram top bar)
-                                        IconButton(
-                                            onClick = {
-                                                mainNavController.navigate("settings/security")
-                                            }
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.Lock,
-                                                contentDescription = "Код-пароль",
-                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                                            )
-                                        }
-
-                                        // Options menu (three dots)
-                                        var showTopMenu by remember { mutableStateOf(false) }
-                                        IconButton(onClick = { showTopMenu = true }) {
-                                            Icon(
-                                                Icons.Filled.MoreVert,
-                                                contentDescription = "Опции",
-                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showTopMenu,
-                                            onDismissRequest = { showTopMenu = false }
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Создать группу") },
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    showCreateGroupDialog = true
-                                                },
-                                                leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Создать канал") },
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    showCreateChannelDialog = true
-                                                },
-                                                leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Папки с чатами") },
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    mainNavController.navigate(AppDestinations.SETTINGS_FOLDERS)
-                                                },
-                                                leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Настройки") },
-                                                onClick = {
-                                                    showTopMenu = false
-                                                    mainNavController.navigate("settings")
-                                                },
-                                                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) }
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                        },
-                        floatingActionButton = {
-                            if (currentRoute == "chat_list") {
-                                FloatingActionButton(
-                                    onClick = { mainNavController.navigateSafe("contacts") },
-                                    containerColor = Color(0xFFDB2777), // bg-pink-600
-                                    contentColor = Color.White,
-                                    shape = RoundedCornerShape(24.dp)
-                                ) {
-                                    Icon(Icons.Filled.Edit, "New Chat")
-                                }
-                            }
-                        }
-                    ) { padding ->
+                    Box(modifier = Modifier.fillMaxSize()) {
                         MainAppNavGraph(
                             navController = mainNavController,
-                            modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                            modifier = Modifier.fillMaxSize(),
                             viewModel = viewModel,
                             isStoryExpanded = isStoryExpanded,
                             onStoryExpandedChange = { isStoryExpanded = it },
@@ -712,15 +481,16 @@ fun MainAppNavigation(
                             storiesProgress = storiesProgress,
                             onStoriesProgressChange = { storiesProgress = it },
                             requestSearchFocus = requestSearchFocus,
-                            onSearchFocusHandled = { requestSearchFocus = false }
+                            onSearchFocusHandled = { requestSearchFocus = false },
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onCreateGroupClick = { showCreateGroupDialog = true },
+                            onCreateChannelClick = { showCreateChannelDialog = true }
                         )
                     }
                 }
 
                 // Floating PiP Live Stream Player (renders over chats & other screens with spring physics transition)
                 val pipStreamSession by viewModel.pipStreamSession.collectAsStateWithLifecycle()
-                val currentBackStackEntry by mainNavController.currentBackStackEntryAsState()
-                val currentRoute = currentBackStackEntry?.destination?.route?.substringBefore("/")
                 val isPipMuted by viewModel.isPipMuted.collectAsStateWithLifecycle()
 
                 // Pending navigation from persistent notification click
@@ -1116,7 +886,10 @@ fun ChatListScreen(
     storiesProgress: Float = 0f,
     onStoriesProgressChange: (Float) -> Unit = {},
     requestSearchFocus: Boolean = false,
-    onSearchFocusHandled: () -> Unit = {}
+    onSearchFocusHandled: () -> Unit = {},
+    onOpenDrawer: () -> Unit = {},
+    onCreateGroupClick: () -> Unit = {},
+    onCreateChannelClick: () -> Unit = {}
 ) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -1408,10 +1181,243 @@ fun ChatListScreen(
     }
 
     val isRefreshing by viewModel.isRefreshing.collectAsState()
-    
+    val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
+    val totalQueuedCount by viewModel.totalQueuedMessagesCount.collectAsStateWithLifecycle()
+    val isSyncingQueue by viewModel.isSyncingQueue.collectAsStateWithLifecycle()
+    val activeStreams by viewModel.activeStreams.collectAsStateWithLifecycle()
+    val isSelfStreaming = activeAccount?.let { viewModel.isUserStreaming(it.id) } ?: false
+    val headerStories = remember(activeAccount, activeStreams, isSelfStreaming) {
+        getEffectiveStories(activeAccount, activeStreams, isSelfStreaming)
+    }
+
+    Scaffold(
+        containerColor = Color.Transparent,
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        val compactAvatarScale = (1f - storiesProgress).coerceIn(0f, 1f)
+                        val compactAvatarAlpha = (1f - storiesProgress * 1.5f).coerceIn(0f, 1f)
+                        if (compactAvatarScale > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        scaleX = compactAvatarScale
+                                        scaleY = compactAvatarScale
+                                        alpha = compactAvatarAlpha
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                    }
+                            ) {
+                                CompactStoryAvatarGroup(
+                                    stories = headerStories,
+                                    onClick = {
+                                        onStoryExpandedChange(!isStoryExpanded)
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.width((6 * compactAvatarScale).dp))
+                        }
+
+                        AnimatedContent(
+                            targetState = connectionStatus,
+                            transitionSpec = {
+                                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                            },
+                            label = "connectionStatusAnim"
+                        ) { status ->
+                            when (status) {
+                                ConnectionStatus.OFFLINE -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                        )
+                                        Text(
+                                            text = if (totalQueuedCount > 0) "Ожидание сети ($totalQueuedCount)..." else "Ожидание сети...",
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                ConnectionStatus.CONNECTING -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = if (totalQueuedCount > 0) "Синхронизация ($totalQueuedCount)..." else "Подключение...",
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                ConnectionStatus.ONLINE -> {
+                                    if (isSyncingQueue && totalQueuedCount > 0) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "Отправка очереди ($totalQueuedCount)...",
+                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "KuoteX",
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onOpenDrawer) {
+                        Icon(Icons.Filled.Menu, contentDescription = "Меню")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color(0xFF18181B).copy(alpha = 0.4f),
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                actions = {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isSearchCollapsed,
+                        enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.8f),
+                        exit = fadeOut(animationSpec = tween(140)) + scaleOut(targetScale = 0.8f)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                onSearchCollapsedChange(false)
+                                coroutineScope.launch {
+                                    tabListStates[safeTabIndex]?.animateScrollToItem(0)
+                                    headerOffsetAnimatable.animateTo(-storiesHeightPx, springSpec)
+                                    kotlinx.coroutines.delay(100)
+                                    try {
+                                        searchFocusRequester.requestFocus()
+                                        keyboardController?.show()
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = "Поиск по базе данных KuoteX",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            navController.navigateSafe("settings/security")
+                        }
+                    ) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "Код-пароль",
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                        )
+                    }
+
+                    var showTopMenu by remember { mutableStateOf(false) }
+                    IconButton(onClick = { showTopMenu = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Опции",
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showTopMenu,
+                        onDismissRequest = { showTopMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Создать группу") },
+                            onClick = {
+                                showTopMenu = false
+                                onCreateGroupClick()
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Создать канал") },
+                            onClick = {
+                                showTopMenu = false
+                                onCreateChannelClick()
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Папки с чатами") },
+                            onClick = {
+                                showTopMenu = false
+                                navController.navigateSafe(AppDestinations.SETTINGS_FOLDERS)
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Настройки") },
+                            onClick = {
+                                showTopMenu = false
+                                navController.navigateSafe("settings")
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) }
+                        )
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = { navController.navigateSafe("contacts") },
+                containerColor = Color(0xFFDB2777),
+                contentColor = Color.White,
+                shape = RoundedCornerShape(24.dp)
+            ) {
+                Icon(Icons.Filled.Edit, "New Chat")
+            }
+        }
+    ) { scaffoldPadding ->
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .padding(scaffoldPadding)
+            .consumeWindowInsets(scaffoldPadding)
+            .imePadding()
             .nestedScroll(nestedScrollConnection)
     ) {
         val avatarScale = (0.35f + 0.65f * storiesFraction).coerceIn(0.35f, 1f)
@@ -1740,17 +1746,22 @@ fun ChatListScreen(
                 )
             }
 
+            val emptySearchResults = remember { DatabaseSearchResults() }
             val pageDbSearchResults by remember(pageQuery, pageTab) {
-                val searchCategoryIndex = when (pageTab) {
-                    is ChatTabItem.All -> 0
-                    is ChatTabItem.Personal -> 1
-                    is ChatTabItem.Groups -> 2
-                    is ChatTabItem.Channels -> 3
-                    is ChatTabItem.Bots -> 4
-                    is ChatTabItem.Custom -> 0
+                if (pageQuery.isBlank()) {
+                    kotlinx.coroutines.flow.flowOf(emptySearchResults)
+                } else {
+                    val searchCategoryIndex = when (pageTab) {
+                        is ChatTabItem.All -> 0
+                        is ChatTabItem.Personal -> 1
+                        is ChatTabItem.Groups -> 2
+                        is ChatTabItem.Channels -> 3
+                        is ChatTabItem.Bots -> 4
+                        is ChatTabItem.Custom -> 0
+                    }
+                    viewModel.searchDatabase(pageQuery, searchCategoryIndex)
                 }
-                viewModel.searchDatabase(pageQuery, searchCategoryIndex)
-            }.collectAsStateWithLifecycle(initialValue = DatabaseSearchResults())
+            }.collectAsStateWithLifecycle(initialValue = emptySearchResults)
 
             val pageListState = remember(page) {
                 tabListStates.getOrPut(page) { LazyListState() }
@@ -1874,12 +1885,12 @@ fun ChatListScreen(
                             onClick = { 
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
-                                navController.navigate("chat/${chat.id}") 
+                                navController.navigateSafe("chat/${chat.id}") 
                             },
                             onAvatarClick = { 
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
-                                navController.navigate("profile/${chat.id}") 
+                                navController.navigateSafe("profile/${chat.id}") 
                             },
                             onLongClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1911,7 +1922,7 @@ fun ChatListScreen(
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
                                         viewModel.openOrCreateChat(channel)
-                                        navController.navigate("chat/${channel.id}")
+                                        navController.navigateSafe("chat/${channel.id}")
                                     }
                                 )
                             }
@@ -1933,7 +1944,7 @@ fun ChatListScreen(
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
                                         viewModel.openOrCreateChat(group)
-                                        navController.navigate("chat/${group.id}")
+                                        navController.navigateSafe("chat/${group.id}")
                                     }
                                 )
                             }
@@ -1955,7 +1966,7 @@ fun ChatListScreen(
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
                                         viewModel.openOrCreateBotChat(bot)
-                                        navController.navigate("chat/${bot.id}")
+                                        navController.navigateSafe("chat/${bot.id}")
                                     }
                                 )
                             }
@@ -1977,13 +1988,13 @@ fun ChatListScreen(
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
                                         viewModel.openOrCreateUserChat(user)
-                                        navController.navigate("chat/${user.id}")
+                                        navController.navigateSafe("chat/${user.id}")
                                     },
                                     onAvatarClick = {
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
                                         viewModel.openOrCreateUserChat(user)
-                                        navController.navigate("profile/${user.id}")
+                                        navController.navigateSafe("profile/${user.id}")
                                     }
                                 )
                             }
@@ -2363,6 +2374,7 @@ fun ChatListScreen(
                 }
             )
         }
+    }
     }
 }
 
