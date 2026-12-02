@@ -51,59 +51,90 @@ fun ElegantDarkBackground(opacity: Float = 1.0f) {
     val pColor = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val sColor = androidx.compose.material3.MaterialTheme.colorScheme.secondary
     val isDark = bgColor.luminance() < 0.5f
+    val clampedOpacity = opacity.coerceIn(0f, 1f)
+    val edgeBase = if (isDark) Color(0xFF070A10) else bgColor
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgColor)
+            .background(edgeBase)
     ) {
         Image(
             painter = painterResource(id = R.drawable.img_luxury_minimal_wallpaper),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            alpha = (if (isDark) 0.52f else 0.12f) * opacity.coerceIn(0f, 1f),
+            alpha = (if (isDark) 0.58f else 0.16f) * clampedOpacity,
             modifier = Modifier.fillMaxSize()
         )
         Canvas(modifier = Modifier.fillMaxSize()) {
             val width = size.width
             val height = size.height
+            val minDim = min(width, height).coerceAtLeast(1f)
+            val maxDim = kotlin.math.max(width, height).coerceAtLeast(1f)
 
+            // Ambient color accents for depth
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(pColor.copy(alpha = 0.14f * clampedOpacity), Color.Transparent),
+                    center = Offset(width * 0.22f, height * 0.28f),
+                    radius = minDim * 0.85f
+                ),
+                center = Offset(width * 0.22f, height * 0.28f),
+                radius = minDim * 0.85f
+            )
+
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(sColor.copy(alpha = 0.11f * clampedOpacity), Color.Transparent),
+                    center = Offset(width * 0.82f, height * 0.72f),
+                    radius = minDim * 0.85f
+                ),
+                center = Offset(width * 0.82f, height * 0.72f),
+                radius = minDim * 0.85f
+            )
+
+            // Smooth vertical edge feathering (top header & bottom composer zone)
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = if (isDark) {
-                        listOf(
-                            bgColor.copy(alpha = 0.40f),
-                            bgColor.copy(alpha = 0.28f),
-                            bgColor.copy(alpha = 0.58f)
-                        )
-                    } else {
-                        listOf(
-                            bgColor.copy(alpha = 0.72f),
-                            bgColor.copy(alpha = 0.65f),
-                            bgColor.copy(alpha = 0.80f)
-                        )
-                    }
+                    colorStops = arrayOf(
+                        0.00f to edgeBase.copy(alpha = if (isDark) 0.90f else 0.88f),
+                        0.10f to edgeBase.copy(alpha = if (isDark) 0.62f else 0.74f),
+                        0.22f to edgeBase.copy(alpha = if (isDark) 0.22f else 0.58f),
+                        0.36f to edgeBase.copy(alpha = if (isDark) 0.06f else 0.48f),
+                        0.68f to edgeBase.copy(alpha = if (isDark) 0.08f else 0.50f),
+                        0.82f to edgeBase.copy(alpha = if (isDark) 0.34f else 0.66f),
+                        0.93f to edgeBase.copy(alpha = if (isDark) 0.72f else 0.82f),
+                        1.00f to edgeBase.copy(alpha = if (isDark) 0.94f else 0.92f)
+                    )
                 )
             )
 
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(pColor.copy(alpha = 0.12f * opacity), Color.Transparent),
-                    center = Offset(width * 0.2f, height * 0.25f),
-                    radius = min(width, height) * 0.8f
-                ),
-                center = Offset(width * 0.2f, height * 0.25f),
-                radius = min(width, height) * 0.8f
+            // Smooth left & right lateral edge fade so cropped photo sides melt invisibly
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.00f to edgeBase.copy(alpha = if (isDark) 0.68f else 0.50f),
+                        0.08f to edgeBase.copy(alpha = if (isDark) 0.28f else 0.20f),
+                        0.18f to Color.Transparent,
+                        0.82f to Color.Transparent,
+                        0.92f to edgeBase.copy(alpha = if (isDark) 0.28f else 0.20f),
+                        1.00f to edgeBase.copy(alpha = if (isDark) 0.68f else 0.50f)
+                    )
+                )
             )
 
-            drawCircle(
+            // Soft radial corner vignette for a luxury obsidian frame
+            drawRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(sColor.copy(alpha = 0.10f * opacity), Color.Transparent),
-                    center = Offset(width * 0.8f, height * 0.75f),
-                    radius = min(width, height) * 0.8f
-                ),
-                center = Offset(width * 0.8f, height * 0.75f),
-                radius = min(width, height) * 0.8f
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        0.84f to edgeBase.copy(alpha = if (isDark) 0.36f else 0.22f),
+                        1.00f to edgeBase.copy(alpha = if (isDark) 0.72f else 0.42f)
+                    ),
+                    center = Offset(width * 0.5f, height * 0.48f),
+                    radius = maxDim * 0.76f
+                )
             )
         }
     }

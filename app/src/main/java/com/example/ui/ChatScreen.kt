@@ -642,8 +642,14 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
         navController.navigateSafe(AppDestinations.chatTargetPicker("forward"))
     }
     
-    Scaffold(
-        containerColor = Color.Transparent,
+    Box(modifier = Modifier.fillMaxSize()) {
+        com.example.ui.channel.ChannelBackgroundLayer(
+            customization = channelCustomization,
+            transparentWhenNone = true,
+            modifier = Modifier.fillMaxSize()
+        )
+        Scaffold(
+            containerColor = Color.Transparent,
         topBar = {
             if (isSelectionMode) {
                 TopAppBar(
@@ -712,7 +718,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
                     )
                 )
             } else if (isSearchMode) {
@@ -747,7 +753,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent
                     )
                 )
             } else {
@@ -1056,7 +1063,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent
                 )
             )
             }
@@ -1181,7 +1189,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding(),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
                         tonalElevation = 4.dp
                     ) {
                         Row(
@@ -3384,11 +3392,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                // Channel / Chat Custom Wallpaper Background (preset, gallery photo + blur/dim, or none)
-                com.example.ui.channel.ChannelBackgroundLayer(
-                    customization = channelCustomization,
-                    modifier = Modifier.fillMaxSize()
-                )
                 if (chat.isBot && filteredMessages.isEmpty() && !isSearchMode) {
                     val botObj = com.example.ui.botapi.BotRegistry.getBot(chatId) ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
                     val customBot = botObj as? com.example.ui.botapi.CustomBot
@@ -4234,7 +4237,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             }
                             .testTag("chat_pinned_post_banner"),
                         shape = RoundedCornerShape(22.dp),
-                        color = Color(0xFF1A1F2B).copy(alpha = 0.92f),
+                        color = Color(0xFF1A1F2B).copy(alpha = 0.80f),
                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.09f)),
                         shadowElevation = 6.dp,
                         tonalElevation = 4.dp
@@ -5599,6 +5602,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     recordingSeconds = 0
                 }
             )
+        }
         }
     }
 }
