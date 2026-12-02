@@ -1,0 +1,969 @@
+package com.example.ui.editor
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URL
+import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+object MediaBitmapRenderer {
+
+    /**
+     * Inspects actual width, height, size, and duration for any image or video URI.
+     */
+    suspend fun enrichSourceMetadata(context: Context, item: MediaSourceItem): MediaSourceItem =
+        withContext(Dispatchers.IO) {
+            var width = item.width
+            var height = item.height
+            var sizeBytes = item.sizeBytes
+            var durationMs = item.durationMs
+            var displayName = item.displayName
+
+            runCatching {
+                context.contentResolver.query(item.uri, null, null, null, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (cursor.moveToFirst()) {
+                        if (nameIdx >= 0 && displayName.isBlank()) {
+                            displayName = cursor.getString(nameIdx) ?: displayName
+                        }
+                        if (sizeIdx >= 0 && sizeBytes <= 0L) {
+                            sizeBytes = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+            }
+
+            if (sizeBytes <= 0L && item.uri.scheme == "file") {
+                sizeBytes = runCatching { File(item.uri.path.orEmpty()).length() }.getOrDefault(0L)
+            }
+
+            if (item.isVideo && (width <= 0 || height <= 0 || durationMs <= 0L)) {
+                val retriever = MediaMetadataRetriever()
+                runCatching {
+                    retriever.setDataSource(context, item.uri)
+                    val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    if (rot == 90 || rot == 270) {
+                        width = h
+                        height = w
+                    } else {
+                        width = w
+                        height = h
+                    }
+                    if (dur > 0L) durationMs = dur
+                }
+                runCatching { retriever.release() }
+            } else if (!item.isVideo && (width <= 0 || height <= 0)) {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                runCatching {
+                    context.contentResolver.openInputStream(item.uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
+                    val rot = readExifRotation(context, item.uri)
+                    if (rot == 90 || rot == 270) {
+                        width = opts.outHeight.coerceAtLeast(0)
+                        height = opts.outWidth.coerceAtLeast(0)
+                    } else {
+                        width = opts.outWidth.coerceAtLeast(0)
+                        height = opts.outHeight.coerceAtLeast(0)
+                    }
+                }
+            }
+
+            item.copy(
+                displayName = displayName.ifBlank { if (item.isVideo) "video.mp4" else "photo.jpg" },
+                width = width,
+                height = height,
+                sizeBytes = sizeBytes,
+                durationMs = durationMs
+            )
+        }
+
+    suspend fun extractVideoFilmstripThumbnails(
+        context: Context,
+        uri: Uri,
+        frameCount: Int = 10
+    ): List<Bitmap> = withContext(Dispatchers.IO) {
+        val frames = mutableListOf<Bitmap>()
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(1000L) ?: 10_000L
+            for (i in 0 until frameCount) {
+                val timeUs = ((durationMs * (i + 0.5f) / frameCount).toLong()) * 1000L
+                val bmp = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (bmp != null) {
+                    val thumbH = 96
+                    val thumbW = ((bmp.width.toFloat() / bmp.height.coerceAtLeast(1)) * thumbH)
+                        .roundToInt().coerceIn(54, 140)
+                    val scaled = Bitmap.createScaledBitmap(bmp, thumbW, thumbH, true)
+                    if (scaled != bmp) bmp.recycle()
+                    frames += scaled
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { retriever.release() }
+        }
+        frames
+    }
+
+    /**
+     * Loads a display-sized bitmap (up to maxDim px) for fast preview & pixel sampling.
+     */
+    suspend fun loadDisplayBitmap(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int = 1440
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "http" || scheme == "https") {
+            return@withContext runCatching {
+                URL(uri.toString()).openStream().use { stream ->
+                    val raw = BitmapFactory.decodeStream(stream) ?: return@runCatching null
+                    downscaleIfNeeded(raw, maxDimension)
+                }
+            }.getOrNull()
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+        }
+        val rawW = bounds.outWidth.coerceAtLeast(1)
+        val rawH = bounds.outHeight.coerceAtLeast(1)
+        val sampleSize = computeInSampleSize(rawW, rawH, maxDimension)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val exifRot = readExifRotation(context, uri)
+        val rotated = if (exifRot != 0) {
+            val m = Matrix().apply { postRotate(exifRot.toFloat()) }
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also {
+                if (it != decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        downscaleIfNeeded(rotated, maxDimension)
+    }
+
+    /**
+     * Renders the full non-destructive edit pipeline (crop/flip/rotate, color matrix, RGB curves,
+     * gradient blur, vignette, vector strokes/glow/arrows/eraser, shapes, stickers, text) into a
+     * JPEG file in cacheDir ready for upload/sending.
+     */
+    suspend fun renderEditedBitmapToFile(
+        context: Context,
+        sourceUri: Uri,
+        snapshot: MediaEditSnapshot,
+        maxDimension: Int = 1920,
+        jpegQuality: Int = 92
+    ): Uri? = withContext(Dispatchers.IO) {
+        val base = loadDisplayBitmap(context, sourceUri, maxDimension) ?: return@withContext null
+        try {
+            val transformed = applyCropAndTransform(base, snapshot.crop)
+            if (transformed != base) base.recycle()
+
+            val colorAdjusted = applyTuneAndCurves(transformed, snapshot.tune)
+            if (colorAdjusted != transformed) transformed.recycle()
+
+            val blurred = if (snapshot.blur.isActive) {
+                applyGradientBlur(colorAdjusted, snapshot.blur).also {
+                    if (it != colorAdjusted) colorAdjusted.recycle()
+                }
+            } else {
+                colorAdjusted
+            }
+
+            val finalBitmap = blurred.copy(Bitmap.Config.ARGB_8888, true)
+            if (finalBitmap != blurred) blurred.recycle()
+
+            val canvas = Canvas(finalBitmap)
+            if (snapshot.tune.vignette > 0.5f) {
+                drawVignette(canvas, finalBitmap.width.toFloat(), finalBitmap.height.toFloat(), snapshot.tune.vignette / 100f)
+            }
+
+            drawMarkupLayers(
+                canvas = canvas,
+                width = finalBitmap.width.toFloat(),
+                height = finalBitmap.height.toFloat(),
+                snapshot = snapshot
+            )
+
+            val outDir = File(context.cacheDir, "edited_media").apply { mkdirs() }
+            val outFile = File(outDir, "edited_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+            FileOutputStream(outFile).use { fos ->
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(70, 100), fos)
+                fos.flush()
+            }
+            finalBitmap.recycle()
+            Uri.fromFile(outFile)
+        } catch (_: Throwable) {
+            if (!base.isRecycled) base.recycle()
+            null
+        }
+    }
+
+    /**
+     * Creates a heavily blurred version of a display bitmap for fast interactive gradient blur preview.
+     */
+    fun createFastBlurredCopy(source: Bitmap, radius: Int = 18): Bitmap {
+        val downW = (source.width / 4).coerceAtLeast(32)
+        val downH = (source.height / 4).coerceAtLeast(32)
+        val small = Bitmap.createScaledBitmap(source, downW, downH, true)
+        val blurredSmall = stackBlur(small, radius.coerceIn(4, 28))
+        if (blurredSmall != small) small.recycle()
+        val result = Bitmap.createScaledBitmap(blurredSmall, source.width, source.height, true)
+        if (result != blurredSmall) blurredSmall.recycle()
+        return result
+    }
+
+    fun applyGradientBlur(source: Bitmap, blurState: BlurRegionState): Bitmap {
+        if (!blurState.isActive) return source
+        val radius = (8 + blurState.intensity * 18f).roundToInt().coerceIn(6, 26)
+        val blurredFull = createFastBlurredCopy(source, radius)
+
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val w = source.width.toFloat()
+        val h = source.height.toFloat()
+
+        // Draw sharp base first
+        canvas.drawBitmap(source, 0f, 0f, null)
+
+        // Create masked blur layer in offscreen buffer
+        val maskedBlur = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val maskCanvas = Canvas(maskedBlur)
+        maskCanvas.drawBitmap(blurredFull, 0f, 0f, null)
+
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+        }
+
+        val cx = blurState.centerX.coerceIn(0f, 1f) * w
+        val cy = blurState.centerY.coerceIn(0f, 1f) * h
+        val minDim = min(w, h)
+
+        if (blurState.mode == GradientBlurMode.RADIAL) {
+            val innerR = (blurState.innerRadius * minDim).coerceAtLeast(8f)
+            val outerR = (blurState.outerRadius * minDim).coerceAtLeast(innerR + 24f)
+            val innerStop = (innerR / outerR).coerceIn(0.05f, 0.92f)
+            val maxAlpha = (blurState.intensity.coerceIn(0.1f, 1f) * 255).roundToInt()
+            val fullBlurColor = android.graphics.Color.argb(maxAlpha, 255, 255, 255)
+            maskPaint.shader = RadialGradient(
+                cx, cy, outerR,
+                intArrayOf(0x00FFFFFF, fullBlurColor, fullBlurColor),
+                floatArrayOf(innerStop, 1f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        } else {
+            val halfBand = (blurState.innerRadius * minDim * 0.85f).coerceAtLeast(16f)
+            val falloff = (blurState.outerRadius * minDim * 1.15f).coerceAtLeast(halfBand + 32f)
+            val maxAlpha = (blurState.intensity.coerceIn(0.1f, 1f) * 255).roundToInt()
+            val edgeAlpha = android.graphics.Color.argb(maxAlpha, 255, 255, 255)
+            val rad = Math.toRadians(blurState.angleDegrees.toDouble())
+            val dx = sin(rad).toFloat() * falloff
+            val dy = cos(rad).toFloat() * falloff
+            val bandRatio = (halfBand / falloff).coerceIn(0.05f, 0.85f)
+            maskPaint.shader = LinearGradient(
+                cx - dx, cy - dy, cx + dx, cy + dy,
+                intArrayOf(edgeAlpha, 0x00FFFFFF, 0x00FFFFFF, edgeAlpha),
+                floatArrayOf(0f, 0.5f - bandRatio * 0.5f, 0.5f + bandRatio * 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+
+        maskCanvas.drawRect(0f, 0f, w, h, maskPaint)
+        canvas.drawBitmap(maskedBlur, 0f, 0f, null)
+
+        blurredFull.recycle()
+        maskedBlur.recycle()
+        return out
+    }
+
+    private fun applyCropAndTransform(src: Bitmap, crop: MediaCropState): Bitmap {
+        var current = src
+        val turns = ((crop.quarterTurns % 4) + 4) % 4
+        if (turns != 0 || crop.flipHorizontal) {
+            val m = Matrix()
+            if (crop.flipHorizontal) m.postScale(-1f, 1f)
+            if (turns != 0) m.postRotate(turns * 90f)
+            current = Bitmap.createBitmap(current, 0, 0, current.width, current.height, m, true)
+        }
+
+        if (kotlin.math.abs(crop.straightenerDegrees) > 0.05f) {
+            val w = current.width.toFloat()
+            val h = current.height.toFloat()
+            val rad = kotlin.math.abs(Math.toRadians(crop.straightenerDegrees.toDouble()))
+            // Auto-zoom scale so straightener rotation never leaves black corners inside the frame
+            val zoomScale = ((w * cos(rad) + h * sin(rad)) / w.coerceAtLeast(1.0.toFloat())).toFloat().coerceAtLeast(1f)
+            val rotated = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
+            val c = Canvas(rotated)
+            c.translate(w / 2f, h / 2f)
+            c.rotate(crop.straightenerDegrees)
+            c.scale(zoomScale, zoomScale)
+            c.drawBitmap(current, -w / 2f, -h / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
+            if (current != src) current.recycle()
+            current = rotated
+        }
+
+        val l = (crop.left.coerceIn(0f, 0.9f) * current.width).roundToInt()
+        val t = (crop.top.coerceIn(0f, 0.9f) * current.height).roundToInt()
+        val r = (crop.right.coerceIn(crop.left + 0.05f, 1f) * current.width).roundToInt().coerceAtMost(current.width)
+        val b = (crop.bottom.coerceIn(crop.top + 0.05f, 1f) * current.height).roundToInt().coerceAtMost(current.height)
+        val cropW = (r - l).coerceAtLeast(16)
+        val cropH = (b - t).coerceAtLeast(16)
+
+        return if (l > 1 || t > 1 || cropW < current.width - 2 || cropH < current.height - 2) {
+            val cropped = Bitmap.createBitmap(current, l, t, cropW, cropH)
+            if (current != src) current.recycle()
+            cropped
+        } else {
+            current
+        }
+    }
+
+    private fun applyTuneAndCurves(src: Bitmap, tune: MediaTuneState): Bitmap {
+        if (!tune.isModified) return src
+
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val cm = ColorMatrix(MediaEditorMath.buildTuneColorMatrixValues(tune))
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(cm)
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+
+        if (tune.curves.isModified) {
+            val rLut = MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.red)
+            val gLut = MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.green)
+            val bLut = MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.blue)
+
+            val w = out.width
+            val h = out.height
+            val pixels = IntArray(w * h)
+            out.getPixels(pixels, 0, w, 0, 0, w, h)
+            for (i in pixels.indices) {
+                val p = pixels[i]
+                val a = p ushr 24
+                val r = rLut[(p ushr 16) and 0xFF]
+                val g = gLut[(p ushr 8) and 0xFF]
+                val b = bLut[p and 0xFF]
+                pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            out.setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+
+        return out
+    }
+
+    private fun drawVignette(canvas: Canvas, w: Float, h: Float, strength: Float) {
+        val radius = max(w, h) * 0.72f
+        val alpha = (strength.coerceIn(0f, 1f) * 210).roundToInt()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                w / 2f, h / 2f, radius,
+                intArrayOf(0x00000000, android.graphics.Color.argb(alpha / 2, 0, 0, 0), android.graphics.Color.argb(alpha, 0, 0, 0)),
+                floatArrayOf(0.45f, 0.78f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w, h, paint)
+    }
+
+    private fun drawMarkupLayers(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        snapshot: MediaEditSnapshot
+    ) {
+        val minDim = min(width, height)
+
+        // Draw strokes + shapes on an offscreen layer so ERASER uses PorterDuff.Mode.CLEAR safely
+        if (snapshot.strokes.isNotEmpty() || snapshot.shapes.isNotEmpty()) {
+            val layer = Bitmap.createBitmap(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val lc = Canvas(layer)
+
+            snapshot.strokes.forEach { stroke ->
+                if (stroke.normalizedPoints.isEmpty()) return@forEach
+                val pxWidth = (stroke.strokeWidthNorm * minDim).coerceAtLeast(3f)
+                val path = Path().apply {
+                    val first = stroke.normalizedPoints.first()
+                    moveTo(first.x * width, first.y * height)
+                    for (i in 1 until stroke.normalizedPoints.size) {
+                        val pt = stroke.normalizedPoints[i]
+                        lineTo(pt.x * width, pt.y * height)
+                    }
+                }
+
+                when (stroke.toolType) {
+                    BrushToolType.ERASER -> {
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = pxWidth * 1.4f
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                        }
+                        lc.drawPath(path, p)
+                    }
+                    BrushToolType.NEON -> {
+                        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = pxWidth * 2.1f
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                            color = stroke.colorArgb
+                            maskFilter = BlurMaskFilter(pxWidth * 0.9f, BlurMaskFilter.Blur.NORMAL)
+                        }
+                        val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = pxWidth * 0.65f
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                            color = android.graphics.Color.WHITE
+                        }
+                        lc.drawPath(path, glowPaint)
+                        lc.drawPath(path, corePaint)
+                    }
+                    BrushToolType.MARKER -> {
+                        val baseColor = stroke.colorArgb
+                        val markerAlpha = (android.graphics.Color.alpha(baseColor) * 0.45f).roundToInt().coerceIn(30, 140)
+                        val markerColor = android.graphics.Color.argb(
+                            markerAlpha,
+                            android.graphics.Color.red(baseColor),
+                            android.graphics.Color.green(baseColor),
+                            android.graphics.Color.blue(baseColor)
+                        )
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = pxWidth * 1.85f
+                            strokeCap = Paint.Cap.SQUARE
+                            strokeJoin = Paint.Join.ROUND
+                            color = markerColor
+                        }
+                        lc.drawPath(path, p)
+                    }
+                    BrushToolType.ARROW -> {
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = pxWidth
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                            color = stroke.colorArgb
+                        }
+                        lc.drawPath(path, p)
+                        if (stroke.normalizedPoints.size >= 2) {
+                            val tail = stroke.normalizedPoints[max(0, stroke.normalizedPoints.size - 4)]
+                            val tip = stroke.normalizedPoints.last()
+                            drawArrowHead(
+                                lc,
+                                tail.x * width,
+                                tail.y * height,
+                                tip.x * width,
+                                tip.y * height,
+                                pxWidth * 3.1f,
+                                p
+                            )
+                        }
+                    }
+                    BrushToolType.PEN, BrushToolType.BLUR_TOOL -> {
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = pxWidth
+                            strokeCap = Paint.Cap.ROUND
+                            strokeJoin = Paint.Join.ROUND
+                            color = stroke.colorArgb
+                        }
+                        lc.drawPath(path, p)
+                    }
+                }
+            }
+
+            snapshot.shapes.forEach { shape ->
+                drawShapeOnAndroidCanvas(lc, shape, width, height, minDim)
+            }
+
+            canvas.drawBitmap(layer, 0f, 0f, null)
+            layer.recycle()
+        }
+
+        // Stickers
+        snapshot.stickers.forEach { sticker ->
+            canvas.save()
+            val sx = sticker.centerNorm.x * width
+            val sy = sticker.centerNorm.y * height
+            canvas.translate(sx, sy)
+            canvas.rotate(sticker.rotationDegrees)
+            canvas.scale(sticker.scale, sticker.scale)
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = minDim * 0.14f
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = textPaint.fontMetrics
+            val baselineY = -(fm.ascent + fm.descent) / 2f
+            canvas.drawText(sticker.content, 0f, baselineY, textPaint)
+            canvas.restore()
+        }
+
+        // Texts
+        snapshot.texts.forEach { txt ->
+            if (txt.text.isBlank()) return@forEach
+            canvas.save()
+            val tx = txt.centerNorm.x * width
+            val ty = txt.centerNorm.y * height
+            canvas.translate(tx, ty)
+            canvas.rotate(txt.rotationDegrees)
+            canvas.scale(txt.scale, txt.scale)
+
+            val textSizePx = minDim * 0.068f
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = textSizePx
+                color = txt.colorArgb
+                typeface = typefaceForName(txt.fontName)
+                textAlign = when (txt.alignment) {
+                    EditorTextAlignment.LEFT -> Paint.Align.LEFT
+                    EditorTextAlignment.CENTER -> Paint.Align.CENTER
+                    EditorTextAlignment.RIGHT -> Paint.Align.RIGHT
+                }
+            }
+            val lines = txt.text.split("\n")
+            val lineHeight = textSizePx * 1.22f
+            val totalH = lines.size * lineHeight
+            val maxLineW = lines.maxOfOrNull { paint.measureText(it) } ?: 40f
+            val padX = textSizePx * 0.45f
+            val padY = textSizePx * 0.25f
+
+            val rectLeft = when (txt.alignment) {
+                EditorTextAlignment.LEFT -> -padX
+                EditorTextAlignment.CENTER -> -maxLineW / 2f - padX
+                EditorTextAlignment.RIGHT -> -maxLineW - padX
+            }
+            val rect = RectF(
+                rectLeft,
+                -totalH / 2f - padY,
+                rectLeft + maxLineW + padX * 2f,
+                totalH / 2f + padY
+            )
+
+            when (txt.bgStyle) {
+                EditorTextBgStyle.FILLED_DARK -> {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.argb(185, 18, 18, 22)
+                    }
+                    canvas.drawRoundRect(rect, 18f, 18f, bgPaint)
+                }
+                EditorTextBgStyle.FILLED_COLOR -> {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = txt.colorArgb }
+                    canvas.drawRoundRect(rect, 18f, 18f, bgPaint)
+                    val lum = (android.graphics.Color.red(txt.colorArgb) * 0.299 +
+                        android.graphics.Color.green(txt.colorArgb) * 0.587 +
+                        android.graphics.Color.blue(txt.colorArgb) * 0.114)
+                    paint.color = if (lum > 155) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                }
+                EditorTextBgStyle.OUTLINE -> {
+                    val strokePaint = Paint(paint).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = textSizePx * 0.14f
+                        strokeJoin = Paint.Join.ROUND
+                        color = android.graphics.Color.BLACK
+                    }
+                    lines.forEachIndexed { idx, line ->
+                        val y = -totalH / 2f + lineHeight * (idx + 0.78f)
+                        canvas.drawText(line, 0f, y, strokePaint)
+                    }
+                }
+                EditorTextBgStyle.TRANSPARENT -> {
+                    paint.setShadowLayer(6f, 0f, 3f, android.graphics.Color.argb(180, 0, 0, 0))
+                }
+            }
+
+            lines.forEachIndexed { idx, line ->
+                val y = -totalH / 2f + lineHeight * (idx + 0.78f)
+                canvas.drawText(line, 0f, y, paint)
+            }
+            canvas.restore()
+        }
+    }
+
+    private fun drawArrowHead(
+        canvas: Canvas,
+        fromX: Float,
+        fromY: Float,
+        tipX: Float,
+        tipY: Float,
+        headLen: Float,
+        paint: Paint
+    ) {
+        val angle = atan2((tipY - fromY).toDouble(), (tipX - fromX).toDouble())
+        val spread = Math.toRadians(28.0)
+        val x1 = tipX - (headLen * cos(angle - spread)).toFloat()
+        val y1 = tipY - (headLen * sin(angle - spread)).toFloat()
+        val x2 = tipX - (headLen * cos(angle + spread)).toFloat()
+        val y2 = tipY - (headLen * sin(angle + spread)).toFloat()
+        canvas.drawLine(tipX, tipY, x1, y1, paint)
+        canvas.drawLine(tipX, tipY, x2, y2, paint)
+    }
+
+    private fun drawShapeOnAndroidCanvas(
+        canvas: Canvas,
+        shape: EditorShapeItem,
+        width: Float,
+        height: Float,
+        minDim: Float
+    ) {
+        val cx = shape.centerNorm.x * width
+        val cy = shape.centerNorm.y * height
+        val w = (shape.widthNorm * width).coerceAtLeast(24f)
+        val h = (shape.heightNorm * height).coerceAtLeast(24f)
+        val strokePx = (shape.strokeWidthNorm * minDim).coerceAtLeast(4f)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = shape.colorArgb
+            style = if (shape.filled) Paint.Style.FILL else Paint.Style.STROKE
+            strokeWidth = strokePx
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(shape.rotationDegrees)
+
+        val hw = w / 2f
+        val hh = h / 2f
+        when (shape.type) {
+            EditorShapeType.CIRCLE -> canvas.drawOval(RectF(-hw, -hh, hw, hh), paint)
+            EditorShapeType.RECTANGLE -> canvas.drawRoundRect(RectF(-hw, -hh, hw, hh), min(hw, hh) * 0.16f, min(hw, hh) * 0.16f, paint)
+            EditorShapeType.STAR -> {
+                val path = Path()
+                val outer = min(hw, hh)
+                val inner = outer * 0.44f
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) outer else inner
+                    val a = -PI / 2.0 + i * PI / 5.0
+                    val px = (cos(a) * r).toFloat()
+                    val py = (sin(a) * r).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+                canvas.drawPath(path, paint)
+            }
+            EditorShapeType.CLOUD -> {
+                val path = Path().apply {
+                    addOval(RectF(-hw, -hh * 0.85f, hw, hh * 0.65f), Path.Direction.CW)
+                    moveTo(-hw * 0.35f, hh * 0.58f)
+                    lineTo(-hw * 0.68f, hh)
+                    lineTo(-hw * 0.05f, hh * 0.64f)
+                }
+                canvas.drawPath(path, paint)
+            }
+            EditorShapeType.ARROW -> {
+                canvas.drawLine(-hw, 0f, hw, 0f, paint)
+                drawArrowHead(canvas, -hw, 0f, hw, 0f, min(w, h) * 0.36f, paint)
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun typefaceForName(name: String): Typeface {
+        return when (name) {
+            "Italic" -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD_ITALIC)
+            "Serif", "Merriweather" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            "Mono-serif", "Cutive Mono" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            "Dancing Script", "Coming Soon" -> Typeface.create("cursive", Typeface.BOLD)
+            "Condensed", "Carrois Gothic" -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+    }
+
+    fun samplePixelColor(bitmap: Bitmap?, normOffset: Offset): Color? {
+        if (bitmap == null || bitmap.isRecycled) return null
+        val x = (normOffset.x.coerceIn(0f, 1f) * (bitmap.width - 1)).roundToInt()
+        val y = (normOffset.y.coerceIn(0f, 1f) * (bitmap.height - 1)).roundToInt()
+        return Color(bitmap.getPixel(x, y))
+    }
+
+    private fun readExifRotation(context: Context, uri: Uri): Int {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        }.getOrDefault(0)
+    }
+
+    private fun computeInSampleSize(rawW: Int, rawH: Int, maxDim: Int): Int {
+        var sample = 1
+        while ((rawW / (sample * 2)) >= maxDim || (rawH / (sample * 2)) >= maxDim) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
+
+    private fun downscaleIfNeeded(bmp: Bitmap, maxDim: Int): Bitmap {
+        val m = max(bmp.width, bmp.height)
+        if (m <= maxDim) return bmp
+        val ratio = maxDim.toFloat() / m.toFloat()
+        val w = (bmp.width * ratio).roundToInt().coerceAtLeast(1)
+        val h = (bmp.height * ratio).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bmp, w, h, true).also {
+            if (it != bmp) bmp.recycle()
+        }
+    }
+
+    /**
+     * Fast integer stack blur suitable for real-time gradient blur preview and export.
+     */
+    private fun stackBlur(sentBitmap: Bitmap, radius: Int): Bitmap {
+        val bitmap = sentBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        if (radius < 1) return bitmap
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val pix = IntArray(w * h)
+        bitmap.getPixels(pix, 0, w, 0, 0, w, h)
+
+        val wm = w - 1
+        val hm = h - 1
+        val wh = w * h
+        val div = radius + radius + 1
+
+        val r = IntArray(wh)
+        val g = IntArray(wh)
+        val b = IntArray(wh)
+        var rsum: Int
+        var gsum: Int
+        var bsum: Int
+        var x: Int
+        var y: Int
+        var i: Int
+        var p: Int
+        var yp: Int
+        var yi: Int
+        var yw: Int
+        val vmin = IntArray(max(w, h))
+
+        var divsum = (div + 1) shr 1
+        divsum *= divsum
+        val dv = IntArray(256 * divsum)
+        i = 0
+        while (i < 256 * divsum) {
+            dv[i] = i / divsum
+            i++
+        }
+
+        yi = 0
+        yw = 0
+        val stack = Array(div) { IntArray(3) }
+        var stackpointer: Int
+        var stackstart: Int
+        var sir: IntArray
+        var rbs: Int
+        val r1 = radius + 1
+        var routsum: Int
+        var goutsum: Int
+        var boutsum: Int
+        var rinsum: Int
+        var ginsum: Int
+        var binsum: Int
+
+        y = 0
+        while (y < h) {
+            bsum = 0
+            gsum = 0
+            rsum = 0
+            boutsum = 0
+            goutsum = 0
+            routsum = 0
+            binsum = 0
+            ginsum = 0
+            rinsum = 0
+            i = -radius
+            while (i <= radius) {
+                p = pix[yi + min(wm, max(i, 0))]
+                sir = stack[i + radius]
+                sir[0] = (p and 0xff0000) shr 16
+                sir[1] = (p and 0x00ff00) shr 8
+                sir[2] = p and 0x0000ff
+                rbs = r1 - kotlin.math.abs(i)
+                rsum += sir[0] * rbs
+                gsum += sir[1] * rbs
+                bsum += sir[2] * rbs
+                if (i > 0) {
+                    rinsum += sir[0]
+                    ginsum += sir[1]
+                    binsum += sir[2]
+                } else {
+                    routsum += sir[0]
+                    goutsum += sir[1]
+                    boutsum += sir[2]
+                }
+                i++
+            }
+            stackpointer = radius
+            x = 0
+            while (x < w) {
+                r[yi] = dv[rsum]
+                g[yi] = dv[gsum]
+                b[yi] = dv[bsum]
+                rsum -= routsum
+                gsum -= goutsum
+                bsum -= boutsum
+                stackstart = stackpointer - radius + div
+                sir = stack[stackstart % div]
+                routsum -= sir[0]
+                goutsum -= sir[1]
+                boutsum -= sir[2]
+                if (y == 0) vmin[x] = min(x + radius + 1, wm)
+                p = pix[yw + vmin[x]]
+                sir[0] = (p and 0xff0000) shr 16
+                sir[1] = (p and 0x00ff00) shr 8
+                sir[2] = p and 0x0000ff
+                rinsum += sir[0]
+                ginsum += sir[1]
+                binsum += sir[2]
+                rsum += rinsum
+                gsum += ginsum
+                bsum += binsum
+                stackpointer = (stackpointer + 1) % div
+                sir = stack[stackpointer % div]
+                routsum += sir[0]
+                goutsum += sir[1]
+                boutsum += sir[2]
+                rinsum -= sir[0]
+                ginsum -= sir[1]
+                binsum -= sir[2]
+                yi++
+                x++
+            }
+            yw += w
+            y++
+        }
+        x = 0
+        while (x < w) {
+            bsum = 0
+            gsum = 0
+            rsum = 0
+            boutsum = 0
+            goutsum = 0
+            routsum = 0
+            binsum = 0
+            ginsum = 0
+            rinsum = 0
+            yp = -radius * w
+            i = -radius
+            while (i <= radius) {
+                yi = max(0, yp) + x
+                sir = stack[i + radius]
+                sir[0] = r[yi]
+                sir[1] = g[yi]
+                sir[2] = b[yi]
+                rbs = r1 - kotlin.math.abs(i)
+                rsum += r[yi] * rbs
+                gsum += g[yi] * rbs
+                bsum += b[yi] * rbs
+                if (i > 0) {
+                    rinsum += sir[0]
+                    ginsum += sir[1]
+                    binsum += sir[2]
+                } else {
+                    routsum += sir[0]
+                    goutsum += sir[1]
+                    boutsum += sir[2]
+                }
+                if (i < hm) yp += w
+                i++
+            }
+            yi = x
+            stackpointer = radius
+            y = 0
+            while (y < h) {
+                pix[yi] = (-0x1000000 and pix[yi]) or (dv[rsum] shl 16) or (dv[gsum] shl 8) or dv[bsum]
+                rsum -= routsum
+                gsum -= goutsum
+                bsum -= boutsum
+                stackstart = stackpointer - radius + div
+                sir = stack[stackstart % div]
+                routsum -= sir[0]
+                goutsum -= sir[1]
+                boutsum -= sir[2]
+                if (x == 0) vmin[y] = min(y + r1, hm) * w
+                p = x + vmin[y]
+                sir[0] = r[p]
+                sir[1] = g[p]
+                sir[2] = b[p]
+                rinsum += sir[0]
+                ginsum += sir[1]
+                binsum += sir[2]
+                rsum += rinsum
+                gsum += ginsum
+                bsum += binsum
+                stackpointer = (stackpointer + 1) % div
+                sir = stack[stackpointer]
+                routsum += sir[0]
+                goutsum += sir[1]
+                boutsum += sir[2]
+                rinsum -= sir[0]
+                ginsum -= sir[1]
+                binsum -= sir[2]
+                yi += w
+                y++
+            }
+            x++
+        }
+        bitmap.setPixels(pix, 0, w, 0, 0, w, h)
+        return bitmap
+    }
+}

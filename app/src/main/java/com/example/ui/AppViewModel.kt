@@ -2264,7 +2264,9 @@ class AppViewModel(
         replyAuthorName: String? = null,
         replySourceChatId: String? = null,
         replySourceChatTitle: String? = null,
-        replyIsFragmentQuote: Boolean = false
+        replyIsFragmentQuote: Boolean = false,
+        hideWithSpoiler: Boolean = false,
+        groupId: String? = null
     ) {
         viewModelScope.launch {
             try {
@@ -2277,6 +2279,14 @@ class AppViewModel(
                     preset = preset
                 )
 
+                val docJson = org.json.JSONObject(uploadResult.toDocumentJson()).apply {
+                    if (hideWithSpoiler) put("isSpoiler", true)
+                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
+                    if (preset == com.example.utils.ImageCompressionPreset.ORIGINAL) {
+                        put("isCompressed", false)
+                    }
+                }.toString()
+
                 // Dispatch message with compressed photo document metadata
                 sendMessage(
                     chatId = chatId,
@@ -2284,9 +2294,11 @@ class AppViewModel(
                     text = caption,
                     audioPath = null,
                     expiresIn = expiresIn,
-                    documentData = uploadResult.toDocumentJson(),
+                    documentData = docJson,
                     replyToMessageId = replyToMessageId,
                     replyToMessageText = replyToMessageText,
+                    mediaPath = uploadResult.downloadUrl,
+                    mediaType = "image",
                     sendAsIdentity = sendAsIdentity,
                     replyAuthorName = replyAuthorName,
                     replySourceChatId = replySourceChatId,
@@ -2305,6 +2317,8 @@ class AppViewModel(
                     put("size", 1024L * 100)
                     put("mimeType", "image/jpeg")
                     put("isCompressed", false)
+                    if (hideWithSpoiler) put("isSpoiler", true)
+                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
                 }.toString()
 
                 sendMessage(
@@ -2316,6 +2330,8 @@ class AppViewModel(
                     documentData = fallbackDoc,
                     replyToMessageId = replyToMessageId,
                     replyToMessageText = replyToMessageText,
+                    mediaPath = imageUri.toString(),
+                    mediaType = "image",
                     sendAsIdentity = sendAsIdentity,
                     replyAuthorName = replyAuthorName,
                     replySourceChatId = replySourceChatId,

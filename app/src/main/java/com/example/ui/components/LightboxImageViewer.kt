@@ -62,6 +62,11 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.ui.Message
+import com.example.ui.editor.BatchSendOptions
+import com.example.ui.editor.EditedMediaAttachmentPayload
+import com.example.ui.editor.MediaItemDraft
+import com.example.ui.editor.MediaPreviewAndEditorDialog
+import com.example.ui.editor.MediaSourceItem
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -263,7 +268,8 @@ fun LightboxImageViewerDialog(
     onDismiss: () -> Unit,
     onReply: ((LightboxMediaItem) -> Unit)? = null,
     onShowInChat: ((LightboxMediaItem) -> Unit)? = null,
-    onDelete: ((LightboxMediaItem) -> Unit)? = null
+    onDelete: ((LightboxMediaItem) -> Unit)? = null,
+    onSendEditedMedia: ((List<EditedMediaAttachmentPayload>, BatchSendOptions) -> Unit)? = null
 ) {
     if (items.isEmpty()) {
         onDismiss()
@@ -284,6 +290,13 @@ fun LightboxImageViewerDialog(
     var showTopOverflowMenu by remember { mutableStateOf(false) }
     var showSharedMediaSheet by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    // Unified Editor Dialog state
+    var showUnifiedEditor by remember { mutableStateOf(false) }
+    val unifiedDraftMap = remember { mutableStateMapOf<String, MediaItemDraft>() }
+    var unifiedCaption by remember(currentItem.messageId) { mutableStateOf(currentItem.caption) }
+    var unifiedSendOptions by remember { mutableStateOf(BatchSendOptions()) }
+    val unifiedSelectedIds = remember { mutableStateListOf<String>() }
 
     // Editor Tools state: "none", "crop", "draw", "sticker", "text", "tune"
     var activeEditorMode by remember { mutableStateOf("none") }
@@ -621,38 +634,43 @@ fun LightboxImageViewerDialog(
                             )
                         }
 
-                        // Telegram Bottom Action Tools Bar
+                        // Telegram Bottom Action Tools Bar -> opens Unified Media Editor
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceAround,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            fun openUnifiedEditor() {
+                                if (!unifiedSelectedIds.contains(currentItem.messageId)) {
+                                    unifiedSelectedIds.clear()
+                                    unifiedSelectedIds.add(currentItem.messageId)
+                                }
+                                showUnifiedEditor = true
+                            }
+
                             // 1. Crop / Rotate Tool
-                            IconButton(onClick = { activeEditorMode = "crop" }) {
+                            IconButton(onClick = { openUnifiedEditor() }) {
                                 Icon(Icons.Filled.CropRotate, contentDescription = "Обрезка и поворот", tint = Color.White)
                             }
 
-                            // 2. Draw / Paint Tool
-                            IconButton(onClick = { activeEditorMode = "draw" }) {
+                            // 2. Draw / Paint / Blur Tool
+                            IconButton(onClick = { openUnifiedEditor() }) {
                                 Icon(Icons.Filled.Brush, contentDescription = "Рисование", tint = Color.White)
                             }
 
                             // 3. Stickers Tool
-                            IconButton(onClick = { showStickerSheet = true }) {
+                            IconButton(onClick = { openUnifiedEditor() }) {
                                 Icon(Icons.Filled.EmojiEmotions, contentDescription = "Стикеры", tint = Color.White)
                             }
 
                             // 4. Text Overlay Tool
-                            IconButton(onClick = {
-                                activeEditorMode = "text"
-                                isAddingText = true
-                            }) {
+                            IconButton(onClick = { openUnifiedEditor() }) {
                                 Icon(Icons.Filled.TextFields, contentDescription = "Текст", tint = Color.White)
                             }
 
-                            // 5. Adjustments / Tuning Tool
-                            IconButton(onClick = { activeEditorMode = "tune" }) {
-                                Icon(Icons.Filled.Tune, contentDescription = "Настройки", tint = Color.White)
+                            // 5. Adjustments / Curves / Blur Tool
+                            IconButton(onClick = { openUnifiedEditor() }) {
+                                Icon(Icons.Filled.Tune, contentDescription = "Коррекция", tint = Color.White)
                             }
 
                             // 6. Delete
@@ -848,6 +866,46 @@ fun LightboxImageViewerDialog(
                             Text("Отмена")
                         }
                     }
+                )
+            }
+            if (showUnifiedEditor) {
+                val editorSources = remember(items) {
+                    items.map { item ->
+                        MediaSourceItem(
+                            id = item.messageId,
+                            uri = android.net.Uri.parse(item.imageUrl),
+                            displayName = item.fileName.ifBlank { "media_${item.messageId}.jpg" },
+                            isVideo = item.isVideo,
+                            dateAddedSec = item.timestamp / 1000L
+                        )
+                    }
+                }
+                MediaPreviewAndEditorDialog(
+                    sources = editorSources,
+                    initialIndex = pagerState.currentPage,
+                    chatTitle = chatTitle,
+                    selectedIds = unifiedSelectedIds.toList(),
+                    caption = unifiedCaption,
+                    sendOptions = unifiedSendOptions,
+                    draftMap = unifiedDraftMap,
+                    onCaptionChanged = { unifiedCaption = it },
+                    onToggleSelectItem = { src ->
+                        if (unifiedSelectedIds.contains(src.id)) {
+                            unifiedSelectedIds.remove(src.id)
+                        } else {
+                            unifiedSelectedIds.add(src.id)
+                        }
+                    },
+                    onSendBatch = { payloads, options ->
+                        showUnifiedEditor = false
+                        if (onSendEditedMedia != null) {
+                            onSendEditedMedia(payloads, options)
+                            onDismiss()
+                        } else {
+                            Toast.makeText(context, "Медиа отредактировано", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDismiss = { showUnifiedEditor = false }
                 )
             }
         }

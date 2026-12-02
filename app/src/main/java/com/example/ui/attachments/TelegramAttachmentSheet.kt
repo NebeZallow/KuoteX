@@ -86,9 +86,11 @@ fun TelegramAttachmentSheet(
     creatorName: String,
     appChats: List<Chat>,
     initialTab: AttachmentTab = AttachmentTab.GALLERY,
+    chatTitle: String = "KuoteX chat",
     onDismiss: () -> Unit,
     onSendGalleryMedia: (uris: List<Uri>, caption: String, isHd: Boolean) -> Unit,
     onCameraPhotoReady: (Uri) -> Unit,
+    onSendEditedMedia: ((List<com.example.ui.editor.EditedMediaAttachmentPayload>, com.example.ui.editor.BatchSendOptions) -> Unit)? = null,
     onSendFiles: (List<DeviceFileEntry>) -> Unit,
     onSendLocation: (LocationAttachmentPayload) -> Unit,
     onSendArticle: (ArticleDraftPayload) -> Unit,
@@ -366,6 +368,7 @@ fun TelegramAttachmentSheet(
                         when (tab) {
                             AttachmentTab.GALLERY -> GalleryAttachmentTab(
                                 sheetState = sheetUiState,
+                                chatTitle = chatTitle,
                                 onSendMediaUris = { uris, caption, isHd ->
                                     onSendGalleryMedia(uris, caption, isHd)
                                     animateDismiss()
@@ -373,7 +376,13 @@ fun TelegramAttachmentSheet(
                                 onCameraPhotoUriReady = { uri ->
                                     onCameraPhotoReady(uri)
                                     animateDismiss()
-                                }
+                                },
+                                onSendEditedMedia = if (onSendEditedMedia != null) {
+                                    { payloads, options ->
+                                        onSendEditedMedia(payloads, options)
+                                        animateDismiss()
+                                    }
+                                } else null
                             )
                             AttachmentTab.FILE -> FileAttachmentTab(
                                 sheetState = sheetUiState,

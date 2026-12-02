@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -53,10 +54,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.ui.editor.BatchSendOptions
+import com.example.ui.editor.EditedMediaAttachmentPayload
+import com.example.ui.editor.MediaBatchPreviewDialog
+import com.example.ui.editor.MediaBitmapRenderer
+import com.example.ui.editor.MediaEditorMath
+import com.example.ui.editor.MediaItemDraft
+import com.example.ui.editor.MediaPreviewAndEditorDialog
+import com.example.ui.editor.MediaSourceItem
+import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 private val SheetDarkBg = Color(0xFF141519)
 private val SheetCardBg = Color(0xFF1E1F26)
@@ -74,10 +85,13 @@ fun GalleryAttachmentTab(
     onSendMediaUris: (uris: List<Uri>, caption: String, isHd: Boolean) -> Unit,
     onCameraPhotoUriReady: (Uri) -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: AttachmentSheetUiState? = null
+    sheetState: AttachmentSheetUiState? = null,
+    chatTitle: String = "KuoteX chat",
+    onSendEditedMedia: ((List<EditedMediaAttachmentPayload>, BatchSendOptions) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
     var accessLevel by remember { mutableStateOf(AttachmentMediaRepository.getGalleryAccessLevel(context)) }
     var reloadCounter by remember { mutableIntStateOf(0) }
     var permissionPromptedOnce by rememberSaveable { mutableStateOf(false) }
@@ -89,7 +103,14 @@ fun GalleryAttachmentTab(
     var sendInHd by remember { mutableStateOf(false) }
     var oldestFirst by remember { mutableStateOf(false) }
 
-    val selectedUris = remember { mutableStateListOf<Uri>() }
+    val selectedIds = remember { mutableStateListOf<String>() }
+    val extraMediaItems = remember { mutableStateListOf<MediaSourceItem>() }
+    val draftMap = remember { mutableStateMapOf<String, MediaItemDraft>() }
+    var sendOptions by remember { mutableStateOf(BatchSendOptions()) }
+    var showBatchPreview by remember { mutableStateOf(false) }
+    var activeEditorIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingOpenSourceId by remember { mutableStateOf<String?>(null) }
+    var isSendingBatch by remember { mutableStateOf(false) }
     var caption by remember { mutableStateOf("") }
 
     val galleryPermissionLauncher = rememberLauncherForActivityResult(
@@ -135,8 +156,33 @@ fun GalleryAttachmentTab(
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(10)
     ) { uris ->
-        uris.forEach { uri ->
-            if (!selectedUris.contains(uri)) selectedUris.add(uri)
+        if (uris.isNotEmpty()) {
+            var firstId: String? = null
+            uris.forEach { uri ->
+                val info = AttachmentMediaRepository.inspectPickedUri(context, uri)
+                val itemId = uri.toString()
+                if (firstId == null) firstId = itemId
+                if (extraMediaItems.none { it.id == itemId }) {
+                    extraMediaItems.add(
+                        MediaSourceItem(
+                            id = itemId,
+                            uri = uri,
+                            displayName = info.name,
+                            isVideo = info.mimeType.startsWith("video/"),
+                            sizeBytes = info.sizeBytes,
+                            dateAddedSec = System.currentTimeMillis() / 1000L
+                        )
+                    )
+                }
+                if (!selectedIds.contains(itemId)) {
+                    selectedIds.add(itemId)
+                }
+            }
+            if (uris.size == 1) {
+                pendingOpenSourceId = firstId
+            } else {
+                showBatchPreview = true
+            }
         }
     }
 
@@ -149,7 +195,27 @@ fun GalleryAttachmentTab(
                 outFile.outputStream().use { stream ->
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, stream)
                 }
-                onCameraPhotoUriReady(Uri.fromFile(outFile))
+                val uri = Uri.fromFile(outFile)
+                if (onSendEditedMedia != null) {
+                    val camId = uri.toString()
+                    val camItem = MediaSourceItem(
+                        id = camId,
+                        uri = uri,
+                        displayName = outFile.name,
+                        isVideo = false,
+                        width = bitmap.width,
+                        height = bitmap.height,
+                        sizeBytes = outFile.length(),
+                        dateAddedSec = System.currentTimeMillis() / 1000L
+                    )
+                    extraMediaItems.add(0, camItem)
+                    if (!selectedIds.contains(camId)) {
+                        selectedIds.add(camId)
+                    }
+                    pendingOpenSourceId = camId
+                } else {
+                    onCameraPhotoUriReady(uri)
+                }
             }
         }
     }
@@ -192,9 +258,91 @@ fun GalleryAttachmentTab(
         if (oldestFirst) base.reversed() else base
     }
 
-    val extraSelectedUris = remember(selectedUris.toList(), filteredItems) {
-        val known = filteredItems.mapTo(HashSet()) { it.uri }
-        selectedUris.filter { it.toString() !in known }
+    val extraVisibleItems = remember(extraMediaItems.toList(), filteredItems) {
+        val knownUris = filteredItems.mapTo(HashSet()) { it.uri }
+        extraMediaItems.filter { it.uri.toString() !in knownUris }
+    }
+
+    val allMediaSources = remember(extraVisibleItems, filteredItems) {
+        extraVisibleItems + filteredItems.map { item ->
+            MediaSourceItem(
+                id = item.id,
+                uri = Uri.parse(item.uri),
+                displayName = item.displayName,
+                isVideo = item.isVideo,
+                sizeBytes = item.sizeBytes,
+                durationMs = item.durationMs,
+                dateAddedSec = item.dateAddedSec
+            )
+        }
+    }
+
+    LaunchedEffect(allMediaSources, pendingOpenSourceId) {
+        val targetId = pendingOpenSourceId ?: return@LaunchedEffect
+        val idx = allMediaSources.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            activeEditorIndex = idx
+            pendingOpenSourceId = null
+        }
+    }
+
+    fun toggleSelection(src: MediaSourceItem) {
+        if (selectedIds.contains(src.id)) {
+            selectedIds.remove(src.id)
+        } else {
+            selectedIds.add(src.id)
+        }
+    }
+
+    fun dispatchPayloads(payloads: List<EditedMediaAttachmentPayload>, options: BatchSendOptions) {
+        if (onSendEditedMedia != null) {
+            onSendEditedMedia(payloads, options)
+        } else {
+            onSendMediaUris(
+                payloads.map { it.renderedUri },
+                payloads.firstOrNull()?.caption.orEmpty(),
+                payloads.any { it.isHd } || sendInHd
+            )
+        }
+    }
+
+    fun sendCurrentSelectionFromGrid() {
+        if (isSendingBatch || selectedIds.isEmpty()) return
+        val itemsToSend = selectedIds.mapNotNull { sid -> allMediaSources.find { it.id == sid } }
+        if (itemsToSend.isEmpty()) return
+        isSendingBatch = true
+        coroutineScope.launch {
+            val groupId = if (itemsToSend.size > 1 && !sendOptions.sendWithoutGrouping) {
+                "album_${UUID.randomUUID().toString().take(8)}"
+            } else null
+            val payloads = itemsToSend.mapIndexed { idx, src ->
+                val draft = draftMap[src.id] ?: MediaItemDraft(source = src)
+                val renderedUri = if (!src.isVideo && draft.snapshot.hasVisualEdits) {
+                    val maxDim = if (sendOptions.sendWithoutCompression) 3200 else if (draft.isHdPhoto || sendInHd) 1920 else 1440
+                    MediaBitmapRenderer.renderEditedBitmapToFile(context, src.uri, draft.snapshot, maxDim) ?: src.uri
+                } else {
+                    src.uri
+                }
+                EditedMediaAttachmentPayload(
+                    originalUri = src.uri,
+                    renderedUri = renderedUri,
+                    displayName = src.displayName,
+                    isVideo = src.isVideo,
+                    caption = if (idx == 0) caption else "",
+                    isHd = if (src.isVideo) draft.videoState.isHdQuality else (draft.isHdPhoto || sendInHd),
+                    sendWithoutCompression = sendOptions.sendWithoutCompression,
+                    hideWithSpoiler = sendOptions.hideWithSpoiler,
+                    groupId = groupId,
+                    trimStartMs = draft.videoState.trimStartMs,
+                    trimEndMs = draft.videoState.trimEndMs,
+                    videoMuted = draft.videoState.isMuted,
+                    videoQualityLevel = draft.videoState.qualityLevel,
+                    hasVisualEdits = draft.hasAnyChanges
+                )
+            }
+            isSendingBatch = false
+            dispatchPayloads(payloads, sendOptions)
+        }
     }
 
     val expandProgress = sheetState?.expandProgress ?: 1f
@@ -326,7 +474,7 @@ fun GalleryAttachmentTab(
                     start = 4.dp,
                     end = 4.dp,
                     top = 4.dp,
-                    bottom = bottomOverlayInsetDp + if (selectedUris.isNotEmpty()) 72.dp else 16.dp
+                    bottom = bottomOverlayInsetDp + if (selectedIds.isNotEmpty()) 72.dp else 16.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -348,27 +496,31 @@ fun GalleryAttachmentTab(
                     }
                 }
 
-                items(extraSelectedUris, key = { "picked_${it}" }) { uri ->
+                itemsIndexed(extraVisibleItems, key = { _, it -> "picked_${it.id}" }) { idx, src ->
+                    val selectedIdx = selectedIds.indexOf(src.id)
                     SelectedUriGridCell(
-                        uri = uri,
-                        orderNumber = selectedUris.indexOf(uri) + 1,
-                        onToggle = { selectedUris.remove(uri) }
+                        uri = src.uri,
+                        orderNumber = if (selectedIdx >= 0) selectedIdx + 1 else null,
+                        isEdited = draftMap[src.id]?.hasAnyChanges == true,
+                        onOpenPreview = { activeEditorIndex = idx },
+                        onToggle = { toggleSelection(src) }
                     )
                 }
 
-                items(filteredItems, key = { it.id }) { item ->
-                    val parsedUri = Uri.parse(item.uri)
-                    val selectedIdx = selectedUris.indexOf(parsedUri)
+                itemsIndexed(filteredItems, key = { _, it -> it.id }) { idx, item ->
+                    val sourceIndex = extraVisibleItems.size + idx
+                    val src = allMediaSources[sourceIndex]
+                    val selectedIdx = selectedIds.indexOf(item.id)
                     val isSelected = selectedIdx >= 0
+                    val isEdited = draftMap[item.id]?.hasAnyChanges == true
 
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(6.dp))
                             .background(SheetCardBg)
-                            .clickable {
-                                if (isSelected) selectedUris.remove(parsedUri) else selectedUris.add(parsedUri)
-                            }
+                            .clickable { activeEditorIndex = sourceIndex }
+                            .testTag("gallery_grid_item_${item.id}")
                     ) {
                         AsyncImage(
                             model = ImageRequest.Builder(context)
@@ -380,8 +532,28 @@ fun GalleryAttachmentTab(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (isEdited) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = "Отредактировано",
+                                        tint = AccentViolet,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
                         if (item.isVideo) {
-                            val sec = (item.durationMs / 1000L).toInt().coerceAtLeast(1)
+                            val durMs = draftMap[item.id]?.videoState?.effectiveDurationMs ?: item.durationMs
+                            val sec = (durMs / 1000L).toInt().coerceAtLeast(1)
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
                                 color = Color.Black.copy(alpha = 0.65f),
@@ -412,20 +584,27 @@ fun GalleryAttachmentTab(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) AccentViolet else Color.Black.copy(alpha = 0.35f))
-                                .border(1.5.dp, Color.White, CircleShape),
-                            contentAlignment = Alignment.Center
+                                .size(38.dp)
+                                .clickable { toggleSelection(src) }
+                                .padding(6.dp),
+                            contentAlignment = Alignment.TopEnd
                         ) {
-                            if (isSelected) {
-                                Text(
-                                    text = "${selectedIdx + 1}",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) AccentViolet else Color.Black.copy(alpha = 0.35f))
+                                    .border(1.5.dp, Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Text(
+                                        text = "${selectedIdx + 1}",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -613,6 +792,76 @@ fun GalleryAttachmentTab(
                             onDismissRequest = { showMoreMenu = false },
                             containerColor = Color(0xFF23242C)
                         ) {
+                            if (selectedIds.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Просмотреть сообщение", color = Color.White) },
+                                    leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, tint = Color.White) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showBatchPreview = true
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (sendOptions.sendWithoutCompression) "Отправить без сжатия ✓" else "Отправить без сжатия",
+                                        color = if (sendOptions.sendWithoutCompression) AccentViolet else Color.White
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.HighQuality,
+                                        contentDescription = null,
+                                        tint = if (sendOptions.sendWithoutCompression) AccentViolet else Color.White
+                                    )
+                                },
+                                onClick = {
+                                    sendOptions = sendOptions.copy(sendWithoutCompression = !sendOptions.sendWithoutCompression)
+                                    showMoreMenu = false
+                                }
+                            )
+                            if (selectedIds.size > 1) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (sendOptions.sendWithoutGrouping) "Отправить без группировки ✓" else "Отправить без группировки",
+                                            color = if (sendOptions.sendWithoutGrouping) AccentViolet else Color.White
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.FilterNone,
+                                            contentDescription = null,
+                                            tint = if (sendOptions.sendWithoutGrouping) AccentViolet else Color.White
+                                        )
+                                    },
+                                    onClick = {
+                                        sendOptions = sendOptions.copy(sendWithoutGrouping = !sendOptions.sendWithoutGrouping)
+                                        showMoreMenu = false
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (sendOptions.hideWithSpoiler) "Скрыть под спойлер ✓" else "Скрыть под спойлер",
+                                        color = if (sendOptions.hideWithSpoiler) AccentViolet else Color.White
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.BlurOn,
+                                        contentDescription = null,
+                                        tint = if (sendOptions.hideWithSpoiler) AccentViolet else Color.White
+                                    )
+                                },
+                                onClick = {
+                                    sendOptions = sendOptions.copy(hideWithSpoiler = !sendOptions.hideWithSpoiler)
+                                    showMoreMenu = false
+                                }
+                            )
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                             DropdownMenuItem(
                                 text = { Text("Открыть в...", color = Color.White) },
                                 leadingIcon = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = Color.White) },
@@ -652,12 +901,12 @@ fun GalleryAttachmentTab(
                                     }
                                 )
                             }
-                            if (selectedUris.isNotEmpty()) {
+                            if (selectedIds.isNotEmpty()) {
                                 DropdownMenuItem(
-                                    text = { Text("Снять выделение (${selectedUris.size})", color = Color(0xFFFF7070)) },
+                                    text = { Text("Снять выделение (${selectedIds.size})", color = Color(0xFFFF7070)) },
                                     leadingIcon = { Icon(Icons.Filled.ClearAll, contentDescription = null, tint = Color(0xFFFF7070)) },
                                     onClick = {
-                                        selectedUris.clear()
+                                        selectedIds.clear()
                                         showMoreMenu = false
                                     }
                                 )
@@ -665,6 +914,46 @@ fun GalleryAttachmentTab(
                         }
                     }
                 }
+            }
+        }
+
+        // Floating Scroll Date Pill (e.g. "Декабрь 2026")
+        val scrollDateLabel by remember(filteredItems, extraVisibleItems, accessLevel) {
+            derivedStateOf {
+                val firstIdx = gridState.firstVisibleItemIndex
+                val staticPrefix = 1 +
+                    (if (accessLevel == GalleryAccessLevel.DENIED || filteredItems.isEmpty()) 1 else 0) +
+                    extraVisibleItems.size
+                val mediaIdx = (firstIdx - staticPrefix).coerceIn(0, (filteredItems.size - 1).coerceAtLeast(0))
+                val sec = filteredItems.getOrNull(mediaIdx)?.dateAddedSec ?: 0L
+                if (sec > 0L) {
+                    SimpleDateFormat("LLLL yyyy", Locale("ru"))
+                        .format(Date(sec * 1000L))
+                        .replaceFirstChar { it.titlecase(Locale("ru")) }
+                } else ""
+            }
+        }
+        AnimatedVisibility(
+            visible = headerProgress > 0.3f && gridState.isScrollInProgress && scrollDateLabel.isNotBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = topSafeInsetDp + 64.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GlassPillBg,
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+                shadowElevation = 4.dp
+            ) {
+                Text(
+                    text = scrollDateLabel,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                )
             }
         }
 
@@ -695,9 +984,9 @@ fun GalleryAttachmentTab(
             }
         }
 
-        // Caption + Send Selection Bar
+        // Caption + Preview + Send Selection Bar
         AnimatedVisibility(
-            visible = selectedUris.isNotEmpty(),
+            visible = selectedIds.isNotEmpty(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(start = 12.dp, end = 12.dp, bottom = bottomOverlayInsetDp + 4.dp)
@@ -714,6 +1003,20 @@ fun GalleryAttachmentTab(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = { showBatchPreview = true },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("gallery_open_collage_preview_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.GridView,
+                            contentDescription = "Предпросмотр",
+                            tint = AccentViolet,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (caption.isEmpty()) {
                             Text("Добавить подпись...", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
@@ -744,20 +1047,83 @@ fun GalleryAttachmentTab(
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
-                        onClick = {
-                            onSendMediaUris(selectedUris.toList(), caption, sendInHd)
-                        },
+                        onClick = { sendCurrentSelectionFromGrid() },
+                        enabled = !isSendingBatch,
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AccentViolet),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("gallery_send_selected_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        if (isSendingBatch) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                         Spacer(Modifier.width(6.dp))
-                        Text("${selectedUris.size}", fontWeight = FontWeight.Bold)
+                        Text("${selectedIds.size}", fontWeight = FontWeight.Bold)
                     }
                 }
             }
+        }
+
+        // Multi-item Collage Preview & Reorder Dialog
+        val selectedBatchItems = remember(selectedIds.toList(), allMediaSources) {
+            selectedIds.mapNotNull { sid -> allMediaSources.find { it.id == sid } }
+        }
+        if (showBatchPreview && selectedBatchItems.isNotEmpty()) {
+            MediaBatchPreviewDialog(
+                selectedItems = selectedBatchItems,
+                chatTitle = chatTitle,
+                caption = caption,
+                sendOptions = sendOptions,
+                draftMap = draftMap,
+                onReorder = { from, to ->
+                    if (from in selectedIds.indices && to in selectedIds.indices) {
+                        val moved = selectedIds.removeAt(from)
+                        selectedIds.add(to, moved)
+                    }
+                },
+                onCaptionChanged = { caption = it },
+                onSendOptionsChanged = { sendOptions = it },
+                onOpenItemInEditor = { batchIdx ->
+                    val targetItem = selectedBatchItems.getOrNull(batchIdx)
+                    val idxInAll = targetItem?.let { t -> allMediaSources.indexOfFirst { it.id == t.id } } ?: -1
+                    if (idxInAll >= 0) {
+                        showBatchPreview = false
+                        activeEditorIndex = idxInAll
+                    }
+                },
+                onSendAll = { payloads, options ->
+                    showBatchPreview = false
+                    dispatchPayloads(payloads, options)
+                },
+                onDismiss = { showBatchPreview = false }
+            )
+        }
+
+        // Full-Screen Photo & Video Preview + Editor
+        if (activeEditorIndex != null && allMediaSources.isNotEmpty()) {
+            val safeIdx = activeEditorIndex!!.coerceIn(0, allMediaSources.lastIndex)
+            MediaPreviewAndEditorDialog(
+                sources = allMediaSources,
+                initialIndex = safeIdx,
+                chatTitle = chatTitle,
+                selectedIds = selectedIds.toList(),
+                caption = caption,
+                sendOptions = sendOptions,
+                draftMap = draftMap,
+                onCaptionChanged = { caption = it },
+                onToggleSelectItem = { toggleSelection(it) },
+                onSendBatch = { payloads, options ->
+                    activeEditorIndex = null
+                    dispatchPayloads(payloads, options)
+                },
+                onDismiss = { activeEditorIndex = null }
+            )
         }
     }
 }
@@ -810,14 +1176,21 @@ private fun SystemPickerTileCard(onClick: () -> Unit) {
 }
 
 @Composable
-private fun SelectedUriGridCell(uri: Uri, orderNumber: Int, onToggle: () -> Unit) {
+private fun SelectedUriGridCell(
+    uri: Uri,
+    orderNumber: Int?,
+    isEdited: Boolean,
+    onOpenPreview: () -> Unit,
+    onToggle: () -> Unit
+) {
     val context = LocalContext.current
+    val isSelected = orderNumber != null
     Box(
         modifier = Modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(6.dp))
             .background(SheetCardBg)
-            .clickable(onClick = onToggle)
+            .clickable(onClick = onOpenPreview)
     ) {
         AsyncImage(
             model = ImageRequest.Builder(context).data(uri).size(360).crossfade(false).build(),
@@ -825,17 +1198,40 @@ private fun SelectedUriGridCell(uri: Uri, orderNumber: Int, onToggle: () -> Unit
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
+        if (isEdited) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(22.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Отредактировано", tint = AccentViolet, modifier = Modifier.size(12.dp))
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(6.dp)
-                .size(24.dp)
-                .clip(CircleShape)
-                .background(AccentViolet)
-                .border(1.5.dp, Color.White, CircleShape),
-            contentAlignment = Alignment.Center
+                .size(38.dp)
+                .clickable(onClick = onToggle)
+                .padding(6.dp),
+            contentAlignment = Alignment.TopEnd
         ) {
-            Text("$orderNumber", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) AccentViolet else Color.Black.copy(alpha = 0.35f))
+                    .border(1.5.dp, Color.White, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (orderNumber != null) {
+                    Text("$orderNumber", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

@@ -2757,6 +2757,18 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
         }
 
         if (showLightboxViewer && activeLightboxItems.isNotEmpty()) {
+            val lightboxReplyAuthor = replyingToMessage?.let { rMsg ->
+                replyAuthorOverride?.takeIf { it.isNotBlank() } ?: resolveMessageAuthorDisplayName(
+                    message = rMsg,
+                    chat = chat,
+                    allChats = chats,
+                    parentLinkedChannel = parentLinkedChannel,
+                    groupMembers = groupMembers,
+                    activeAccount = activeAccount
+                )
+            }
+            val lightboxIsFrag = replyingToMessage != null && (isFragmentQuote || (customQuoteText != null && customQuoteText != replyingToMessage?.text))
+
             LightboxImageViewerDialog(
                 items = activeLightboxItems,
                 initialIndex = lightboxInitialIndex,
@@ -2788,6 +2800,70 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         viewModel.deleteMessage(msg.id)
                     }
                     showLightboxViewer = false
+                },
+                onSendEditedMedia = { payloads, options ->
+                    payloads.forEach { payload ->
+                        val info = AttachmentMediaRepository.inspectPickedUri(context, payload.renderedUri)
+                        if (!payload.isVideo) {
+                            val preset = when {
+                                payload.sendWithoutCompression || options.sendWithoutCompression -> com.example.utils.ImageCompressionPreset.ORIGINAL
+                                payload.isHd -> com.example.utils.ImageCompressionPreset.HIGH_QUALITY
+                                else -> com.example.utils.ImageCompressionPreset.BALANCED_AUTO
+                            }
+                            viewModel.uploadAndSendPhoto(
+                                context = context,
+                                chatId = chatId,
+                                senderId = activeAccount?.id ?: "",
+                                imageUri = payload.renderedUri,
+                                fileName = payload.displayName.ifBlank { info.name },
+                                caption = payload.caption,
+                                preset = preset,
+                                expiresIn = expiresIn,
+                                replyToMessageId = replyingToMessage?.id,
+                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyAuthorName = lightboxReplyAuthor,
+                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                replyIsFragmentQuote = lightboxIsFrag,
+                                hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
+                                groupId = payload.groupId
+                            )
+                        } else {
+                            val docJson = org.json.JSONObject().apply {
+                                put("uri", payload.renderedUri.toString())
+                                put("name", payload.displayName.ifBlank { info.name })
+                                put("size", info.sizeBytes)
+                                put("mimeType", info.mimeType.ifBlank { "video/mp4" })
+                                put("isHd", payload.isHd)
+                                put("trimStartMs", payload.trimStartMs)
+                                put("trimEndMs", payload.trimEndMs)
+                                put("videoMuted", payload.videoMuted)
+                                put("videoQualityLevel", payload.videoQualityLevel.toDouble())
+                                if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
+                                if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
+                            }.toString()
+                            viewModel.sendMessage(
+                                chatId = chatId,
+                                senderId = activeAccount?.id ?: "",
+                                text = payload.caption,
+                                audioPath = null,
+                                expiresIn = expiresIn,
+                                documentData = docJson,
+                                replyToMessageId = replyingToMessage?.id,
+                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                mediaPath = payload.renderedUri.toString(),
+                                mediaType = "video",
+                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyAuthorName = lightboxReplyAuthor,
+                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                replyIsFragmentQuote = lightboxIsFrag
+                            )
+                        }
+                    }
+                    clearActiveReply()
+                    showLightboxViewer = false
                 }
             )
         }
@@ -2809,6 +2885,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
             var durText = "0:04"
             var videoPath: String? = vMsg.mediaPath
             var isCircular = true
+            var trimStartMs = 0L
+            var trimEndMs = 0L
+            var videoMuted = false
             if (!vMsg.documentData.isNullOrBlank()) {
                 try {
                     val json = org.json.JSONObject(vMsg.documentData)
@@ -2816,6 +2895,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     if (dur.isNotBlank()) durText = dur
                     val uri = json.optString("uri", "")
                     if (uri.isNotBlank()) videoPath = uri
+                    trimStartMs = json.optLong("trimStartMs", 0L)
+                    trimEndMs = json.optLong("trimEndMs", 0L)
+                    videoMuted = json.optBoolean("videoMuted", false)
                     if (json.has("isRound")) {
                         isCircular = json.optBoolean("isRound", true)
                     } else if (json.optString("type", "") == "video_note") {
@@ -2842,6 +2924,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                 durationText = durText,
                 timestamp = vMsg.timestamp,
                 isCircular = isCircular,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                initialMuted = videoMuted,
                 onDismiss = { activeVideoNoteToView = null },
                 onReply = {
                     startInChatReply(vMsg)
@@ -4814,9 +4899,73 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                 creatorName = activeAccount?.displayName ?: "Вы",
                 appChats = chats,
                 initialTab = activeSheetTab,
+                chatTitle = chat.title,
                 onDismiss = {
                     showTelegramAttachmentSheet = false
                     showCreatePollDialog = false
+                },
+                onSendEditedMedia = { payloads, options ->
+                    payloads.forEach { payload ->
+                        val info = AttachmentMediaRepository.inspectPickedUri(context, payload.renderedUri)
+                        if (!payload.isVideo) {
+                            val preset = when {
+                                payload.sendWithoutCompression || options.sendWithoutCompression -> com.example.utils.ImageCompressionPreset.ORIGINAL
+                                payload.isHd -> com.example.utils.ImageCompressionPreset.HIGH_QUALITY
+                                else -> com.example.utils.ImageCompressionPreset.BALANCED_AUTO
+                            }
+                            viewModel.uploadAndSendPhoto(
+                                context = context,
+                                chatId = chatId,
+                                senderId = activeAccount?.id ?: "",
+                                imageUri = payload.renderedUri,
+                                fileName = payload.displayName.ifBlank { info.name },
+                                caption = payload.caption,
+                                preset = preset,
+                                expiresIn = expiresIn,
+                                replyToMessageId = replyingToMessage?.id,
+                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyAuthorName = replyAuthorResolved,
+                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                replyIsFragmentQuote = replyIsFragResolved,
+                                hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
+                                groupId = payload.groupId
+                            )
+                        } else {
+                            val docJson = org.json.JSONObject().apply {
+                                put("uri", payload.renderedUri.toString())
+                                put("name", payload.displayName.ifBlank { info.name })
+                                put("size", info.sizeBytes)
+                                put("mimeType", info.mimeType.ifBlank { "video/mp4" })
+                                put("isHd", payload.isHd)
+                                put("trimStartMs", payload.trimStartMs)
+                                put("trimEndMs", payload.trimEndMs)
+                                put("videoMuted", payload.videoMuted)
+                                put("videoQualityLevel", payload.videoQualityLevel.toDouble())
+                                if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
+                                if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
+                            }.toString()
+                            viewModel.sendMessage(
+                                chatId = chatId,
+                                senderId = activeAccount?.id ?: "",
+                                text = payload.caption,
+                                audioPath = null,
+                                expiresIn = expiresIn,
+                                documentData = docJson,
+                                replyToMessageId = replyingToMessage?.id,
+                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                mediaPath = payload.renderedUri.toString(),
+                                mediaType = "video",
+                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyAuthorName = replyAuthorResolved,
+                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                replyIsFragmentQuote = replyIsFragResolved
+                            )
+                        }
+                    }
+                    clearActiveReply()
                 },
                 onSendGalleryMedia = { uris, caption, isHd ->
                     val preset = if (isHd) com.example.utils.ImageCompressionPreset.HIGH_QUALITY else com.example.utils.ImageCompressionPreset.BALANCED_AUTO
@@ -5525,7 +5674,14 @@ fun MessageBubble(
                 }
 
                 if (lightboxItem != null) {
-                    // High-quality Lightbox Photo Message with Telegram Selection and Viewer
+                    val isSpoilerPhoto = remember(message.documentData) {
+                        runCatching {
+                            org.json.JSONObject(message.documentData ?: "").optBoolean("isSpoiler", false)
+                        }.getOrDefault(false)
+                    }
+                    var spoilerRevealed by remember(message.id) { mutableStateOf(false) }
+
+                    // High-quality Lightbox Photo Message with Telegram Selection, Spoiler Overlay and Viewer
                     Column(modifier = Modifier.widthIn(min = 180.dp, max = 280.dp)) {
                         Box(
                             modifier = Modifier
@@ -5536,6 +5692,8 @@ fun MessageBubble(
                                 .clickable {
                                     if (isSelectionMode) {
                                         onClick()
+                                    } else if (isSpoilerPhoto && !spoilerRevealed) {
+                                        spoilerRevealed = true
                                     } else {
                                         onImageClick?.invoke(lightboxItem)
                                     }
@@ -5552,7 +5710,47 @@ fun MessageBubble(
                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop
                             )
 
-                            if (isSelectionMode) {
+                            if (isSpoilerPhoto && !spoilerRevealed) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(
+                                                    Color(0xFF1F222C).copy(alpha = 0.96f),
+                                                    Color(0xFF2D2742).copy(alpha = 0.96f),
+                                                    Color(0xFF181A22).copy(alpha = 0.96f)
+                                                )
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.VisibilityOff,
+                                            contentDescription = "Спойлер",
+                                            tint = Color.White.copy(alpha = 0.9f),
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = Color.Black.copy(alpha = 0.48f)
+                                        ) {
+                                            Text(
+                                                text = "Спойлер • Нажмите",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (isSelectionMode) {
                                 // Telegram Photo Checkmark Selection Badge
                                 Surface(
                                     shape = CircleShape,
@@ -5690,26 +5888,48 @@ fun MessageBubble(
                         )
                     }
 
+                    val isSpoilerDoc = remember(documentData) {
+                        runCatching { org.json.JSONObject(documentData).optBoolean("isSpoiler", false) }.getOrDefault(false)
+                    }
+                    var docSpoilerRevealed by remember(message.id) { mutableStateOf(false) }
+
                     Column {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
                                 .clickable {
-                                    val isVideo = mime.startsWith("video/") || name.endsWith(".mp4") || name.endsWith(".webm") || name.endsWith(".mov") || message.mediaType == "video"
-                                    if (isVideo && onOpenVideoNote != null) {
-                                        onOpenVideoNote()
+                                    if (isSpoilerDoc && !docSpoilerRevealed) {
+                                        docSpoilerRevealed = true
                                     } else {
-                                        showDownloadDialog = true
+                                        val isVideo = mime.startsWith("video/") || name.endsWith(".mp4") || name.endsWith(".webm") || name.endsWith(".mov") || message.mediaType == "video"
+                                        if (isVideo && onOpenVideoNote != null) {
+                                            onOpenVideoNote()
+                                        } else {
+                                            showDownloadDialog = true
+                                        }
                                     }
                                 }
                                 .padding(8.dp)
                         ) {
-                            Icon(icon, contentDescription = "File", tint = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                            Icon(
+                                if (isSpoilerDoc && !docSpoilerRevealed) Icons.Filled.VisibilityOff else icon,
+                                contentDescription = "File",
+                                tint = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            )
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text(name, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                                Text("${size / 1024} KB", color = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    if (isSpoilerDoc && !docSpoilerRevealed) "Скрытое медиа (спойлер)" else name,
+                                    color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    if (isSpoilerDoc && !docSpoilerRevealed) "Нажмите, чтобы открыть" else "${size / 1024} KB",
+                                    color = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                         if (message.text.isNotBlank()) {

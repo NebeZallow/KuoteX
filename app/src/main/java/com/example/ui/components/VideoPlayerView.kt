@@ -78,6 +78,8 @@ fun VideoPlayerView(
     isCircular: Boolean = false,
     resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
     speed: Float = 1.0f,
+    trimStartMs: Long = 0L,
+    trimEndMs: Long = 0L,
     onPlaybackEnded: (() -> Unit)? = null,
     onPlayerStateChanged: ((isPlaying: Boolean, currentPosMs: Long, durationMs: Long) -> Unit)? = null
 ) {
@@ -179,17 +181,32 @@ fun VideoPlayerView(
         exoPlayer.playbackParameters = PlaybackParameters(currentSpeed)
     }
 
+    LaunchedEffect(isMuted) {
+        playerMuted = isMuted
+    }
+
     LaunchedEffect(playerMuted) {
         exoPlayer.volume = if (playerMuted) 0f else 1f
     }
 
-    // Position tracker ticker
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(trimStartMs, trimEndMs, exoPlayer) {
+        if (trimStartMs > 0L && exoPlayer.currentPosition < trimStartMs) {
+            exoPlayer.seekTo(trimStartMs)
+        }
+    }
+
+    // Position tracker ticker + trim range loop enforcement
+    LaunchedEffect(isPlaying, trimStartMs, trimEndMs) {
         while (isPlaying) {
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            var pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (trimEndMs > trimStartMs + 250L && (pos >= trimEndMs || pos < trimStartMs)) {
+                exoPlayer.seekTo(trimStartMs)
+                pos = trimStartMs
+            }
+            currentPositionMs = pos
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
             onPlayerStateChanged?.invoke(isPlaying, currentPositionMs, durationMs)
-            delay(200)
+            delay(150)
         }
     }
 
@@ -405,6 +422,9 @@ fun FullScreenVideoPlayerDialog(
     timestamp: Long = System.currentTimeMillis(),
     durationText: String? = null,
     isCircular: Boolean = false,
+    trimStartMs: Long = 0L,
+    trimEndMs: Long = 0L,
+    initialMuted: Boolean = false,
     onDismiss: () -> Unit,
     onReply: (() -> Unit)? = null,
     onForward: (() -> Unit)? = null,
@@ -412,7 +432,7 @@ fun FullScreenVideoPlayerDialog(
 ) {
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(true) }
-    var isMuted by remember { mutableStateOf(false) }
+    var isMuted by remember(initialMuted) { mutableStateOf(initialMuted) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
@@ -609,6 +629,8 @@ fun FullScreenVideoPlayerDialog(
                                 isCircular = true,
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
                                 speed = playbackSpeed,
+                                trimStartMs = trimStartMs,
+                                trimEndMs = trimEndMs,
                                 onPlayerStateChanged = { playing, pos, dur ->
                                     isPlaying = playing
                                     currentPosMs = pos
@@ -631,6 +653,8 @@ fun FullScreenVideoPlayerDialog(
                             isCircular = false,
                             resizeMode = resizeMode,
                             speed = playbackSpeed,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs,
                             onPlayerStateChanged = { playing, pos, dur ->
                                 isPlaying = playing
                                 currentPosMs = pos
