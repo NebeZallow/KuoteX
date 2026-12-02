@@ -1545,11 +1545,31 @@ fun StickerTileCell(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = sticker.emoji,
-                fontSize = 34.sp,
-                textAlign = TextAlign.Center
-            )
+            if (!sticker.imagePath.isNullOrBlank()) {
+                val context = LocalContext.current
+                val imgModel = remember(sticker.imagePath) {
+                    val f = java.io.File(sticker.imagePath)
+                    if (f.exists()) f else sticker.imagePath
+                }
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(imgModel)
+                        .crossfade(true)
+                        .allowHardware(false)
+                        .build(),
+                    contentDescription = sticker.label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(4.dp)
+                )
+            } else {
+                Text(
+                    text = sticker.emoji,
+                    fontSize = 34.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
             if (sticker.caption.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -1611,27 +1631,67 @@ fun StickerBubbleArtwork(
                     )
                 )
         )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = payload.emoji,
-                fontSize = 86.sp,
-                textAlign = TextAlign.Center
-            )
-            if (payload.caption.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
-                ) {
-                    Text(
-                        text = payload.caption,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
+        if (!payload.imagePath.isNullOrBlank()) {
+            val context = LocalContext.current
+            val imgModel = remember(payload.imagePath) {
+                val f = java.io.File(payload.imagePath)
+                if (f.exists()) f else payload.imagePath
+            }
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(imgModel)
+                        .crossfade(true)
+                        .allowHardware(false)
+                        .build(),
+                    contentDescription = payload.label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(6.dp)
+                )
+                if (payload.caption.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    ) {
+                        Text(
+                            text = payload.caption,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = payload.emoji,
+                    fontSize = 86.sp,
+                    textAlign = TextAlign.Center
+                )
+                if (payload.caption.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = payload.caption,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1661,7 +1721,8 @@ private fun StickerPreviewDialog(
                         label = sticker.label,
                         caption = sticker.caption,
                         bgColorHex = sticker.bgColorHex,
-                        accentColorHex = sticker.accentColorHex
+                        accentColorHex = sticker.accentColorHex,
+                        imagePath = sticker.imagePath
                     ),
                     size = 148.dp
                 )

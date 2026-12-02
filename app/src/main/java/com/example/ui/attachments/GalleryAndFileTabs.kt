@@ -191,7 +191,8 @@ fun GalleryAttachmentTab(
     ) { bitmap ->
         if (bitmap != null) {
             runCatching {
-                val outFile = File(context.cacheDir, "cam_${System.currentTimeMillis()}.jpg")
+                val camDir = File(context.filesDir, "camera_media").apply { if (!exists()) mkdirs() }
+                val outFile = File(camDir, "cam_${System.currentTimeMillis()}.jpg")
                 outFile.outputStream().use { stream ->
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, stream)
                 }

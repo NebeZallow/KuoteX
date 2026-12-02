@@ -71,6 +71,7 @@ fun MediaPreviewAndEditorDialog(
     caption: String,
     sendOptions: BatchSendOptions,
     draftMap: MutableMap<String, MediaItemDraft>,
+    initialMainTab: EditorMainTab = EditorMainTab.NONE,
     onCaptionChanged: (String) -> Unit,
     onToggleSelectItem: (MediaSourceItem) -> Unit,
     onSendBatch: (List<EditedMediaAttachmentPayload>, BatchSendOptions) -> Unit,
@@ -97,14 +98,16 @@ fun MediaPreviewAndEditorDialog(
     }
 
     // Active Editor State
-    var mainTab by remember { mutableStateOf(EditorMainTab.NONE) }
+    var mainTab by remember(initialMainTab) { mutableStateOf(initialMainTab) }
     var markupSubTab by remember { mutableStateOf(MarkupSubTab.DRAW) }
     var tuneSubTab by remember { mutableStateOf(TuneSubTab.SLIDERS) }
     var selectedCurveChannel by remember { mutableStateOf(CurveChannel.ALL) }
     var areMainControlsVisible by remember { mutableStateOf(true) }
 
     // Backup snapshot for Crop / Markup / Tune cancel rollback
-    var stagingBaselineSnapshot by remember { mutableStateOf<MediaEditSnapshot?>(null) }
+    var stagingBaselineSnapshot by remember(initialMainTab) {
+        mutableStateOf<MediaEditSnapshot?>(if (initialMainTab != EditorMainTab.NONE) currentDraft.snapshot else null)
+    }
 
     // Markup Tool State
     var activeBrushTool by remember { mutableStateOf(BrushToolType.PEN) }

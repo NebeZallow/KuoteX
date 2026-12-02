@@ -33,7 +33,8 @@ data class StickerItem(
     val bgColorHex: Long,
     val accentColorHex: Long,
     val caption: String = "",
-    val isAnimated: Boolean = true
+    val isAnimated: Boolean = true,
+    val imagePath: String? = null
 )
 
 data class StickerPack(
@@ -70,7 +71,8 @@ data class StickerPayload(
     val label: String,
     val caption: String,
     val bgColorHex: Long,
-    val accentColorHex: Long
+    val accentColorHex: Long,
+    val imagePath: String? = null
 )
 
 object MediaExpressionManager {
@@ -434,6 +436,36 @@ object MediaExpressionManager {
         return newSticker
     }
 
+    fun createCustomImageSticker(
+        imagePath: String,
+        label: String = "Вырезанный стикер",
+        emoji: String = "✨",
+        caption: String = "",
+        packId: String = "joker"
+    ): StickerItem {
+        val cleanLabel = label.trim().ifBlank { "Вырезанный стикер" }
+        val newSticker = StickerItem(
+            id = "custom_img_${System.currentTimeMillis()}",
+            emoji = emoji.trim().ifBlank { "✨" },
+            label = cleanLabel,
+            tags = listOf(cleanLabel.lowercase(), "custom", "cutout", "стикер", "мой"),
+            bgColorHex = 0xFF1F2438,
+            accentColorHex = 0xFF9E7BFF,
+            caption = caption.trim(),
+            isAnimated = true,
+            imagePath = imagePath
+        )
+        val updated = _stickerPacks.value.map { pack ->
+            if (pack.id == packId) {
+                pack.copy(stickers = listOf(newSticker) + pack.stickers, isInstalled = true, isArchived = false)
+            } else pack
+        }
+        _stickerPacks.value = updated
+        saveCustomSticker(packId, newSticker)
+        recordUsedSticker(packId, newSticker)
+        return newSticker
+    }
+
     fun searchStickers(
         query: String,
         moodEmoji: String? = null
@@ -543,6 +575,9 @@ object MediaExpressionManager {
             put("caption", sticker.caption)
             put("bgColorHex", sticker.bgColorHex)
             put("accentColorHex", sticker.accentColorHex)
+            if (!sticker.imagePath.isNullOrBlank()) {
+                put("imagePath", sticker.imagePath)
+            }
         }.toString()
     }
 
@@ -562,7 +597,8 @@ object MediaExpressionManager {
                         label = json.optString("label", "Стикер"),
                         caption = json.optString("caption", ""),
                         bgColorHex = json.optLong("bgColorHex", 0xFF28204A),
-                        accentColorHex = json.optLong("accentColorHex", 0xFF8B5CF6)
+                        accentColorHex = json.optLong("accentColorHex", 0xFF8B5CF6),
+                        imagePath = json.optString("imagePath", "").ifBlank { null }
                     )
                 }
             } catch (_: Exception) {}
@@ -576,7 +612,8 @@ object MediaExpressionManager {
                 label = found.second.label,
                 caption = found.second.caption,
                 bgColorHex = found.second.bgColorHex,
-                accentColorHex = found.second.accentColorHex
+                accentColorHex = found.second.accentColorHex,
+                imagePath = found.second.imagePath
             )
         } else {
             StickerPayload(
@@ -645,6 +682,9 @@ object MediaExpressionManager {
                 put("caption", sticker.caption)
                 put("bgColorHex", sticker.bgColorHex)
                 put("accentColorHex", sticker.accentColorHex)
+                if (!sticker.imagePath.isNullOrBlank()) {
+                    put("imagePath", sticker.imagePath)
+                }
             }
         )
         p.edit().putString(KEY_CUSTOM_STICKERS, arr.toString()).apply()
@@ -723,7 +763,8 @@ object MediaExpressionManager {
                         tags = listOf(obj.optString("label", "").lowercase(), obj.getString("emoji"), "custom"),
                         bgColorHex = obj.optLong("bgColorHex", 0xFF28204A),
                         accentColorHex = obj.optLong("accentColorHex", 0xFF8B5CF6),
-                        caption = obj.optString("caption", "")
+                        caption = obj.optString("caption", ""),
+                        imagePath = obj.optString("imagePath", "").ifBlank { null }
                     )
                     packs = packs.map { pack ->
                         if (pack.id == targetPackId) pack.copy(stickers = listOf(sticker) + pack.stickers) else pack

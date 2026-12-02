@@ -101,21 +101,24 @@ fun extractReplyMediaMeta(message: Message): ReplyMediaMeta? {
             val json = org.json.JSONObject(message.documentData)
             val mime = json.optString("mimeType", "")
             val type = json.optString("type", "")
-            val uri = json.optString("uri", "").ifBlank { message.mediaPath.orEmpty() }
+            val groupId = json.optString("groupId", "")
+            val resolvedUri = resolveBestMediaUri(message.mediaPath, message.documentData)
             val name = json.optString("name", "")
             if (mime.startsWith("image/") || message.mediaType == "image") {
+                val defaultLabel = if (groupId.isNotBlank()) "Альбом" else "Фото"
                 return ReplyMediaMeta(
-                    thumbUrl = uri.takeIf { it.isNotBlank() },
-                    summaryLabel = message.text.takeIf { it.isNotBlank() } ?: "Фото"
+                    thumbUrl = resolvedUri.takeIf { it.isNotBlank() },
+                    summaryLabel = message.text.takeIf { it.isNotBlank() && groupId.isBlank() } ?: defaultLabel
                 )
             }
             if (type == "video_note" || message.mediaType == "video_note") {
                 return ReplyMediaMeta(thumbUrl = null, summaryLabel = "Видеосообщение")
             }
             if (mime.startsWith("video/") || message.mediaType == "video") {
+                val defaultLabel = if (groupId.isNotBlank()) "Альбом" else "Видео"
                 return ReplyMediaMeta(
-                    thumbUrl = uri.takeIf { it.isNotBlank() },
-                    summaryLabel = message.text.takeIf { it.isNotBlank() } ?: "Видео"
+                    thumbUrl = resolvedUri.takeIf { it.isNotBlank() },
+                    summaryLabel = message.text.takeIf { it.isNotBlank() && groupId.isBlank() } ?: defaultLabel
                 )
             }
             if (type == "voice_note" || message.audioPath != null) {
@@ -150,9 +153,9 @@ fun extractReplyMediaMeta(message: Message): ReplyMediaMeta? {
         } catch (_: Exception) {
         }
     }
-    if (!message.mediaPath.isNullOrBlank() && (message.mediaType == "image" || message.mediaPath.startsWith("http"))) {
+    if (!message.mediaPath.isNullOrBlank() && (message.mediaType == "image" || message.mediaPath.startsWith("http") || message.mediaPath.startsWith("file://"))) {
         return ReplyMediaMeta(
-            thumbUrl = message.mediaPath,
+            thumbUrl = resolveBestMediaUri(message.mediaPath, message.documentData).takeIf { it.isNotBlank() },
             summaryLabel = message.text.takeIf { it.isNotBlank() } ?: "Фото"
         )
     }

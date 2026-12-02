@@ -236,7 +236,7 @@ object MediaBitmapRenderer {
                 snapshot = snapshot
             )
 
-            val outDir = File(context.cacheDir, "edited_media").apply { mkdirs() }
+            val outDir = File(context.filesDir, "edited_media").apply { mkdirs() }
             val outFile = File(outDir, "edited_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
             FileOutputStream(outFile).use { fos ->
                 finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(70, 100), fos)
@@ -380,27 +380,257 @@ object MediaBitmapRenderer {
         }
         canvas.drawBitmap(src, 0f, 0f, paint)
 
-        if (tune.curves.isModified) {
-            val rLut = MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.red)
-            val gLut = MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.green)
-            val bLut = MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.blue)
+        val needsPixelPass = tune.curves.isModified ||
+            kotlin.math.abs(tune.highlights) > 0.5f ||
+            kotlin.math.abs(tune.shadows) > 0.5f ||
+            tune.shadowsTintColor != 0 ||
+            tune.highlightsTintColor != 0 ||
+            tune.grain > 0.5f ||
+            tune.sharpen > 0.5f
+
+        if (needsPixelPass) {
+            val rLut = if (tune.curves.isModified) MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.red) else null
+            val gLut = if (tune.curves.isModified) MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.green) else null
+            val bLut = if (tune.curves.isModified) MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.blue) else null
 
             val w = out.width
             val h = out.height
             val pixels = IntArray(w * h)
             out.getPixels(pixels, 0, w, 0, 0, w, h)
+
+            val hiAdj = (tune.highlights / 100f) * 58f
+            val shAdj = (tune.shadows / 100f) * 58f
+            val grainAmp = (tune.grain / 100f) * 36f
+            val shTintR = if (tune.shadowsTintColor != 0) android.graphics.Color.red(tune.shadowsTintColor) - 128 else 0
+            val shTintG = if (tune.shadowsTintColor != 0) android.graphics.Color.green(tune.shadowsTintColor) - 128 else 0
+            val shTintB = if (tune.shadowsTintColor != 0) android.graphics.Color.blue(tune.shadowsTintColor) - 128 else 0
+            val hiTintR = if (tune.highlightsTintColor != 0) android.graphics.Color.red(tune.highlightsTintColor) - 128 else 0
+            val hiTintG = if (tune.highlightsTintColor != 0) android.graphics.Color.green(tune.highlightsTintColor) - 128 else 0
+            val hiTintB = if (tune.highlightsTintColor != 0) android.graphics.Color.blue(tune.highlightsTintColor) - 128 else 0
+
+            var seed = 0x517CC1B7
             for (i in pixels.indices) {
                 val p = pixels[i]
                 val a = p ushr 24
-                val r = rLut[(p ushr 16) and 0xFF]
-                val g = gLut[(p ushr 8) and 0xFF]
-                val b = bLut[p and 0xFF]
-                pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                var r = (p ushr 16) and 0xFF
+                var g = (p ushr 8) and 0xFF
+                var b = p and 0xFF
+
+                if (rLut != null && gLut != null && bLut != null) {
+                    r = rLut[r]
+                    g = gLut[g]
+                    b = bLut[b]
+                }
+
+                val lumNorm = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                if (kotlin.math.abs(hiAdj) > 0.2f || kotlin.math.abs(shAdj) > 0.2f) {
+                    val hiWeight = lumNorm * lumNorm
+                    val shWeight = (1f - lumNorm) * (1f - lumNorm)
+                    val delta = (hiAdj * hiWeight + shAdj * shWeight).roundToInt()
+                    r += delta
+                    g += delta
+                    b += delta
+                }
+
+                if (tune.shadowsTintColor != 0) {
+                    val wShadow = (1f - lumNorm).coerceIn(0f, 1f) * 0.28f
+                    r += (shTintR * wShadow).roundToInt()
+                    g += (shTintG * wShadow).roundToInt()
+                    b += (shTintB * wShadow).roundToInt()
+                }
+                if (tune.highlightsTintColor != 0) {
+                    val wHigh = lumNorm.coerceIn(0f, 1f) * 0.28f
+                    r += (hiTintR * wHigh).roundToInt()
+                    g += (hiTintG * wHigh).roundToInt()
+                    b += (hiTintB * wHigh).roundToInt()
+                }
+
+                if (grainAmp > 0.2f) {
+                    seed = seed xor (seed shl 13)
+                    seed = seed xor (seed ushr 17)
+                    seed = seed xor (seed shl 5)
+                    val noise = (((seed and 0xFF) / 255f) - 0.5f) * grainAmp
+                    val nInt = noise.roundToInt()
+                    r += nInt
+                    g += nInt
+                    b += nInt
+                }
+
+                pixels[i] = (a shl 24) or (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
             }
+
+            if (tune.sharpen > 0.5f && w >= 3 && h >= 3) {
+                val sharpStrength = (tune.sharpen / 100f) * 0.9f
+                val copyPx = pixels.copyOf()
+                for (y in 1 until h - 1) {
+                    val rowOffset = y * w
+                    for (x in 1 until w - 1) {
+                        val idx = rowOffset + x
+                        val center = copyPx[idx]
+                        val up = copyPx[idx - w]
+                        val down = copyPx[idx + w]
+                        val left = copyPx[idx - 1]
+                        val right = copyPx[idx + 1]
+
+                        val ca = center ushr 24
+                        val cr = (center ushr 16) and 0xFF
+                        val cg = (center ushr 8) and 0xFF
+                        val cb = center and 0xFF
+
+                        val avgR = (((up ushr 16) and 0xFF) + ((down ushr 16) and 0xFF) + ((left ushr 16) and 0xFF) + ((right ushr 16) and 0xFF)) / 4f
+                        val avgG = (((up ushr 8) and 0xFF) + ((down ushr 8) and 0xFF) + ((left ushr 8) and 0xFF) + ((right ushr 8) and 0xFF)) / 4f
+                        val avgB = ((up and 0xFF) + (down and 0xFF) + (left and 0xFF) + (right and 0xFF)) / 4f
+
+                        val nr = (cr + (cr - avgR) * sharpStrength).roundToInt().coerceIn(0, 255)
+                        val ng = (cg + (cg - avgG) * sharpStrength).roundToInt().coerceIn(0, 255)
+                        val nb = (cb + (cb - avgB) * sharpStrength).roundToInt().coerceIn(0, 255)
+                        pixels[idx] = (ca shl 24) or (nr shl 16) or (ng shl 8) or nb
+                    }
+                }
+            }
+
             out.setPixels(pixels, 0, w, 0, 0, w, h)
         }
 
         return out
+    }
+
+    /**
+     * Generates a Telegram-style foreground subject cutout with crisp white sticker contour.
+     */
+    fun extractSubjectCutoutBitmap(source: Bitmap): Bitmap {
+        val maxDim = 512
+        val work = downscaleIfNeeded(source, maxDim).copy(Bitmap.Config.ARGB_8888, true)
+        val w = work.width
+        val h = work.height
+        val pixels = IntArray(w * h)
+        work.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        // Sample border background color median/average
+        var bgR = 0L
+        var bgG = 0L
+        var bgB = 0L
+        var borderCount = 0
+        for (x in 0 until w) {
+            listOf(pixels[x], pixels[(h - 1) * w + x]).forEach { p ->
+                bgR += (p ushr 16) and 0xFF
+                bgG += (p ushr 8) and 0xFF
+                bgB += p and 0xFF
+                borderCount++
+            }
+        }
+        for (y in 0 until h) {
+            listOf(pixels[y * w], pixels[y * w + (w - 1)]).forEach { p ->
+                bgR += (p ushr 16) and 0xFF
+                bgG += (p ushr 8) and 0xFF
+                bgB += p and 0xFF
+                borderCount++
+            }
+        }
+        val avgBgR = (bgR / borderCount.coerceAtLeast(1)).toInt()
+        val avgBgG = (bgG / borderCount.coerceAtLeast(1)).toInt()
+        val avgBgB = (bgB / borderCount.coerceAtLeast(1)).toInt()
+
+        val mask = FloatArray(w * h)
+        val cx = w / 2f
+        val cy = h / 2f
+        val maxRadius = kotlin.math.hypot(cx.toDouble(), cy.toDouble()).toFloat().coerceAtLeast(1f)
+
+        var foregroundCount = 0
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val p = pixels[idx]
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val colorDist = kotlin.math.sqrt(
+                    ((r - avgBgR) * (r - avgBgR) + (g - avgBgG) * (g - avgBgG) + (b - avgBgB) * (b - avgBgB)).toDouble()
+                ).toFloat()
+                val radialNorm = kotlin.math.hypot((x - cx).toDouble(), (y - cy).toDouble()).toFloat() / maxRadius
+                // Foreground score combines background color contrast + center spatial focus
+                val score = (colorDist / 64f) + (1f - radialNorm).coerceIn(0f, 1f) * 0.65f
+                val alphaFactor = ((score - 0.72f) / 0.32f).coerceIn(0f, 1f)
+                mask[idx] = alphaFactor
+                if (alphaFactor > 0.5f) foregroundCount++
+            }
+        }
+
+        // Fallback elliptical foreground oval if image is very low contrast
+        val useFallbackOval = foregroundCount < (w * h * 0.06f) || foregroundCount > (w * h * 0.94f)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = y * w + x
+                val p = pixels[idx]
+                val aFactor = if (useFallbackOval) {
+                    val nx = (x - cx) / (w * 0.36f).coerceAtLeast(1f)
+                    val ny = (y - cy) / (h * 0.42f).coerceAtLeast(1f)
+                    val d = kotlin.math.sqrt((nx * nx + ny * ny).toDouble()).toFloat()
+                    ((1.08f - d) / 0.14f).coerceIn(0f, 1f)
+                } else {
+                    mask[idx]
+                }
+                val origA = (p ushr 24) and 0xFF
+                val newA = (origA * aFactor).roundToInt().coerceIn(0, 255)
+                pixels[idx] = (newA shl 24) or (p and 0x00FFFFFF)
+            }
+        }
+
+        // Draw crisp 6px white Telegram sticker border around foreground cutout
+        val borderPx = pixels.copyOf()
+        val outlineR = 5
+        for (y in outlineR until h - outlineR) {
+            for (x in outlineR until w - outlineR) {
+                val idx = y * w + x
+                val a = (pixels[idx] ushr 24) and 0xFF
+                if (a < 200) {
+                    var nearFg = false
+                    var dy = -outlineR
+                    while (dy <= outlineR && !nearFg) {
+                        var dx = -outlineR
+                        while (dx <= outlineR) {
+                            if (dx * dx + dy * dy <= outlineR * outlineR) {
+                                val na = (pixels[(y + dy) * w + (x + dx)] ushr 24) and 0xFF
+                                if (na >= 180) {
+                                    nearFg = true
+                                    break
+                                }
+                            }
+                            dx++
+                        }
+                        dy++
+                    }
+                    if (nearFg && a < 48) {
+                        borderPx[idx] = android.graphics.Color.WHITE
+                    }
+                }
+            }
+        }
+
+        work.setPixels(borderPx, 0, w, 0, 0, w, h)
+        return work
+    }
+
+    suspend fun createSubjectCutoutStickerFile(
+        context: Context,
+        sourceUri: Uri
+    ): File? = withContext(Dispatchers.IO) {
+        val base = loadDisplayBitmap(context, sourceUri, 768) ?: return@withContext null
+        try {
+            val cutout = extractSubjectCutoutBitmap(base)
+            if (cutout != base) base.recycle()
+            val dir = File(context.filesDir, "custom_stickers").apply { mkdirs() }
+            val outFile = File(dir, "sticker_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.png")
+            FileOutputStream(outFile).use { fos ->
+                cutout.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                fos.flush()
+            }
+            cutout.recycle()
+            outFile
+        } catch (_: Throwable) {
+            if (!base.isRecycled) base.recycle()
+            null
+        }
     }
 
     private fun drawVignette(canvas: Canvas, w: Float, h: Float, strength: Float) {

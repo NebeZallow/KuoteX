@@ -139,7 +139,14 @@ data class MediaTuneState(
     val contrast: Float = 0f,       // -100f..100f
     val saturation: Float = 0f,     // -100f..100f
     val warmth: Float = 0f,         // -100f..100f
+    val fade: Float = 0f,           // 0f..100f
     val vignette: Float = 0f,       // 0f..100f
+    val grain: Float = 0f,          // 0f..100f
+    val sharpen: Float = 0f,        // 0f..100f
+    val highlights: Float = 0f,     // -100f..100f
+    val shadows: Float = 0f,        // -100f..100f
+    val shadowsTintColor: Int = 0,  // 0 = Off, ARGB int otherwise
+    val highlightsTintColor: Int = 0, // 0 = Off, ARGB int otherwise
     val curves: CurveChannelsState = CurveChannelsState()
 ) {
     val isModified: Boolean
@@ -148,7 +155,14 @@ data class MediaTuneState(
             kotlin.math.abs(contrast) > 0.5f ||
             kotlin.math.abs(saturation) > 0.5f ||
             kotlin.math.abs(warmth) > 0.5f ||
+            fade > 0.5f ||
             vignette > 0.5f ||
+            grain > 0.5f ||
+            sharpen > 0.5f ||
+            kotlin.math.abs(highlights) > 0.5f ||
+            kotlin.math.abs(shadows) > 0.5f ||
+            shadowsTintColor != 0 ||
+            highlightsTintColor != 0 ||
             curves.isModified
 }
 
@@ -370,10 +384,13 @@ object MediaEditorMath {
 
         val satFactor = (1f + (tune.saturation / 100f) + enhanceNorm * 0.28f).coerceIn(0f, 2.5f)
         val warmthNorm = (tune.warmth / 100f).coerceIn(-1f, 1f)
+        val fadeNorm = (tune.fade / 100f).coerceIn(0f, 1f)
+        val fadeScale = 1f - fadeNorm * 0.22f
+        val fadeLift = fadeNorm * 38f
 
-        val rGain = exposureScale * contrastFactor * (1f + warmthNorm * 0.14f)
-        val gGain = exposureScale * contrastFactor * (1f + warmthNorm * 0.03f)
-        val bGain = exposureScale * contrastFactor * (1f - warmthNorm * 0.16f)
+        val rGain = exposureScale * contrastFactor * fadeScale * (1f + warmthNorm * 0.14f)
+        val gGain = exposureScale * contrastFactor * fadeScale * (1f + warmthNorm * 0.03f)
+        val bGain = exposureScale * contrastFactor * fadeScale * (1f - warmthNorm * 0.16f)
 
         // Saturation luminance weights (Rec. 709)
         val rw = 0.2126f
@@ -385,7 +402,7 @@ object MediaEditorMath {
         val sg = invSat * gw
         val sb = invSat * bw
 
-        val translate = exposureOffset + contrastTranslate
+        val translate = exposureOffset + contrastTranslate + fadeLift
 
         return floatArrayOf(
             (sr + satFactor) * rGain, sg * rGain, sb * rGain, 0f, translate,

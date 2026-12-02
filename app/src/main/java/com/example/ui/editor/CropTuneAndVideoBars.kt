@@ -299,7 +299,7 @@ fun InteractiveCurvesCanvasOverlay(
             }
         }
 
-        // Bottom X-axis labels: 0.00  0.25  0.50  0.75  1.00
+        // Bottom X/Y live anchor values along the 5 vertical column lines (e.g. 0.00  0.25  0.73  0.75  1.00)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -307,8 +307,12 @@ fun InteractiveCurvesCanvasOverlay(
                 .padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            listOf("0.00", "0.25", "0.50", "0.75", "1.00").forEach { label ->
-                Text(label, color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+            activePoints.take(5).forEach { yVal ->
+                Text(
+                    text = String.format(Locale.US, "%.2f", yVal.coerceIn(0f, 1f)),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.sp
+                )
             }
         }
     }
@@ -350,7 +354,7 @@ fun TuneToolBottomBar(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 178.dp)
+                            .heightIn(max = 198.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -369,9 +373,36 @@ fun TuneToolBottomBar(
                         TuneSliderRow("Теплота", tune.warmth, -100f..100f) {
                             onUpdateTune(tune.copy(warmth = it))
                         }
+                        TuneSliderRow("Выцветание", tune.fade, 0f..100f) {
+                            onUpdateTune(tune.copy(fade = it))
+                        }
+                        TuneSliderRow("Свет", tune.highlights, -100f..100f) {
+                            onUpdateTune(tune.copy(highlights = it))
+                        }
+                        TuneSliderRow("Тени", tune.shadows, -100f..100f) {
+                            onUpdateTune(tune.copy(shadows = it))
+                        }
                         TuneSliderRow("Виньетка", tune.vignette, 0f..100f) {
                             onUpdateTune(tune.copy(vignette = it))
                         }
+                        TuneSliderRow("Зернистость", tune.grain, 0f..100f) {
+                            onUpdateTune(tune.copy(grain = it))
+                        }
+                        TuneSliderRow("Резкость", tune.sharpen, 0f..100f) {
+                            onUpdateTune(tune.copy(sharpen = it))
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        TuneTintColorRow(
+                            label = "Тени",
+                            selectedColor = tune.shadowsTintColor,
+                            onSelectColor = { onUpdateTune(tune.copy(shadowsTintColor = it)) }
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        TuneTintColorRow(
+                            label = "Свет",
+                            selectedColor = tune.highlightsTintColor,
+                            onSelectColor = { onUpdateTune(tune.copy(highlightsTintColor = it)) }
+                        )
                     }
                 }
                 TuneSubTab.CURVES -> {
@@ -543,6 +574,65 @@ private fun TuneSliderRow(
             ),
             modifier = Modifier.weight(1f)
         )
+    }
+}
+
+private val TuneTintSwatches = listOf(
+    0,
+    0xFFE53935.toInt(),
+    0xFFFB8C00.toInt(),
+    0xFFFDD835.toInt(),
+    0xFF66BB6A.toInt(),
+    0xFF4DD0E1.toInt(),
+    0xFF1E88E5.toInt(),
+    0xFF7E57C2.toInt()
+)
+
+@Composable
+private fun TuneTintColorRow(
+    label: String,
+    selectedColor: Int,
+    onSelectColor: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.88f),
+            fontSize = 14.sp,
+            modifier = Modifier.width(114.dp)
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TuneTintSwatches.forEach { argb ->
+                val isSelected = selectedColor == argb
+                val ringColor = if (argb == 0) Color.White else Color(argb)
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .border(2.2.dp, ringColor, CircleShape)
+                        .clickable { onSelectColor(argb) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(ringColor)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -31,13 +31,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.LightboxImageViewerDialog
 import com.example.ui.components.LightboxMediaItem
 import com.example.ui.components.extractLightboxMediaItem
+import com.example.ui.components.extractMessageGroupId
 import com.example.ui.components.isImageMessage
 import com.example.ui.components.TelegramEmojiPickerBottomSheet
+import androidx.compose.foundation.Image
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
@@ -57,8 +60,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.semantics.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.channel.*
 import com.example.ui.group.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -79,6 +84,44 @@ import com.example.ui.components.TelegramReplyTypeIcon
 import com.example.ui.components.extractReplyMediaMeta
 import com.example.ui.navigation.AppDestinations
 import com.example.ui.attachments.*
+
+sealed interface ChatTimelineEntry {
+    data class Single(val message: Message) : ChatTimelineEntry
+    data class Album(val groupId: String, val messages: List<Message>) : ChatTimelineEntry
+}
+
+fun groupChatMessagesIntoEntries(messages: List<Message>): List<ChatTimelineEntry> {
+    if (messages.isEmpty()) return emptyList()
+    val result = ArrayList<ChatTimelineEntry>(messages.size)
+    var index = 0
+    while (index < messages.size) {
+        val current = messages[index]
+        val groupId = extractMessageGroupId(current)
+        if (!groupId.isNullOrBlank() && isImageMessage(current)) {
+            val batch = mutableListOf(current)
+            var nextIdx = index + 1
+            while (nextIdx < messages.size && batch.size < 10) {
+                val candidate = messages[nextIdx]
+                if (extractMessageGroupId(candidate) == groupId && isImageMessage(candidate)) {
+                    batch.add(candidate)
+                    nextIdx++
+                } else {
+                    break
+                }
+            }
+            if (batch.size >= 2) {
+                result.add(ChatTimelineEntry.Album(groupId = groupId, messages = batch))
+            } else {
+                result.add(ChatTimelineEntry.Single(current))
+            }
+            index = nextIdx
+        } else {
+            result.add(ChatTimelineEntry.Single(current))
+            index++
+        }
+    }
+    return result
+}
 
 @Composable
 fun Modifier.telegramMessageGestures(
@@ -235,6 +278,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
         val startDateMatch = if (searchStartDate != null) msg.timestamp >= searchStartDate!! else true
         val endDateMatch = if (searchEndDate != null) msg.timestamp <= searchEndDate!! else true
         queryMatch && senderMatch && mediaMatch && startDateMatch && endDateMatch
+    }
+    val timelineEntries = remember(filteredMessages) {
+        groupChatMessagesIntoEntries(filteredMessages)
     }
 
     val activeAccount = LocalActiveAccount.current
@@ -2773,6 +2819,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                 items = activeLightboxItems,
                 initialIndex = lightboxInitialIndex,
                 chatTitle = chat.title,
+                chats = chats,
+                savedMessagesChatId = "saved_messages",
                 onDismiss = {
                     focusManager.clearFocus()
                     keyboardController?.hide()
@@ -2787,10 +2835,16 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                 },
                 onShowInChat = { item ->
                     showLightboxViewer = false
-                    val targetIndex = messages.indexOfFirst { it.id == item.messageId }
-                    if (targetIndex != -1) {
+                    val targetEntryIndex = timelineEntries.indexOfFirst { entry ->
+                        when (entry) {
+                            is ChatTimelineEntry.Single -> entry.message.id == item.messageId
+                            is ChatTimelineEntry.Album -> entry.messages.any { it.id == item.messageId }
+                        }
+                    }
+                    if (targetEntryIndex != -1) {
+                        val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
                         coroutineScope.launch {
-                            listState.animateScrollToItem(targetIndex)
+                            listState.animateScrollToItem(targetEntryIndex + headerOffset)
                         }
                     }
                 },
@@ -2801,7 +2855,38 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     }
                     showLightboxViewer = false
                 },
+                onForwardItems = { targetChatId, itemsToForward ->
+                    if (targetChatId == "saved_messages") {
+                        viewModel.ensureSavedMessagesChat()
+                    }
+                    val pairs = itemsToForward.mapNotNull { item ->
+                        val orig = messages.find { it.id == item.messageId } ?: return@mapNotNull null
+                        val author = resolveMessageAuthorDisplayName(
+                            message = orig,
+                            chat = chat,
+                            allChats = chats,
+                            parentLinkedChannel = parentLinkedChannel,
+                            groupMembers = groupMembers,
+                            activeAccount = activeAccount
+                        )
+                        orig to author
+                    }
+                    if (pairs.isNotEmpty()) {
+                        viewModel.forwardMessages(
+                            targetChatId = targetChatId,
+                            senderId = activeAccount?.id ?: "",
+                            messagesToForward = pairs
+                        )
+                    }
+                },
                 onSendEditedMedia = { payloads, options ->
+                    val senderIdValue = activeAccount?.id ?: ""
+                    val replyIdSnapshot = replyingToMessage?.id
+                    val replyTextSnapshot = customQuoteText ?: replyingToMessage?.text
+                    val replySrcChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null }
+                    val replySrcTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null }
+                    val sendIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
+
                     payloads.forEach { payload ->
                         val info = AttachmentMediaRepository.inspectPickedUri(context, payload.renderedUri)
                         if (!payload.isVideo) {
@@ -2813,53 +2898,64 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             viewModel.uploadAndSendPhoto(
                                 context = context,
                                 chatId = chatId,
-                                senderId = activeAccount?.id ?: "",
+                                senderId = senderIdValue,
                                 imageUri = payload.renderedUri,
                                 fileName = payload.displayName.ifBlank { info.name },
                                 caption = payload.caption,
                                 preset = preset,
                                 expiresIn = expiresIn,
-                                replyToMessageId = replyingToMessage?.id,
-                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
                                 replyAuthorName = lightboxReplyAuthor,
-                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
                                 replyIsFragmentQuote = lightboxIsFrag,
                                 hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
                                 groupId = payload.groupId
                             )
                         } else {
-                            val docJson = org.json.JSONObject().apply {
-                                put("uri", payload.renderedUri.toString())
-                                put("name", payload.displayName.ifBlank { info.name })
-                                put("size", info.sizeBytes)
-                                put("mimeType", info.mimeType.ifBlank { "video/mp4" })
-                                put("isHd", payload.isHd)
-                                put("trimStartMs", payload.trimStartMs)
-                                put("trimEndMs", payload.trimEndMs)
-                                put("videoMuted", payload.videoMuted)
-                                put("videoQualityLevel", payload.videoQualityLevel.toDouble())
-                                if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
-                                if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
-                            }.toString()
-                            viewModel.sendMessage(
-                                chatId = chatId,
-                                senderId = activeAccount?.id ?: "",
-                                text = payload.caption,
-                                audioPath = null,
-                                expiresIn = expiresIn,
-                                documentData = docJson,
-                                replyToMessageId = replyingToMessage?.id,
-                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                mediaPath = payload.renderedUri.toString(),
-                                mediaType = "video",
-                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                replyAuthorName = lightboxReplyAuthor,
-                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                replyIsFragmentQuote = lightboxIsFrag
-                            )
+                            coroutineScope.launch {
+                                val persistedUri = withContext(Dispatchers.IO) {
+                                    com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                                        context = context,
+                                        sourceUri = payload.renderedUri,
+                                        subDir = "sent_videos",
+                                        preferredName = payload.displayName.ifBlank { info.name }
+                                    )
+                                }
+                                val docJson = org.json.JSONObject().apply {
+                                    put("uri", persistedUri.toString())
+                                    put("localUri", persistedUri.toString())
+                                    put("name", payload.displayName.ifBlank { info.name })
+                                    put("size", info.sizeBytes)
+                                    put("mimeType", info.mimeType.ifBlank { "video/mp4" })
+                                    put("isHd", payload.isHd)
+                                    put("trimStartMs", payload.trimStartMs)
+                                    put("trimEndMs", payload.trimEndMs)
+                                    put("videoMuted", payload.videoMuted)
+                                    put("videoQualityLevel", payload.videoQualityLevel.toDouble())
+                                    if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
+                                    if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
+                                }.toString()
+                                viewModel.sendMessage(
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    text = payload.caption,
+                                    audioPath = null,
+                                    expiresIn = expiresIn,
+                                    documentData = docJson,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    mediaPath = persistedUri.toString(),
+                                    mediaType = "video",
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = lightboxReplyAuthor,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = lightboxIsFrag
+                                )
+                            }
                         }
                     }
                     clearActiveReply()
@@ -3114,11 +3210,16 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                 activePinnedIndex.coerceIn(0, (pinnedMessagesList.size - 1).coerceAtLeast(0))
             )
             val scrollToMessage: (String) -> Unit = { targetId ->
-                val msgIndex = filteredMessages.indexOfFirst { it.id == targetId }
-                if (msgIndex >= 0) {
+                val entryIndex = timelineEntries.indexOfFirst { entry ->
+                    when (entry) {
+                        is ChatTimelineEntry.Single -> entry.message.id == targetId
+                        is ChatTimelineEntry.Album -> entry.messages.any { it.id == targetId }
+                    }
+                }
+                if (entryIndex >= 0) {
                     val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
                     coroutineScope.launch {
-                        listState.animateScrollToItem(msgIndex + headerOffset)
+                        listState.animateScrollToItem(entryIndex + headerOffset)
                     }
                 }
             }
@@ -3251,16 +3352,18 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
             val prevMessageCount = remember { mutableIntStateOf(0) }
             
             // Smart scroll handling for initial load, new messages, and prepending paginated history
-            LaunchedEffect(messages.size) {
-                if (messages.isNotEmpty()) {
+            LaunchedEffect(messages.size, timelineEntries.size) {
+                if (timelineEntries.isNotEmpty()) {
+                    val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
+                    val bottomIndex = (timelineEntries.size - 1 + headerOffset).coerceAtLeast(0)
                     if (prevMessageCount.intValue == 0) {
                         // Initial load -> scroll to bottom
-                        listState.scrollToItem(messages.size - 1)
+                        listState.scrollToItem(bottomIndex)
                     } else if (messages.size > prevMessageCount.intValue) {
                         val addedCount = messages.size - prevMessageCount.intValue
                         if (!listState.canScrollForward) {
                             // User is at the bottom and received a new message -> smooth scroll to bottom
-                            listState.animateScrollToItem(messages.size - 1)
+                            listState.animateScrollToItem(bottomIndex)
                         } else if (listState.firstVisibleItemIndex <= 1) {
                             // Prepended older history at top -> maintain relative viewing position
                             listState.scrollToItem(listState.firstVisibleItemIndex + addedCount, listState.firstVisibleItemScrollOffset)
@@ -3386,10 +3489,27 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             }
                         }
                     }
-                    items(filteredMessages, key = { it.id }) { message ->
-                        val isMe = message.senderId == activeAccount?.id
-                        val visibleState = androidx.compose.runtime.remember(message.id) { 
-                            androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } 
+                    items(
+                        items = timelineEntries,
+                        key = { entry ->
+                            when (entry) {
+                                is ChatTimelineEntry.Single -> entry.message.id
+                                is ChatTimelineEntry.Album -> "album_${entry.groupId}_${entry.messages.first().id}"
+                            }
+                        }
+                    ) { entry ->
+                        val leadMessage = when (entry) {
+                            is ChatTimelineEntry.Single -> entry.message
+                            is ChatTimelineEntry.Album -> entry.messages.first()
+                        }
+                        val isMeEntry = leadMessage.senderId == activeAccount?.id
+                        val visibleState = androidx.compose.runtime.remember(
+                            when (entry) {
+                                is ChatTimelineEntry.Single -> entry.message.id
+                                is ChatTimelineEntry.Album -> "album_${entry.groupId}_${entry.messages.first().id}"
+                            }
+                        ) {
+                            androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true }
                         }
                         androidx.compose.animation.AnimatedVisibility(
                             visibleState = visibleState,
@@ -3400,7 +3520,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 )
                             ) + androidx.compose.animation.scaleIn(
                                 initialScale = 0.85f,
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMe) 1f else 0f, 1f),
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMeEntry) 1f else 0f, 1f),
                                 animationSpec = androidx.compose.animation.core.spring(
                                     dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
                                     stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
@@ -3418,7 +3538,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 )
                             ) + androidx.compose.animation.scaleOut(
                                 targetScale = 0.85f,
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMe) 1f else 0f, 1f),
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMeEntry) 1f else 0f, 1f),
                                 animationSpec = androidx.compose.animation.core.spring(
                                     dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
                                     stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
@@ -3444,6 +3564,226 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 )
                             )
                         ) {
+                        when (entry) {
+                        is ChatTimelineEntry.Album -> {
+                            val albumMessages = entry.messages
+                            val firstMsg = albumMessages.first()
+                            val lastMsg = albumMessages.last()
+                            val isChannelOrAnonIdentity = firstMsg.senderIdentityType == "CHANNEL" || firstMsg.senderIdentityType == "GROUP"
+                            val isAlbumMe = firstMsg.senderId == activeAccount?.id && !isChannelOrAnonIdentity
+                            val authorTargetId = firstMsg.senderIdentityId?.takeIf { it.isNotBlank() } ?: firstMsg.senderId
+                            val albumSenderName = when {
+                                isChannelOrAnonIdentity || !isAlbumMe -> resolveMessageAuthorDisplayName(
+                                    message = firstMsg,
+                                    chat = chat,
+                                    allChats = chats,
+                                    parentLinkedChannel = parentLinkedChannel,
+                                    groupMembers = groupMembers,
+                                    activeAccount = activeAccount
+                                )
+                                else -> firstMsg.senderDisplayName?.takeIf { it.isNotBlank() } ?: activeAccount?.displayName
+                            }
+                            val albumSenderTag = firstMsg.senderCustomTag?.takeIf { it.isNotBlank() }
+                                ?: if (firstMsg.senderIdentityType == "CHANNEL") "канал"
+                                else if (chat.isGroup) {
+                                    val member = groupMembers.find { it.userId == firstMsg.senderId }
+                                    member?.customTitle?.takeIf { it.isNotBlank() } ?: if (member?.role == "creator") "Владелец" else null
+                                } else null
+                            val albumIds = remember(albumMessages) { albumMessages.map { it.id }.toSet() }
+                            val isAlbumSelected = albumMessages.any { selectedMessageIds.contains(it.id) }
+                            val resolvedAlbumComments = maxOf(
+                                albumMessages.maxOfOrNull { it.commentCount } ?: 0,
+                                albumMessages.maxOfOrNull { postCommentCounts[it.id] ?: 0 } ?: 0
+                            )
+                            val albumRepliedTarget = remember(firstMsg.replyToMessageId, messages) {
+                                firstMsg.replyToMessageId?.let { tid -> messages.find { it.id == tid } }
+                            }
+                            val albumReplyAuthor = remember(
+                                firstMsg.replyToMessageId,
+                                firstMsg.replyAuthorName,
+                                firstMsg.replySourceChatId,
+                                firstMsg.replySourceChatTitle,
+                                albumRepliedTarget,
+                                chat,
+                                chats,
+                                parentLinkedChannel,
+                                groupMembers,
+                                activeAccount
+                            ) {
+                                resolveReplyQuoteAuthorName(
+                                    message = firstMsg,
+                                    repliedMessage = albumRepliedTarget,
+                                    chat = chat,
+                                    allChats = chats,
+                                    parentLinkedChannel = parentLinkedChannel,
+                                    groupMembers = groupMembers,
+                                    activeAccount = activeAccount
+                                )
+                            }
+                            val albumItems = remember(albumMessages, albumSenderName, isAlbumMe) {
+                                albumMessages.mapNotNull { msg ->
+                                    extractLightboxMediaItem(msg, albumSenderName, msg.senderId == activeAccount?.id)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isSelectionMode) {
+                                            Modifier.clickable {
+                                                selectedMessageIds = if (isAlbumSelected) {
+                                                    selectedMessageIds - albumIds
+                                                } else {
+                                                    selectedMessageIds + albumIds
+                                                }
+                                            }
+                                        } else Modifier
+                                    ),
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                if (isSelectionMode) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp)
+                                            .background(
+                                                if (isAlbumSelected) Color(0xFF4CAF50) else Color.Transparent,
+                                                CircleShape
+                                            )
+                                            .border(
+                                                2.dp,
+                                                if (isAlbumSelected) Color(0xFF4CAF50) else MaterialTheme.colorScheme.outline,
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isAlbumSelected) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "Выбрано",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (chat.isGroup && !isAlbumMe && !isSelectionMode) {
+                                    GroupSenderAvatar(
+                                        avatarUrl = firstMsg.senderAvatarUrl,
+                                        displayName = albumSenderName ?: "U",
+                                        seed = authorTargetId,
+                                        size = 34.dp,
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            navController.navigate("profile/$authorTargetId")
+                                        }
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    GroupedMediaAlbumBubble(
+                                        messages = albumMessages,
+                                        mediaItems = albumItems,
+                                        senderName = albumSenderName,
+                                        senderCustomTag = albumSenderTag,
+                                        senderEmojiStatus = if (chat.isChannel && firstMsg.senderIdentityType == "CHANNEL") channelCustomization.emojiStatus else firstMsg.senderEmojiStatus,
+                                        replyAuthorName = albumReplyAuthor,
+                                        isGroupChat = chat.isGroup,
+                                        showSenderHeader = chat.isGroup || (
+                                            chat.isChannel && (
+                                                firstMsg.senderIdentityType == "PERSONAL" ||
+                                                    (firstMsg.senderIdentityType == "CHANNEL" &&
+                                                        !firstMsg.senderIdentityId.isNullOrBlank() &&
+                                                        firstMsg.senderIdentityId != chatId)
+                                                )
+                                            ),
+                                        isMe = isAlbumMe,
+                                        isSelectionMode = isSelectionMode,
+                                        selectedMessageIds = selectedMessageIds,
+                                        channelAccentScheme = if (chat.isChannel) channelMessageScheme else null,
+                                        channelBgEmoji = if (chat.isChannel) channelCustomization.messageEmojiPattern else null,
+                                        showChannelCommentFooter = chat.isChannel && !linkedDiscussionGroupId.isNullOrBlank(),
+                                        commentCount = resolvedAlbumComments,
+                                        onTileClick = { clickedItem ->
+                                            if (isSelectionMode) {
+                                                val tileId = clickedItem.messageId
+                                                selectedMessageIds = if (selectedMessageIds.contains(tileId)) {
+                                                    selectedMessageIds - tileId
+                                                } else {
+                                                    selectedMessageIds + tileId
+                                                }
+                                            } else {
+                                                val allChatImages = messages.mapNotNull { msg ->
+                                                    val msgSender = if (msg.senderId == activeAccount?.id && msg.senderIdentityType != "CHANNEL" && msg.senderIdentityType != "GROUP") {
+                                                        "Вы"
+                                                    } else {
+                                                        resolveMessageAuthorDisplayName(
+                                                            message = msg,
+                                                            chat = chat,
+                                                            allChats = chats,
+                                                            parentLinkedChannel = parentLinkedChannel,
+                                                            groupMembers = groupMembers,
+                                                            activeAccount = activeAccount
+                                                        )
+                                                    }
+                                                    extractLightboxMediaItem(msg, msgSender, msg.senderId == activeAccount?.id)
+                                                }
+                                                val clickedIndex = allChatImages.indexOfFirst { it.messageId == clickedItem.messageId }.coerceAtLeast(0)
+                                                activeLightboxItems = if (allChatImages.isNotEmpty()) allChatImages else albumItems
+                                                lightboxInitialIndex = clickedIndex
+                                                showLightboxViewer = true
+                                            }
+                                        },
+                                        onBubbleClick = {
+                                            if (isSelectionMode) {
+                                                selectedMessageIds = if (isAlbumSelected) selectedMessageIds - albumIds else selectedMessageIds + albumIds
+                                            } else {
+                                                showReactionDialogFor = firstMsg.id
+                                            }
+                                        },
+                                        onLongClick = {
+                                            selectedMessageIds = if (isSelectionMode) {
+                                                if (isAlbumSelected) selectedMessageIds - albumIds else selectedMessageIds + albumIds
+                                            } else {
+                                                albumIds
+                                            }
+                                        },
+                                        onDoubleClick = {
+                                            if (!isSelectionMode) {
+                                                viewModel.addReaction(lastMsg.id, quickReactionEmoji)
+                                            }
+                                        },
+                                        onCommentClick = {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            navController.navigateSafe(
+                                                com.example.ui.navigation.AppDestinations.channelPostComments(chatId, lastMsg.id)
+                                            )
+                                        },
+                                        onReplyQuoteClick = firstMsg.replyToMessageId?.let { replyId ->
+                                            {
+                                                val srcChat = firstMsg.replySourceChatId?.takeIf { it.isNotBlank() }
+                                                if (srcChat != null && srcChat != firstMsg.chatId) {
+                                                    navController.navigateSafe(AppDestinations.chat(srcChat))
+                                                } else {
+                                                    scrollToMessage(replyId)
+                                                }
+                                            }
+                                        },
+                                        onAuthorClick = { authorId ->
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            val resolvedId = if (authorId == firstMsg.senderId) authorTargetId else authorId
+                                            navController.navigate("profile/$resolvedId")
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        is ChatTimelineEntry.Single -> {
+                        val message = entry.message
                         if (message.senderIdentityType == "SYSTEM" || message.senderId == "system_group_event") {
                             GroupSystemEventPill(text = message.text)
                         } else {
@@ -3762,6 +4102,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             }
                         }
                         }
+                        }
+                    }
                     }
                     }
 
@@ -3858,7 +4200,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     FloatingActionButton(
                         onClick = { 
                             coroutineScope.launch { 
-                                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) 
+                                val targetBottom = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                if (listState.layoutInfo.totalItemsCount > 0) {
+                                    listState.animateScrollToItem(targetBottom)
+                                }
                             } 
                         },
                         modifier = Modifier.size(48.dp),
@@ -4905,6 +5250,13 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     showCreatePollDialog = false
                 },
                 onSendEditedMedia = { payloads, options ->
+                    val senderIdValue = activeAccount?.id ?: ""
+                    val replyIdSnapshot = replyingToMessage?.id
+                    val replyTextSnapshot = customQuoteText ?: replyingToMessage?.text
+                    val replySrcChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null }
+                    val replySrcTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null }
+                    val sendIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
+
                     payloads.forEach { payload ->
                         val info = AttachmentMediaRepository.inspectPickedUri(context, payload.renderedUri)
                         if (!payload.isVideo) {
@@ -4916,59 +5268,78 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             viewModel.uploadAndSendPhoto(
                                 context = context,
                                 chatId = chatId,
-                                senderId = activeAccount?.id ?: "",
+                                senderId = senderIdValue,
                                 imageUri = payload.renderedUri,
                                 fileName = payload.displayName.ifBlank { info.name },
                                 caption = payload.caption,
                                 preset = preset,
                                 expiresIn = expiresIn,
-                                replyToMessageId = replyingToMessage?.id,
-                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
                                 replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
                                 replyIsFragmentQuote = replyIsFragResolved,
                                 hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
                                 groupId = payload.groupId
                             )
                         } else {
-                            val docJson = org.json.JSONObject().apply {
-                                put("uri", payload.renderedUri.toString())
-                                put("name", payload.displayName.ifBlank { info.name })
-                                put("size", info.sizeBytes)
-                                put("mimeType", info.mimeType.ifBlank { "video/mp4" })
-                                put("isHd", payload.isHd)
-                                put("trimStartMs", payload.trimStartMs)
-                                put("trimEndMs", payload.trimEndMs)
-                                put("videoMuted", payload.videoMuted)
-                                put("videoQualityLevel", payload.videoQualityLevel.toDouble())
-                                if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
-                                if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
-                            }.toString()
-                            viewModel.sendMessage(
-                                chatId = chatId,
-                                senderId = activeAccount?.id ?: "",
-                                text = payload.caption,
-                                audioPath = null,
-                                expiresIn = expiresIn,
-                                documentData = docJson,
-                                replyToMessageId = replyingToMessage?.id,
-                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                mediaPath = payload.renderedUri.toString(),
-                                mediaType = "video",
-                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                replyIsFragmentQuote = replyIsFragResolved
-                            )
+                            coroutineScope.launch {
+                                val persistedUri = withContext(Dispatchers.IO) {
+                                    com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                                        context = context,
+                                        sourceUri = payload.renderedUri,
+                                        subDir = "sent_videos",
+                                        preferredName = payload.displayName.ifBlank { info.name }
+                                    )
+                                }
+                                val docJson = org.json.JSONObject().apply {
+                                    put("uri", persistedUri.toString())
+                                    put("localUri", persistedUri.toString())
+                                    put("name", payload.displayName.ifBlank { info.name })
+                                    put("size", info.sizeBytes)
+                                    put("mimeType", info.mimeType.ifBlank { "video/mp4" })
+                                    put("isHd", payload.isHd)
+                                    put("trimStartMs", payload.trimStartMs)
+                                    put("trimEndMs", payload.trimEndMs)
+                                    put("videoMuted", payload.videoMuted)
+                                    put("videoQualityLevel", payload.videoQualityLevel.toDouble())
+                                    if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
+                                    if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
+                                }.toString()
+                                viewModel.sendMessage(
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    text = payload.caption,
+                                    audioPath = null,
+                                    expiresIn = expiresIn,
+                                    documentData = docJson,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    mediaPath = persistedUri.toString(),
+                                    mediaType = "video",
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved
+                                )
+                            }
                         }
                     }
                     clearActiveReply()
                 },
                 onSendGalleryMedia = { uris, caption, isHd ->
                     val preset = if (isHd) com.example.utils.ImageCompressionPreset.HIGH_QUALITY else com.example.utils.ImageCompressionPreset.BALANCED_AUTO
+                    val galleryGroupId = if (uris.size > 1) java.util.UUID.randomUUID().toString() else null
+                    val senderIdValue = activeAccount?.id ?: ""
+                    val replyIdSnapshot = replyingToMessage?.id
+                    val replyTextSnapshot = customQuoteText ?: replyingToMessage?.text
+                    val replySrcChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null }
+                    val replySrcTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null }
+                    val sendIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
+
                     uris.forEachIndexed { idx, uri ->
                         val info = AttachmentMediaRepository.inspectPickedUri(context, uri)
                         val itemCaption = if (idx == 0) caption else ""
@@ -4976,44 +5347,58 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             viewModel.uploadAndSendPhoto(
                                 context = context,
                                 chatId = chatId,
-                                senderId = activeAccount?.id ?: "",
+                                senderId = senderIdValue,
                                 imageUri = uri,
                                 fileName = info.name,
                                 caption = itemCaption,
                                 preset = preset,
                                 expiresIn = expiresIn,
-                                replyToMessageId = replyingToMessage?.id,
-                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
                                 replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                replyIsFragmentQuote = replyIsFragResolved
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
+                                replyIsFragmentQuote = replyIsFragResolved,
+                                groupId = galleryGroupId
                             )
                         } else {
-                            val docJson = org.json.JSONObject().apply {
-                                put("uri", uri.toString())
-                                put("name", info.name)
-                                put("size", info.sizeBytes)
-                                put("mimeType", info.mimeType)
-                            }.toString()
-                            viewModel.sendMessage(
-                                chatId = chatId,
-                                senderId = activeAccount?.id ?: "",
-                                text = itemCaption,
-                                audioPath = null,
-                                expiresIn = expiresIn,
-                                documentData = docJson,
-                                replyToMessageId = replyingToMessage?.id,
-                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                mediaPath = uri.toString(),
-                                mediaType = if (info.mimeType.startsWith("video/")) "video" else "file",
-                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                replyIsFragmentQuote = replyIsFragResolved
-                            )
+                            val isVid = info.mimeType.startsWith("video/")
+                            coroutineScope.launch {
+                                val persistedUri = withContext(Dispatchers.IO) {
+                                    com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                                        context = context,
+                                        sourceUri = uri,
+                                        subDir = if (isVid) "sent_videos" else "sent_files",
+                                        preferredName = info.name
+                                    )
+                                }
+                                val docJson = org.json.JSONObject().apply {
+                                    put("uri", persistedUri.toString())
+                                    put("localUri", persistedUri.toString())
+                                    put("name", info.name)
+                                    put("size", info.sizeBytes)
+                                    put("mimeType", info.mimeType)
+                                    if (isVid && !galleryGroupId.isNullOrBlank()) put("groupId", galleryGroupId)
+                                }.toString()
+                                viewModel.sendMessage(
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    text = itemCaption,
+                                    audioPath = null,
+                                    expiresIn = expiresIn,
+                                    documentData = docJson,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    mediaPath = persistedUri.toString(),
+                                    mediaType = if (isVid) "video" else "file",
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved
+                                )
+                            }
                         }
                     }
                     clearActiveReply()
@@ -5674,21 +6059,21 @@ fun MessageBubble(
                 }
 
                 if (lightboxItem != null) {
-                    val isSpoilerPhoto = remember(message.documentData) {
-                        runCatching {
+                    val isSpoilerPhoto = remember(message.documentData, lightboxItem.isSpoiler) {
+                        lightboxItem.isSpoiler || runCatching {
                             org.json.JSONObject(message.documentData ?: "").optBoolean("isSpoiler", false)
                         }.getOrDefault(false)
                     }
                     var spoilerRevealed by remember(message.id) { mutableStateOf(false) }
 
-                    // High-quality Lightbox Photo Message with Telegram Selection, Spoiler Overlay and Viewer
+                    // High-quality Lightbox Photo/Video Message with Telegram Selection, Spoiler Overlay and Viewer
                     Column(modifier = Modifier.widthIn(min = 180.dp, max = 280.dp)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 150.dp, max = 240.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black.copy(alpha = 0.15f))
+                                .background(Color(0xFF1D2430))
                                 .clickable {
                                     if (isSelectionMode) {
                                         onClick()
@@ -5699,78 +6084,15 @@ fun MessageBubble(
                                     }
                                 }
                         ) {
-                            coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                                    .data(lightboxItem.imageUrl)
-                                    .crossfade(true)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = lightboxItem.caption.ifBlank { "Shared photo" },
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                            ChatMediaTileContent(
+                                item = lightboxItem,
+                                isSpoilerHidden = isSpoilerPhoto && !spoilerRevealed,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = isSelected,
+                                onToggleRevealSpoiler = { spoilerRevealed = true },
+                                modifier = Modifier.fillMaxSize()
                             )
-
-                            if (isSpoilerPhoto && !spoilerRevealed) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(
-                                                    Color(0xFF1F222C).copy(alpha = 0.96f),
-                                                    Color(0xFF2D2742).copy(alpha = 0.96f),
-                                                    Color(0xFF181A22).copy(alpha = 0.96f)
-                                                )
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(12.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.VisibilityOff,
-                                            contentDescription = "Спойлер",
-                                            tint = Color.White.copy(alpha = 0.9f),
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = Color.Black.copy(alpha = 0.48f)
-                                        ) {
-                                            Text(
-                                                text = "Спойлер • Нажмите",
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else if (isSelectionMode) {
-                                // Telegram Photo Checkmark Selection Badge
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isSelected) Color(0xFF4CAF50) else Color.Black.copy(alpha = 0.5f),
-                                    border = BorderStroke(2.dp, if (isSelected) Color(0xFF4CAF50) else Color.White.copy(alpha = 0.8f)),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(8.dp)
-                                        .size(26.dp)
-                                ) {
-                                    if (isSelected) {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = "Выбрано",
-                                            tint = Color.White,
-                                            modifier = Modifier.padding(4.dp)
-                                        )
-                                    }
-                                }
-                            } else {
+                            if (!(isSpoilerPhoto && !spoilerRevealed) && !isSelectionMode && !lightboxItem.isVideo) {
                                 Surface(
                                     shape = CircleShape,
                                     color = Color.Black.copy(alpha = 0.45f),
@@ -6108,6 +6430,679 @@ fun MessageBubble(
                     },
                     horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMediaTileContent(
+    item: LightboxMediaItem,
+    isSpoilerHidden: Boolean,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleRevealSpoiler: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Box(
+        modifier = modifier.background(Color(0xFF1D2430)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (item.isVideo) {
+            val videoThumbBitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = item.imageUrl) {
+                value = withContext(Dispatchers.IO) {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        val raw = item.imageUrl
+                        when {
+                            raw.startsWith("content://") -> retriever.setDataSource(context, android.net.Uri.parse(raw))
+                            raw.startsWith("file://") -> retriever.setDataSource(android.net.Uri.parse(raw).path)
+                            raw.startsWith("/") -> retriever.setDataSource(raw)
+                            raw.startsWith("http://") || raw.startsWith("https://") -> retriever.setDataSource(raw, emptyMap())
+                        }
+                        retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+            }
+            if (videoThumbBitmap != null) {
+                Image(
+                    bitmap = videoThumbBitmap!!.asImageBitmap(),
+                    contentDescription = item.caption.ifBlank { "Видео" },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF1F2837), Color(0xFF283447), Color(0xFF1A222E))
+                            )
+                        )
+                )
+            }
+            // Play icon center overlay
+            if (!isSpoilerHidden) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "Воспроизвести видео",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                if (item.videoDuration.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.58f),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = item.videoDuration,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            var loadState by remember(item.imageUrl) {
+                mutableStateOf<coil.compose.AsyncImagePainter.State>(coil.compose.AsyncImagePainter.State.Empty)
+            }
+            val modelData: Any = remember(item.imageUrl) {
+                if (item.imageUrl.startsWith("/")) java.io.File(item.imageUrl) else item.imageUrl
+            }
+            coil.compose.AsyncImage(
+                model = coil.request.ImageRequest.Builder(context)
+                    .data(modelData)
+                    .crossfade(true)
+                    .allowHardware(false)
+                    .build(),
+                contentDescription = item.caption.ifBlank { "Shared photo" },
+                onState = { loadState = it },
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+            when (loadState) {
+                is coil.compose.AsyncImagePainter.State.Loading -> {
+                    CircularProgressIndicator(
+                        color = Color.White.copy(alpha = 0.7f),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                is coil.compose.AsyncImagePainter.State.Error -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BrokenImage,
+                            contentDescription = "Не удалось загрузить фото",
+                            tint = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = "Фото недоступно",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        if (isSpoilerHidden) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF1F222C).copy(alpha = 0.96f),
+                                Color(0xFF2D2742).copy(alpha = 0.96f),
+                                Color(0xFF181A22).copy(alpha = 0.96f)
+                            )
+                        )
+                    )
+                    .clickable(onClick = onToggleRevealSpoiler),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(8.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.VisibilityOff,
+                        contentDescription = "Спойлер",
+                        tint = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.5f)
+                    ) {
+                        Text(
+                            text = "Спойлер",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        } else if (isSelectionMode) {
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) Color(0xFF4CAF50) else Color.Black.copy(alpha = 0.5f),
+                border = BorderStroke(2.dp, if (isSelected) Color(0xFF4CAF50) else Color.White.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(24.dp)
+            ) {
+                if (isSelected) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "Выбрано",
+                        tint = Color.White,
+                        modifier = Modifier.padding(3.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GroupedMediaAlbumBubble(
+    messages: List<Message>,
+    mediaItems: List<LightboxMediaItem>,
+    senderName: String?,
+    senderCustomTag: String?,
+    senderEmojiStatus: String?,
+    replyAuthorName: String?,
+    isGroupChat: Boolean,
+    showSenderHeader: Boolean,
+    isMe: Boolean,
+    isSelectionMode: Boolean,
+    selectedMessageIds: Set<String>,
+    channelAccentScheme: com.example.ui.channel.MessageColorScheme? = null,
+    channelBgEmoji: String? = null,
+    showChannelCommentFooter: Boolean = false,
+    commentCount: Int = 0,
+    onTileClick: (LightboxMediaItem) -> Unit,
+    onBubbleClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onDoubleClick: () -> Unit,
+    onCommentClick: (() -> Unit)? = null,
+    onReplyQuoteClick: (() -> Unit)? = null,
+    onAuthorClick: ((String) -> Unit)? = null
+) {
+    val firstMsg = messages.firstOrNull() ?: return
+    val lastMsg = messages.lastOrNull() ?: firstMsg
+    val revealedSpoilerIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    val albumCaption = remember(messages) {
+        messages.mapNotNull { msg ->
+            msg.text.trim().takeIf { t ->
+                t.isNotBlank() && !t.startsWith("📷") && !t.startsWith("http://") && !t.startsWith("https://")
+            }
+        }.distinct().joinToString("\n")
+    }
+
+    val bubbleBg = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+    val primaryTextColor = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val metaTint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+
+    @Composable
+    fun AlbumTile(item: LightboxMediaItem, modifier: Modifier) {
+        val isTileSelected = selectedMessageIds.contains(item.messageId)
+        val isSpoilerHidden = item.isSpoiler && revealedSpoilerIds[item.messageId] != true
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(4.dp))
+                .telegramMessageGestures(
+                    onClick = {
+                        if (isSelectionMode) {
+                            onTileClick(item)
+                        } else if (isSpoilerHidden) {
+                            revealedSpoilerIds[item.messageId] = true
+                        } else {
+                            onTileClick(item)
+                        }
+                    },
+                    onLongClick3s = onLongClick,
+                    onDoubleClick = onDoubleClick
+                )
+                .testTag("album_tile_${item.messageId}")
+        ) {
+            ChatMediaTileContent(
+                item = item,
+                isSpoilerHidden = isSpoilerHidden,
+                isSelectionMode = isSelectionMode,
+                isSelected = isTileSelected,
+                onToggleRevealSpoiler = { revealedSpoilerIds[item.messageId] = true },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+    ) {
+        if (senderName != null && !isGroupChat && !showSenderHeader) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 2.dp, start = if (isMe) 0.dp else 8.dp, end = if (isMe) 8.dp else 0.dp)
+            ) {
+                Text(
+                    senderName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = channelAccentScheme?.accentColor ?: MaterialTheme.colorScheme.primary
+                )
+                if (!senderEmojiStatus.isNullOrBlank()) {
+                    Spacer(Modifier.width(4.dp))
+                    Text(senderEmojiStatus, fontSize = 11.sp)
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .widthIn(min = 230.dp, max = 310.dp)
+                .background(
+                    bubbleBg,
+                    RoundedCornerShape(
+                        topStart = 16.dp,
+                        topEnd = 16.dp,
+                        bottomStart = if (isMe) 16.dp else 4.dp,
+                        bottomEnd = if (isMe) 4.dp else 16.dp
+                    )
+                )
+                .telegramMessageGestures(
+                    onClick = onBubbleClick,
+                    onLongClick3s = onLongClick,
+                    onDoubleClick = onDoubleClick
+                )
+                .padding(6.dp)
+                .testTag("grouped_album_bubble_${firstMsg.id}")
+        ) {
+            if (!channelBgEmoji.isNullOrBlank()) {
+                com.example.ui.channel.EmojiWatermarkScatterLayer(
+                    emoji = channelBgEmoji,
+                    alpha = 0.14f,
+                    densityScale = 5,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (showSenderHeader && senderName != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable(enabled = onAuthorClick != null) {
+                                    onAuthorClick?.invoke(firstMsg.senderIdentityId ?: firstMsg.senderId)
+                                }
+                        ) {
+                            Text(
+                                text = senderName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else (channelAccentScheme?.accentColor ?: Color(0xFFFF8A50)),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!senderEmojiStatus.isNullOrBlank()) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(text = senderEmojiStatus, fontSize = 12.sp)
+                            }
+                        }
+                        if (!senderCustomTag.isNullOrBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = senderCustomTag,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = metaTint,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                val isChannelAuthoredMirror = isGroupChat &&
+                    firstMsg.senderIdentityType == "CHANNEL" &&
+                    !firstMsg.forwardOriginalSenderId.isNullOrBlank() &&
+                    firstMsg.forwardOriginalSenderId == firstMsg.senderIdentityId
+                if (firstMsg.isForwarded && !isChannelAuthoredMirror && !firstMsg.forwardHideSender && !firstMsg.forwardOriginalSenderName.isNullOrBlank()) {
+                    val fAuthorId = firstMsg.forwardOriginalSenderId?.takeIf { it.isNotBlank() } ?: firstMsg.chatId
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (fAuthorId.isNotBlank() && onAuthorClick != null) Modifier.clickable { onAuthorClick(fAuthorId) } else Modifier)
+                    ) {
+                        Text(
+                            text = "Переслано от ",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = metaTint
+                        )
+                        Text(
+                            text = firstMsg.forwardOriginalSenderName,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                            ),
+                            color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (firstMsg.replyToMessageText != null) {
+                    Surface(
+                        color = channelAccentScheme?.quoteBackgroundDark ?: MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (onReplyQuoteClick != null) Modifier.clickable(onClick = onReplyQuoteClick) else Modifier)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(IntrinsicSize.Min)
+                                .padding(horizontal = 6.dp, vertical = 5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(channelAccentScheme?.accentColor ?: MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = replyAuthorName?.takeIf { it.isNotBlank() } ?: "Ответ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = channelAccentScheme?.accentColor ?: MaterialTheme.colorScheme.primary,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = firstMsg.replyToMessageText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = primaryTextColor.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Collage grid matching Telegram screenshots (2dp inner dividers)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                ) {
+                    val count = mediaItems.size
+                    when {
+                        count == 2 -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(185.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                AlbumTile(mediaItems[0], Modifier.weight(1f).fillMaxHeight())
+                                AlbumTile(mediaItems[1], Modifier.weight(1f).fillMaxHeight())
+                            }
+                        }
+                        count == 3 -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(225.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                AlbumTile(mediaItems[0], Modifier.weight(1.25f).fillMaxHeight())
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    AlbumTile(mediaItems[1], Modifier.fillMaxWidth().weight(1f))
+                                    AlbumTile(mediaItems[2], Modifier.fillMaxWidth().weight(1f))
+                                }
+                            }
+                        }
+                        count == 4 -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                AlbumTile(mediaItems[0], Modifier.fillMaxWidth().height(152.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(104.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    AlbumTile(mediaItems[1], Modifier.weight(1f).fillMaxHeight())
+                                    AlbumTile(mediaItems[2], Modifier.weight(1f).fillMaxHeight())
+                                    AlbumTile(mediaItems[3], Modifier.weight(1f).fillMaxHeight())
+                                }
+                            }
+                        }
+                        count >= 5 -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(142.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    AlbumTile(mediaItems[0], Modifier.weight(1f).fillMaxHeight())
+                                    AlbumTile(mediaItems[1], Modifier.weight(1f).fillMaxHeight())
+                                }
+                                mediaItems.drop(2).chunked(3).forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(100.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        rowItems.forEach { item ->
+                                            AlbumTile(item, Modifier.weight(1f).fillMaxHeight())
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            mediaItems.firstOrNull()?.let { singleItem ->
+                                AlbumTile(singleItem, Modifier.fillMaxWidth().height(200.dp))
+                            }
+                        }
+                    }
+
+                    // Floating pill timestamp inside collage bottom-right if there is no text caption
+                    if (albumCaption.isBlank() && !showChannelCommentFooter) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.56f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                if (firstMsg.senderIdentityType == "CHANNEL") {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Visibility,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(11.dp),
+                                        tint = Color.White.copy(alpha = 0.85f)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "${maxOf(1, lastMsg.commentCount + 1)}",
+                                        fontSize = 10.sp,
+                                        color = Color.White.copy(alpha = 0.9f)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                Text(
+                                    text = formatTime(lastMsg.timestamp),
+                                    fontSize = 10.sp,
+                                    color = Color.White
+                                )
+                                if (isMe) {
+                                    Spacer(Modifier.width(3.dp))
+                                    Icon(
+                                        imageVector = if (lastMsg.isDelivered || lastMsg.isRead) Icons.Filled.DoneAll else Icons.Filled.Schedule,
+                                        contentDescription = null,
+                                        tint = if (lastMsg.isRead) Color(0xFF4CAF50) else Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (albumCaption.isNotBlank()) {
+                    Text(
+                        text = albumCaption,
+                        color = primaryTextColor,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                    )
+                }
+
+                if (albumCaption.isNotBlank() || showChannelCommentFooter) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        if (firstMsg.senderIdentityType == "CHANNEL") {
+                            Icon(
+                                imageVector = Icons.Outlined.Visibility,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp),
+                                tint = metaTint
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "${maxOf(1, lastMsg.commentCount + 1)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = metaTint
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = formatTime(lastMsg.timestamp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = metaTint
+                        )
+                        if (isMe) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (lastMsg.isDelivered || lastMsg.isRead) Icons.Filled.DoneAll else Icons.Filled.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp),
+                                tint = if (lastMsg.isRead) Color(0xFF4CAF50) else metaTint
+                            )
+                        }
+                    }
+                }
+
+                if (showChannelCommentFooter && onCommentClick != null) {
+                    Spacer(Modifier.height(4.dp))
+                    HorizontalDivider(
+                        color = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.16f)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                            .clickable(onClick = onCommentClick)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("album_comment_footer_${lastMsg.id}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val footerTint = channelAccentScheme?.accentColor
+                            ?: if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Прокомментировать",
+                            tint = footerTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = com.example.ui.channel.formatCommentsFooterLabel(commentCount),
+                            color = footerTint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = footerTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }

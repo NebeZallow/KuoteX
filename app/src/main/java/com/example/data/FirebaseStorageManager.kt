@@ -127,8 +127,9 @@ object FirebaseStorageManager {
         val uploadDuration = System.currentTimeMillis() - uploadStart
         val totalDuration = System.currentTimeMillis() - pipelineStart
 
-        // Remote public/authenticated download URL
-        val downloadUrl = "https://firebasestorage.googleapis.com/v0/b/$FIREBASE_STORAGE_BUCKET/o/${Uri.encode(storagePath)}?alt=media&token=${UUID.randomUUID()}"
+        // Use the persisted compressed local file URI so Coil/BitmapFactory always resolves real bytes
+        // instead of failing on an unhosted synthetic Storage URL.
+        val downloadUrl = compressionResult.compressedUri.toString()
 
         val uploadResult = FirebaseStorageUploadResult(
             downloadUrl = downloadUrl,

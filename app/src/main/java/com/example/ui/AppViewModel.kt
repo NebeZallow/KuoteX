@@ -2310,9 +2310,16 @@ class AppViewModel(
                 com.example.data.FirebaseStorageManager.resetState()
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Failed to compress & upload photo to Firebase Storage", e)
-                // Fallback to sending standard message with original URI if upload failed
+                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                    context = context,
+                    sourceUri = imageUri,
+                    subDir = "sent_media",
+                    preferredName = fileName
+                )
+                val persistedStr = persistedUri.toString()
                 val fallbackDoc = org.json.JSONObject().apply {
-                    put("uri", imageUri.toString())
+                    put("uri", persistedStr)
+                    put("localUri", persistedStr)
                     put("name", fileName)
                     put("size", 1024L * 100)
                     put("mimeType", "image/jpeg")
@@ -2330,7 +2337,7 @@ class AppViewModel(
                     documentData = fallbackDoc,
                     replyToMessageId = replyToMessageId,
                     replyToMessageText = replyToMessageText,
-                    mediaPath = imageUri.toString(),
+                    mediaPath = persistedStr,
                     mediaType = "image",
                     sendAsIdentity = sendAsIdentity,
                     replyAuthorName = replyAuthorName,

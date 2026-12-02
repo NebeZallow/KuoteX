@@ -1,56 +1,135 @@
 package com.example.ui.components
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CropRotate
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shortcut
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,18 +138,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import com.example.ui.Chat
 import com.example.ui.Message
 import com.example.ui.editor.BatchSendOptions
 import com.example.ui.editor.EditedMediaAttachmentPayload
+import com.example.ui.editor.EditorMainTab
+import com.example.ui.editor.MediaBitmapRenderer
 import com.example.ui.editor.MediaItemDraft
 import com.example.ui.editor.MediaPreviewAndEditorDialog
 import com.example.ui.editor.MediaSourceItem
+import com.example.ui.media.MediaExpressionManager
+import com.example.ui.media.StickerItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.URL
 import java.text.SimpleDateFormat
-import java.util.*
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -86,88 +180,146 @@ data class LightboxMediaItem(
     val fileName: String = "",
     val isMe: Boolean = false,
     val isVideo: Boolean = false,
-    val videoDuration: String = ""
+    val videoDuration: String = "",
+    val groupId: String = "",
+    val isSpoiler: Boolean = false
 )
 
+private fun isSyntheticUnreachableStorageUrl(uriStr: String): Boolean {
+    return uriStr.contains("neon-messenger.appspot.com", ignoreCase = true)
+}
+
+private fun isExistingLocalFileUri(uriStr: String): Boolean {
+    if (uriStr.startsWith("file://")) {
+        val path = runCatching { Uri.parse(uriStr).path }.getOrNull().orEmpty()
+        if (path.isBlank()) return false
+        val f = File(path)
+        return f.exists() && f.length() > 0L
+    }
+    if (uriStr.startsWith("/")) {
+        val f = File(uriStr)
+        return f.exists() && f.length() > 0L
+    }
+    return false
+}
+
 /**
- * Drawing path model for Telegram brush tool.
+ * Resolves the best displayable image/video URI for a message, prioritizing persisted local files
+ * (`localUri`) when present or when `uri` / `mediaPath` is an unreachable synthetic bucket URL.
  */
-data class DrawPath(
-    val points: List<Offset>,
-    val color: Color,
-    val strokeWidth: Float,
-    val shapeType: String = "free" // free, circle, rect, star, cloud, arrow
-)
+fun resolveBestMediaUri(mediaPath: String?, documentData: String?): String {
+    var localUri = ""
+    var docUri = ""
+    if (!documentData.isNullOrBlank()) {
+        runCatching {
+            val json = JSONObject(documentData)
+            localUri = json.optString("localUri", "").trim()
+            docUri = json.optString("uri", "").trim()
+        }
+    }
+    val rawPath = mediaPath?.trim().orEmpty()
+
+    if (localUri.isNotBlank()) {
+        if (isExistingLocalFileUri(localUri) || localUri.startsWith("content://")) {
+            return localUri
+        }
+        val docIsSyntheticOrBlank = docUri.isBlank() || isSyntheticUnreachableStorageUrl(docUri)
+        val rawIsSyntheticOrBlank = rawPath.isBlank() || isSyntheticUnreachableStorageUrl(rawPath)
+        if (docIsSyntheticOrBlank && rawIsSyntheticOrBlank) {
+            return localUri
+        }
+    }
+
+    if (docUri.isNotBlank() && !isSyntheticUnreachableStorageUrl(docUri)) {
+        if (!docUri.startsWith("file://") || isExistingLocalFileUri(docUri) || localUri.isBlank()) {
+            return docUri
+        }
+    }
+
+    if (rawPath.isNotBlank() && !isSyntheticUnreachableStorageUrl(rawPath)) {
+        return rawPath
+    }
+
+    return localUri.ifBlank { docUri }.ifBlank { rawPath }
+}
+
+fun extractMessageGroupId(message: Message): String? {
+    if (message.documentData.isNullOrBlank()) return null
+    return runCatching {
+        JSONObject(message.documentData).optString("groupId", "").trim().ifBlank { null }
+    }.getOrNull()
+}
 
 /**
- * Sticker/Emoji overlay model for Telegram photo editor.
- */
-data class PlacedSticker(
-    val id: String,
-    val content: String,
-    val offset: Offset,
-    val scale: Float = 1f,
-    val rotation: Float = 0f
-)
-
-/**
- * Text overlay model for Telegram photo editor.
- */
-data class PlacedText(
-    val text: String,
-    val fontName: String = "Mono-serif",
-    val color: Color = Color.White,
-    val isFilledBg: Boolean = true,
-    val offset: Offset = Offset(100f, 200f)
-)
-
-/**
- * Helper function to detect if a Message contains an image or video.
+ * Helper function to detect if a Message contains an image or album-compatible video.
  */
 fun isImageMessage(message: Message): Boolean {
     if (message.mediaType.equals("sticker", ignoreCase = true) ||
-        message.documentData?.contains("\"type\":\"sticker\"") == true
+        message.mediaType.equals("gif", ignoreCase = true) ||
+        message.mediaType.equals("video_note", ignoreCase = true) ||
+        message.mediaType.equals("voice_note", ignoreCase = true) ||
+        message.mediaType.equals("file", ignoreCase = true)
     ) {
         return false
-    }
-    if (!message.mediaPath.isNullOrBlank()) {
-        val path = message.mediaPath.lowercase()
-        if (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
-            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".bmp") ||
-            path.startsWith("http://") || path.startsWith("https://") ||
-            path.startsWith("content://") || path.startsWith("file://")
-        ) {
-            return true
-        }
-        if (message.mediaType.equals("image", ignoreCase = true) || message.mediaType.equals("photo", ignoreCase = true)) {
-            return true
-        }
-    }
-    
-    if (message.mediaType.equals("image", ignoreCase = true) || message.mediaType.equals("photo", ignoreCase = true)) {
-        return true
     }
 
     if (!message.documentData.isNullOrBlank()) {
         try {
             val json = JSONObject(message.documentData)
+            val docType = json.optString("type", "").lowercase()
+            if (docType in setOf(
+                    "sticker", "gif", "voice_note", "video_note",
+                    "telegram_location", "telegram_live_location",
+                    "telegram_article", "telegram_poll",
+                    "telegram_contact", "telegram_sound",
+                    "group_invite_card"
+                )
+            ) {
+                return false
+            }
             val mime = json.optString("mimeType", "").lowercase()
             val name = json.optString("name", "").lowercase()
-            val uri = json.optString("uri", "")
-            if (mime.startsWith("image/") || name.endsWith(".jpg") || name.endsWith(".jpeg") ||
-                name.endsWith(".png") || name.endsWith(".webp") || name.endsWith(".gif") ||
-                name.endsWith(".bmp") || uri.startsWith("http")
+            val uri = json.optString("localUri", "").ifBlank { json.optString("uri", "") }.lowercase()
+            if (mime.startsWith("image/") || mime.startsWith("video/") ||
+                name.endsWith(".jpg") || name.endsWith(".jpeg") ||
+                name.endsWith(".png") || name.endsWith(".webp") ||
+                name.endsWith(".bmp") || name.endsWith(".mp4") ||
+                name.endsWith(".mov") || name.endsWith(".webm")
+            ) {
+                return true
+            }
+            if ((uri.startsWith("http") || uri.startsWith("file://") || uri.startsWith("content://")) &&
+                (message.mediaType.equals("image", ignoreCase = true) ||
+                    message.mediaType.equals("photo", ignoreCase = true) ||
+                    message.mediaType.equals("video", ignoreCase = true))
             ) {
                 return true
             }
         } catch (_: Exception) {}
     }
 
+    if (message.mediaType.equals("image", ignoreCase = true) ||
+        message.mediaType.equals("photo", ignoreCase = true) ||
+        message.mediaType.equals("video", ignoreCase = true)
+    ) {
+        return true
+    }
+
+    if (!message.mediaPath.isNullOrBlank()) {
+        val path = message.mediaPath.lowercase()
+        if (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
+            path.endsWith(".webp") || path.endsWith(".bmp") ||
+            path.endsWith(".mp4") || path.endsWith(".mov") || path.endsWith(".webm")
+        ) {
+            return true
+        }
+    }
+
     val textLower = message.text.trim().lowercase()
     if ((textLower.startsWith("http://") || textLower.startsWith("https://")) &&
         (textLower.endsWith(".jpg") || textLower.endsWith(".jpeg") || textLower.endsWith(".png") ||
-         textLower.endsWith(".webp") || textLower.endsWith(".gif") || textLower.contains("picsum.photos") ||
-         textLower.contains("images.unsplash.com"))
+            textLower.endsWith(".webp") || textLower.contains("picsum.photos") ||
+            textLower.contains("images.unsplash.com"))
     ) {
         return true
     }
@@ -182,82 +334,96 @@ fun isImageMessage(message: Message): Boolean {
 /**
  * Extracts a LightboxMediaItem from a Message if it is an image/video message.
  */
-fun extractLightboxMediaItem(message: Message, senderDisplayName: String? = null, isMe: Boolean = false): LightboxMediaItem? {
+fun extractLightboxMediaItem(
+    message: Message,
+    senderDisplayName: String? = null,
+    isMe: Boolean = false
+): LightboxMediaItem? {
     if (!isImageMessage(message)) return null
 
-    var url = ""
+    var url = resolveBestMediaUri(message.mediaPath, message.documentData)
     var fileName = "Photo"
-    var caption = message.text.takeIf { !it.startsWith("http") && !it.startsWith("📷") } ?: ""
-    var isVideo = false
+    val caption = message.text.takeIf { !it.startsWith("http") && !it.startsWith("📷") } ?: ""
+    var isVideo = message.mediaType.equals("video", ignoreCase = true)
     var videoDuration = ""
+    var groupId = ""
+    var isSpoiler = false
 
     if (!message.mediaPath.isNullOrBlank()) {
-        url = message.mediaPath
-        fileName = message.mediaPath.substringAfterLast("/")
-        if (url.endsWith(".mp4") || url.endsWith(".mov") || url.endsWith(".webm")) {
+        fileName = message.mediaPath.substringAfterLast("/").substringBefore("?")
+        val lower = url.lowercase()
+        if (lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm")) {
             isVideo = true
-            videoDuration = "0:08"
         }
     }
 
     if (!message.documentData.isNullOrBlank()) {
         try {
             val json = JSONObject(message.documentData)
-            val uri = json.optString("uri", "")
-            val name = json.optString("name", "Photo")
-            val mime = json.optString("mimeType", "")
-            if (uri.isNotBlank()) {
-                url = uri
-            }
+            val name = json.optString("name", "")
+            val mime = json.optString("mimeType", "").lowercase()
+            groupId = json.optString("groupId", "")
+            isSpoiler = json.optBoolean("isSpoiler", false)
             if (name.isNotBlank()) {
                 fileName = name
             }
-            if (mime.startsWith("video/") || name.endsWith(".mp4")) {
+            if (mime.startsWith("video/") || name.lowercase().endsWith(".mp4") ||
+                name.lowercase().endsWith(".mov") || name.lowercase().endsWith(".webm")
+            ) {
                 isVideo = true
-                videoDuration = "0:08"
+            }
+            val trimStart = json.optLong("trimStartMs", 0L)
+            val trimEnd = json.optLong("trimEndMs", 0L)
+            if (isVideo) {
+                val durMs = (trimEnd - trimStart).takeIf { it > 0L } ?: 8000L
+                val totalSec = (durMs / 1000L).coerceAtLeast(1L)
+                videoDuration = String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
             }
         } catch (_: Exception) {}
     }
 
+    if (isVideo && videoDuration.isBlank()) {
+        videoDuration = "0:08"
+    }
+
     if (url.isBlank()) {
         val textTrimmed = message.text.trim()
-        if (textTrimmed.startsWith("http://") || textTrimmed.startsWith("https://")) {
-            url = textTrimmed
-            caption = ""
-        } else if (textTrimmed.startsWith("📷")) {
-            url = "https://picsum.photos/seed/${message.id}/800"
-            caption = textTrimmed.removePrefix("📷").trim()
+        url = if (textTrimmed.startsWith("http://") || textTrimmed.startsWith("https://")) {
+            textTrimmed
         } else {
-            url = "https://picsum.photos/seed/${message.id}/800"
+            "https://picsum.photos/seed/${message.id}/800"
         }
     }
 
-    val displayName = senderDisplayName ?: if (isMe) "Вы" else message.senderId
+    val displayName = senderDisplayName?.takeIf { it.isNotBlank() } ?: if (isMe) "Вы" else message.senderId
 
     return LightboxMediaItem(
         messageId = message.id,
         imageUrl = url,
         senderName = displayName,
         timestamp = message.timestamp,
-        caption = caption,
-        fileName = fileName,
+        caption = if (message.text.trim().startsWith("📷")) {
+            message.text.trim().removePrefix("📷").trim()
+        } else {
+            caption
+        },
+        fileName = fileName.ifBlank { if (isVideo) "video.mp4" else "photo.jpg" },
         isMe = isMe,
         isVideo = isVideo,
-        videoDuration = videoDuration
+        videoDuration = videoDuration,
+        groupId = groupId,
+        isSpoiler = isSpoiler
     )
 }
 
 /**
- * Full-featured Telegram Media Viewer with:
- * - Top header (Sender, timestamp, counter, 3-dots overflow menu)
- * - 3-dots actions: Сохранить в галерею, Показать все медиа, Показать в чате, Создать стикер, Ответить, Поделиться, Удалить
- * - Bottom tool modes:
- *   1) Crop & Rotate (aspect ratios, angle wheel -45°..+45°, вырезать объект)
- *   2) Draw / Markup (brush styles, shapes, vibrant palette, clear)
- *   3) Stickers & Emojis picker
- *   4) Text overlay with Telegram font selector (Roboto, Italic, Serif, Condensed, Mono-serif, Merriweather, Dancing Script)
- *   5) Adjustments (Слайдеры: Гладкая кожа, Улучшение, Экспозиция, Контраст; Кривые RGB; Размытие Радиальное/Линейное)
- * - Shared Media Grid modal ("Общие материалы", "Фотографии", "Видео", Calendar, Stories Archive)
+ * Full-featured Telegram Media Viewer matching Telegram Android screenshots:
+ * - Top header (Back, Title + timestamp, centered pill counter "X из Y", Brush, Forward, 3-dots)
+ * - 3-dots overflow actions: Сохранить в галерею, Показать все медиа, Показать в чате,
+ *   Создать стикер, Ответить, Поделиться, Удалить
+ * - Bottom horizontal thumbnail strip with synchronized pager selection
+ * - Quick Edit mode (Brush button): "✨ Вырезать объект" sticker cutout + [Crop | Brush | Tune] + purple ✓
+ * - Album Forward choice ("1 медиафайл" vs "Все N медиа") & dark target picker sheet
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -265,10 +431,15 @@ fun LightboxImageViewerDialog(
     items: List<LightboxMediaItem>,
     initialIndex: Int = 0,
     chatTitle: String = "KuoteX chat",
+    chats: List<Chat> = emptyList(),
+    savedMessagesChatId: String = "",
+    channelShareLink: String = "",
     onDismiss: () -> Unit,
     onReply: ((LightboxMediaItem) -> Unit)? = null,
     onShowInChat: ((LightboxMediaItem) -> Unit)? = null,
     onDelete: ((LightboxMediaItem) -> Unit)? = null,
+    onForwardItems: ((targetChatId: String, itemsToForward: List<LightboxMediaItem>) -> Unit)? = null,
+    onStickerCreated: ((StickerItem) -> Unit)? = null,
     onSendEditedMedia: ((List<EditedMediaAttachmentPayload>, BatchSendOptions) -> Unit)? = null
 ) {
     if (items.isEmpty()) {
@@ -278,11 +449,14 @@ fun LightboxImageViewerDialog(
 
     val safeInitialIndex = initialIndex.coerceIn(0, items.size - 1)
     val pagerState = rememberPagerState(initialPage = safeInitialIndex, pageCount = { items.size })
+    val thumbListState = rememberLazyListState()
     val currentItem = items[pagerState.currentPage]
-    
+
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     // UI state
     var areControlsVisible by remember { mutableStateOf(true) }
@@ -291,51 +465,80 @@ fun LightboxImageViewerDialog(
     var showSharedMediaSheet by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
 
+    // Quick Edit Mode ("Brush" in top bar, screenshot 142451)
+    var isQuickEditToolbarVisible by remember { mutableStateOf(false) }
+    var isCuttingOutSubject by remember { mutableStateOf(false) }
+    var cutoutStickerPreviewFile by remember { mutableStateOf<File?>(null) }
+    var cutoutStickerLabel by remember { mutableStateOf("") }
+
+    // Forward Flow (screenshots 142646 & 142650)
+    var showForwardScopeDialog by remember { mutableStateOf(false) }
+    var showForwardTargetSheet by remember { mutableStateOf(false) }
+    var pendingForwardList by remember { mutableStateOf<List<LightboxMediaItem>>(emptyList()) }
+    var forwardSearchQuery by remember { mutableStateOf("") }
+
     // Unified Editor Dialog state
     var showUnifiedEditor by remember { mutableStateOf(false) }
+    var requestedEditorMainTab by remember { mutableStateOf(EditorMainTab.NONE) }
     val unifiedDraftMap = remember { mutableStateMapOf<String, MediaItemDraft>() }
     var unifiedCaption by remember(currentItem.messageId) { mutableStateOf(currentItem.caption) }
     var unifiedSendOptions by remember { mutableStateOf(BatchSendOptions()) }
     val unifiedSelectedIds = remember { mutableStateListOf<String>() }
 
-    // Editor Tools state: "none", "crop", "draw", "sticker", "text", "tune"
-    var activeEditorMode by remember { mutableStateOf("none") }
+    LaunchedEffect(pagerState.currentPage) {
+        if (items.size > 1) {
+            runCatching { thumbListState.animateScrollToItem(pagerState.currentPage) }
+        }
+    }
 
-    // Crop / Rotate state
-    var rotationAngle by remember { mutableFloatStateOf(0f) }
-    var cropAspectRatio by remember { mutableStateOf("Оригинал") }
+    val albumGroupItems = remember(currentItem, items) {
+        if (currentItem.groupId.isBlank()) {
+            listOf(currentItem)
+        } else {
+            items.filter { it.groupId == currentItem.groupId }.ifEmpty { listOf(currentItem) }
+        }
+    }
 
-    // Draw state
-    val drawPaths = remember { mutableStateListOf<DrawPath>() }
-    var currentDrawColor by remember { mutableStateOf(Color(0xFFFFD600)) }
-    var currentBrushSize by remember { mutableFloatStateOf(8f) }
-    var selectedDrawShape by remember { mutableStateOf("free") }
-    var showShapePickerMenu by remember { mutableStateOf(false) }
+    fun launchEditorAtTab(tab: EditorMainTab) {
+        if (!unifiedSelectedIds.contains(currentItem.messageId)) {
+            unifiedSelectedIds.clear()
+            unifiedSelectedIds.add(currentItem.messageId)
+        }
+        requestedEditorMainTab = tab
+        showUnifiedEditor = true
+    }
 
-    // Stickers overlay state
-    val placedStickers = remember { mutableStateListOf<PlacedSticker>() }
-    var showStickerSheet by remember { mutableStateOf(false) }
+    fun triggerCutoutSticker() {
+        if (currentItem.isVideo) {
+            Toast.makeText(context, "Вырезка стикера доступна для фотографий", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (isCuttingOutSubject) return
+        isCuttingOutSubject = true
+        coroutineScope.launch {
+            val cutoutFile = MediaBitmapRenderer.createSubjectCutoutStickerFile(
+                context = context,
+                sourceUri = Uri.parse(currentItem.imageUrl)
+            )
+            isCuttingOutSubject = false
+            if (cutoutFile != null && cutoutFile.exists()) {
+                cutoutStickerLabel = currentItem.caption.take(24).ifBlank { "Стикер из фото" }
+                cutoutStickerPreviewFile = cutoutFile
+            } else {
+                Toast.makeText(context, "Не удалось вырезать объект с фото", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
-    // Text overlay state
-    val placedTexts = remember { mutableStateListOf<PlacedText>() }
-    var isAddingText by remember { mutableStateOf(false) }
-    var editingTextValue by remember { mutableStateOf("Ваш Текст") }
-    var selectedFontName by remember { mutableStateOf("Mono-serif") }
-    var showFontMenu by remember { mutableStateOf(false) }
-    var textColor by remember { mutableStateOf(Color.White) }
-    var textFilledBg by remember { mutableStateOf(true) }
-
-    // Adjustments / Tuning state
-    var tuneSubTab by remember { mutableStateOf("sliders") } // "sliders", "curves", "blur"
-    var smoothSkinValue by remember { mutableFloatStateOf(0f) }
-    var enhanceValue by remember { mutableFloatStateOf(0f) }
-    var exposureValue by remember { mutableFloatStateOf(0f) }
-    var contrastValue by remember { mutableFloatStateOf(0f) }
-    var curvesColorChannel by remember { mutableStateOf("Все") } // "Все", "Красный", "Зелёный", "Синий"
-    var blurMode by remember { mutableStateOf("Откл.") } // "Откл.", "Радиальное", "Линейное"
-
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    fun triggerForwardAction() {
+        if (albumGroupItems.size > 1) {
+            showForwardScopeDialog = true
+        } else {
+            pendingForwardList = listOf(currentItem)
+            forwardSearchQuery = ""
+            showForwardTargetSheet = true
+        }
+    }
 
     val safeDismiss = {
         focusManager.clearFocus()
@@ -344,12 +547,13 @@ fun LightboxImageViewerDialog(
     }
 
     BackHandler {
-        if (activeEditorMode != "none") {
-            activeEditorMode = "none"
-        } else if (showSharedMediaSheet) {
-            showSharedMediaSheet = false
-        } else {
-            safeDismiss()
+        when {
+            cutoutStickerPreviewFile != null -> cutoutStickerPreviewFile = null
+            showForwardTargetSheet -> showForwardTargetSheet = false
+            showForwardScopeDialog -> showForwardScopeDialog = false
+            showSharedMediaSheet -> showSharedMediaSheet = false
+            isQuickEditToolbarVisible -> isQuickEditToolbarVisible = false
+            else -> safeDismiss()
         }
     }
 
@@ -369,23 +573,19 @@ fun LightboxImageViewerDialog(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = activeZoomScale <= 1.05f && activeEditorMode == "none"
+                userScrollEnabled = activeZoomScale <= 1.05f && !isQuickEditToolbarVisible
             ) { page ->
                 val mediaItem = items[page]
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ZoomableImagePage(
                         mediaItem = mediaItem,
                         isCurrentPage = (page == pagerState.currentPage),
-                        rotationAngle = if (page == pagerState.currentPage) rotationAngle else 0f,
-                        smoothSkin = if (page == pagerState.currentPage) smoothSkinValue else 0f,
-                        exposure = if (page == pagerState.currentPage) exposureValue else 0f,
-                        blurMode = if (page == pagerState.currentPage) blurMode else "Откл.",
                         onToggleControls = {
-                            if (activeEditorMode == "none") {
+                            if (!isQuickEditToolbarVisible) {
                                 areControlsVisible = !areControlsVisible
                             }
                         },
-                        onDismiss = onDismiss,
+                        onDismiss = safeDismiss,
                         onZoomScaleChanged = { scale ->
                             if (page == pagerState.currentPage) {
                                 activeZoomScale = scale
@@ -393,86 +593,50 @@ fun LightboxImageViewerDialog(
                         }
                     )
 
-                    // Draw paths overlay on current page
-                    if (page == pagerState.currentPage) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawPaths.forEach { path ->
-                                if (path.points.size > 1) {
-                                    val drawPath = Path().apply {
-                                        moveTo(path.points.first().x, path.points.first().y)
-                                        for (i in 1 until path.points.size) {
-                                            lineTo(path.points[i].x, path.points[i].y)
-                                        }
-                                    }
-                                    drawPath(
-                                        drawPath,
-                                        color = path.color,
-                                        style = Stroke(width = path.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Placed Stickers on photo
-                        placedStickers.forEach { sticker ->
-                            Text(
-                                text = sticker.content,
-                                fontSize = 48.sp,
-                                modifier = Modifier
-                                    .offset { IntOffset(sticker.offset.x.roundToInt(), sticker.offset.y.roundToInt()) }
-                                    .graphicsLayer {
-                                        scaleX = sticker.scale
-                                        scaleY = sticker.scale
-                                        rotationZ = sticker.rotation
-                                    }
-                            )
-                        }
-
-                        // Placed Text overlay on photo
-                        placedTexts.forEach { txt ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (txt.isFilledBg) Color.Black.copy(alpha = 0.65f) else Color.Transparent,
-                                modifier = Modifier
-                                    .offset { IntOffset(txt.offset.x.roundToInt(), txt.offset.y.roundToInt()) }
-                                    .padding(4.dp)
-                            ) {
-                                Text(
-                                    text = txt.text,
-                                    color = txt.color,
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = getFontFamilyByName(txt.fontName),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
+                    // Animated Subject Cutout Marquee Overlay (screenshot 142451)
+                    if (page == pagerState.currentPage && (isCuttingOutSubject || isQuickEditToolbarVisible)) {
+                        SubjectCutoutGuideOverlay(
+                            isScanning = isCuttingOutSubject,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
 
-            // TOP APP BAR OVERLAY
+            // TOP APP BAR + CENTERED FLOATING COUNTER PILL (Screenshot 142437)
             AnimatedVisibility(
-                visible = areControlsVisible && activeEditorMode == "none",
-                enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { -it },
+                visible = areControlsVisible,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.7f),
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
                         ) {
-                            IconButton(onClick = onDismiss) {
+                            IconButton(
+                                onClick = {
+                                    if (isQuickEditToolbarVisible) {
+                                        isQuickEditToolbarVisible = false
+                                    } else {
+                                        safeDismiss()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("lightbox_back_button")
+                            ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Назад",
@@ -492,56 +656,83 @@ fun LightboxImageViewerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val formattedDate = remember(currentItem.timestamp) {
-                                    if (currentItem.timestamp > 0) {
-                                        val sdf = SimpleDateFormat("сегодня в HH:mm", Locale.getDefault())
-                                        sdf.format(Date(currentItem.timestamp))
-                                    } else "сегодня"
-                                }
-                                val subtitle = buildString {
-                                    if (items.size > 1) {
-                                        append("${pagerState.currentPage + 1} из ${items.size}")
-                                        append(" • ")
+                                    if (currentItem.timestamp > 0L) {
+                                        SimpleDateFormat("сегодня в HH:mm", Locale.getDefault()).format(Date(currentItem.timestamp))
+                                    } else {
+                                        "сегодня"
                                     }
-                                    append(formattedDate)
                                 }
                                 Text(
-                                    text = subtitle,
+                                    text = formattedDate,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.75f)
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
-                            // Share Action
-                            IconButton(onClick = {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, currentItem.imageUrl)
-                                    if (currentItem.caption.isNotBlank()) {
-                                        putExtra(Intent.EXTRA_SUBJECT, currentItem.caption)
-                                    }
+                            // 1. Brush icon (Quick Edit Mode / Editor)
+                            if (!currentItem.isVideo) {
+                                IconButton(
+                                    onClick = { isQuickEditToolbarVisible = !isQuickEditToolbarVisible },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("lightbox_brush_button")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Brush,
+                                        contentDescription = "Редактировать фото",
+                                        tint = if (isQuickEditToolbarVisible) Color(0xFF9E7BFF) else Color.White
+                                    )
                                 }
-                                val shareIntent = Intent.createChooser(sendIntent, "Поделиться фото")
-                                context.startActivity(shareIntent)
-                            }) {
-                                Icon(Icons.Filled.Share, contentDescription = "Поделиться", tint = Color.White)
                             }
 
-                            // 3-Dots Overflow Menu
+                            // 2. Forward icon
+                            IconButton(
+                                onClick = { triggerForwardAction() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("lightbox_forward_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.Shortcut,
+                                    contentDescription = "Переслать",
+                                    tint = Color.White
+                                )
+                            }
+
+                            // 3. 3-Dots Overflow Menu (Screenshot 142441)
                             Box {
-                                IconButton(onClick = { showTopOverflowMenu = true }) {
+                                IconButton(
+                                    onClick = { showTopOverflowMenu = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("lightbox_more_button")
+                                ) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "Меню", tint = Color.White)
                                 }
 
                                 DropdownMenu(
                                     expanded = showTopOverflowMenu,
                                     onDismissRequest = { showTopOverflowMenu = false },
-                                    modifier = Modifier.background(Color(0xFF222222))
+                                    modifier = Modifier.background(Color(0xFF20222A))
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Сохранить в галерею", color = Color.White) },
                                         onClick = {
                                             showTopOverflowMenu = false
-                                            Toast.makeText(context, "Фото сохранено в галерею", Toast.LENGTH_SHORT).show()
+                                            coroutineScope.launch {
+                                                val ok = savePhotoToDeviceGallery(
+                                                    context = context,
+                                                    imageUrl = currentItem.imageUrl,
+                                                    fileName = currentItem.fileName
+                                                )
+                                                Toast.makeText(
+                                                    context,
+                                                    if (ok) "Фото сохранено в галерею" else "Не удалось сохранить фото",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         },
                                         leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White) }
                                     )
@@ -558,7 +749,7 @@ fun LightboxImageViewerDialog(
                                         onClick = {
                                             showTopOverflowMenu = false
                                             onShowInChat?.invoke(currentItem)
-                                            onDismiss()
+                                            safeDismiss()
                                         },
                                         leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, tint = Color.White) }
                                     )
@@ -566,7 +757,7 @@ fun LightboxImageViewerDialog(
                                         text = { Text("Создать стикер", color = Color.White) },
                                         onClick = {
                                             showTopOverflowMenu = false
-                                            Toast.makeText(context, "Стикер создан и добавлен в набор", Toast.LENGTH_SHORT).show()
+                                            triggerCutoutSticker()
                                         },
                                         leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color.White) }
                                     )
@@ -575,7 +766,7 @@ fun LightboxImageViewerDialog(
                                         onClick = {
                                             showTopOverflowMenu = false
                                             onReply?.invoke(currentItem)
-                                            onDismiss()
+                                            safeDismiss()
                                         },
                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, tint = Color.White) }
                                     )
@@ -583,11 +774,13 @@ fun LightboxImageViewerDialog(
                                         text = { Text("Поделиться", color = Color.White) },
                                         onClick = {
                                             showTopOverflowMenu = false
-                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, currentItem.imageUrl)
+                                            coroutineScope.launch {
+                                                sharePhotoViaFileProvider(
+                                                    context = context,
+                                                    imageUrl = currentItem.imageUrl,
+                                                    caption = currentItem.caption
+                                                )
                                             }
-                                            context.startActivity(Intent.createChooser(sendIntent, "Поделиться фото"))
                                         },
                                         leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = Color.White) }
                                     )
@@ -603,227 +796,556 @@ fun LightboxImageViewerDialog(
                             }
                         }
                     }
+
+                    // Centered Floating Counter Pill ("72 из 72")
+                    if (items.size > 1 && !isQuickEditToolbarVisible) {
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Black.copy(alpha = 0.56f),
+                            modifier = Modifier.testTag("lightbox_counter_pill")
+                        ) {
+                            Text(
+                                text = "${pagerState.currentPage + 1} из ${items.size}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
 
-            // BOTTOM TOOLBAR OVERLAY (Telegram Photo Tools)
+            // BOTTOM OVERLAY: Quick Edit Mode (Screenshot 142451) OR Thumbnail Strip + Caption (Screenshot 142437)
             AnimatedVisibility(
-                visible = areControlsVisible && activeEditorMode == "none",
-                enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it },
+                visible = areControlsVisible,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it },
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.7f),
-                    modifier = Modifier.fillMaxWidth()
+                if (isQuickEditToolbarVisible) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // "✨ Вырезать объект" Floating Pill
+                        Surface(
+                            onClick = { triggerCutoutSticker() },
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color(0xFF1E222D).copy(alpha = 0.92f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .testTag("lightbox_cutout_subject_button")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            ) {
+                                if (isCuttingOutSubject) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color(0xFF9E7BFF)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isCuttingOutSubject) "Выделение объекта..." else "Вырезать объект",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Bottom Edit Dock: [Crop | Brush | Tune] + purple [✓]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(28.dp),
+                                color = Color(0xFF1A1D26).copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = { launchEditorAtTab(EditorMainTab.CROP) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("lightbox_quick_crop_button")
+                                    ) {
+                                        Icon(Icons.Filled.CropRotate, contentDescription = "Обрезка и поворот", tint = Color.White)
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    IconButton(
+                                        onClick = { launchEditorAtTab(EditorMainTab.MARKUP) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("lightbox_quick_draw_button")
+                                    ) {
+                                        Icon(Icons.Filled.Brush, contentDescription = "Рисование и размытие", tint = Color.White)
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    IconButton(
+                                        onClick = { launchEditorAtTab(EditorMainTab.TUNE) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("lightbox_quick_tune_button")
+                                    ) {
+                                        Icon(Icons.Filled.Tune, contentDescription = "Коррекция и кривые", tint = Color.White)
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                onClick = { launchEditorAtTab(EditorMainTab.NONE) },
+                                shape = CircleShape,
+                                color = Color(0xFF9E7BFF),
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("lightbox_quick_done_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "Открыть редактор для отправки",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.62f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(vertical = 8.dp)
+                        ) {
+                            if (currentItem.caption.isNotBlank()) {
+                                Text(
+                                    text = currentItem.caption,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            // Bottom Thumbnail Strip (Screenshot 142437)
+                            if (items.size > 1) {
+                                LazyRow(
+                                    state = thumbListState,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("lightbox_thumbnail_strip")
+                                ) {
+                                    lazyRowItemsIndexed(items, key = { idx, it -> "${it.messageId}_$idx" }) { idx, thumbItem ->
+                                        val isActive = idx == pagerState.currentPage
+                                        Box(
+                                            modifier = Modifier
+                                                .width(if (isActive) 54.dp else 40.dp)
+                                                .height(50.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .then(
+                                                    if (isActive) {
+                                                        Modifier.border(2.dp, Color.White, RoundedCornerShape(6.dp))
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .clickable {
+                                                    coroutineScope.launch {
+                                                        pagerState.animateScrollToPage(idx)
+                                                    }
+                                                }
+                                        ) {
+                                            AsyncImage(
+                                                model = ImageRequest.Builder(context)
+                                                    .data(thumbItem.imageUrl)
+                                                    .crossfade(false)
+                                                    .allowHardware(false)
+                                                    .build(),
+                                                contentDescription = thumbItem.fileName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            if (thumbItem.isVideo) {
+                                                Icon(
+                                                    Icons.Filled.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier
+                                                        .align(Alignment.Center)
+                                                        .size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==========================================
+            // CUTOUT STICKER PREVIEW & SAVE DIALOG
+            // ==========================================
+            val previewCutout = cutoutStickerPreviewFile
+            if (previewCutout != null) {
+                AlertDialog(
+                    onDismissRequest = { cutoutStickerPreviewFile = null },
+                    containerColor = Color(0xFF1B1E27),
+                    shape = RoundedCornerShape(22.dp),
+                    title = {
+                        Text(
+                            text = "Стикер из фото",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(180.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF282D3B)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(previewCutout)
+                                        .allowHardware(false)
+                                        .build(),
+                                    contentDescription = "Предпросмотр стикера",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(10.dp)
+                                )
+                            }
+                            OutlinedTextField(
+                                value = cutoutStickerLabel,
+                                onValueChange = { cutoutStickerLabel = it },
+                                label = { Text("Название стикера", color = Color.White.copy(alpha = 0.7f)) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = Color(0xFF9E7BFF),
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val created = MediaExpressionManager.createCustomImageSticker(
+                                    imagePath = previewCutout.absolutePath,
+                                    label = cutoutStickerLabel.ifBlank { "Стикер из фото" }
+                                )
+                                onStickerCreated?.invoke(created)
+                                cutoutStickerPreviewFile = null
+                                isQuickEditToolbarVisible = false
+                                Toast.makeText(context, "Стикер создан и добавлен в набор", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9E7BFF))
+                        ) {
+                            Text("Сохранить стикер", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { cutoutStickerPreviewFile = null }) {
+                            Text("Отмена", color = Color.White.copy(alpha = 0.75f))
+                        }
+                    }
+                )
+            }
+
+            // ==========================================
+            // FORWARD ALBUM SCOPE DIALOG (Screenshot 142646)
+            // ==========================================
+            if (showForwardScopeDialog) {
+                Dialog(onDismissRequest = { showForwardScopeDialog = false }) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color(0xFF1E222B),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lightbox_forward_scope_dialog")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Переслать медиа",
+                                color = Color.White,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Вы хотите переслать...",
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 15.sp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            TextButton(
+                                onClick = {
+                                    showForwardScopeDialog = false
+                                    pendingForwardList = listOf(currentItem)
+                                    forwardSearchQuery = ""
+                                    showForwardTargetSheet = true
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "1 медиафайл",
+                                    color = Color(0xFF4BA3E3),
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    showForwardScopeDialog = false
+                                    pendingForwardList = albumGroupItems
+                                    forwardSearchQuery = ""
+                                    showForwardTargetSheet = true
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Все ${albumGroupItems.size} медиа",
+                                    color = Color(0xFF4BA3E3),
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            TextButton(
+                                onClick = { showForwardScopeDialog = false },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Отмена",
+                                    color = Color(0xFFFF5A5F),
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ==========================================
+            // FORWARD TARGET CHAT PICKER SHEET (Screenshot 142650)
+            // ==========================================
+            if (showForwardTargetSheet) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                val filteredTargets = remember(chats, savedMessagesChatId, forwardSearchQuery) {
+                    val q = forwardSearchQuery.trim().lowercase()
+                    val ordered = chats
+                        .filter { !it.isBlocked && !it.isArchived }
+                        .sortedByDescending { it.id == savedMessagesChatId }
+                    if (q.isBlank()) ordered else ordered.filter { it.title.lowercase().contains(q) }
+                }
+                val shareSlug = remember(channelShareLink, chatTitle) {
+                    channelShareLink.ifBlank {
+                        val slug = chatTitle.replace(" ", "").take(20).ifBlank { "KuoteX" }
+                        "t.me/$slug"
+                    }
+                }
+
+                ModalBottomSheet(
+                    onDismissRequest = { showForwardTargetSheet = false },
+                    sheetState = sheetState,
+                    containerColor = Color(0xFF1A1D24),
+                    contentColor = Color.White
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                            .padding(bottom = 28.dp)
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 14.dp)
                     ) {
-                        // Caption if present
-                        if (currentItem.caption.isNotBlank()) {
-                            Text(
-                                text = currentItem.caption,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                        OutlinedTextField(
+                            value = forwardSearchQuery,
+                            onValueChange = { forwardSearchQuery = it },
+                            placeholder = { Text("Искать...", color = Color.White.copy(alpha = 0.55f)) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Search, contentDescription = null, tint = Color.White.copy(alpha = 0.65f))
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color(0xFF242832),
+                                unfocusedContainerColor = Color(0xFF242832),
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("lightbox_forward_search")
+                        )
+
+                        Spacer(Modifier.height(14.dp))
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 160.dp, max = 340.dp)
+                        ) {
+                            itemsIndexed(filteredTargets, key = { _, ch -> ch.id }) { idx, targetChat ->
+                                val isSaved = targetChat.id == savedMessagesChatId
+                                val avatarBg = remember(targetChat.id, isSaved) {
+                                    if (isSaved) Color(0xFF3390EC) else forwardAvatarColor(idx)
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            val forwardBatch = pendingForwardList.ifEmpty { listOf(currentItem) }
+                                            if (onForwardItems != null) {
+                                                onForwardItems(targetChat.id, forwardBatch)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (forwardBatch.size > 1) "Переслано (${forwardBatch.size}) в ${targetChat.title}" else "Переслано в ${targetChat.title}",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            showForwardTargetSheet = false
+                                        }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(avatarBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isSaved) {
+                                            Icon(
+                                                Icons.Filled.Bookmark,
+                                                contentDescription = "Избранное",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        } else {
+                                            val initials = targetChat.title.trim()
+                                                .split(" ")
+                                                .filter { it.isNotBlank() }
+                                                .take(2)
+                                                .joinToString("") { it.take(1).uppercase() }
+                                                .ifBlank { "?" }
+                                            Text(
+                                                text = initials,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 18.sp
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = if (isSaved) "Избранное" else targetChat.title,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        lineHeight = 14.sp,
+                                        textAlign = TextAlign.Center,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
-                        // Telegram Bottom Action Tools Bar -> opens Unified Media Editor
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceAround,
+                        Spacer(Modifier.height(12.dp))
+
+                        // Bottom Link Copy Bar ("t.me/... | КОПИРОВАТЬ")
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF242832),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            fun openUnifiedEditor() {
-                                if (!unifiedSelectedIds.contains(currentItem.messageId)) {
-                                    unifiedSelectedIds.clear()
-                                    unifiedSelectedIds.add(currentItem.messageId)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = shareSlug,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(shareSlug))
+                                        Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Text(
+                                        text = "КОПИРОВАТЬ",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
                                 }
-                                showUnifiedEditor = true
-                            }
-
-                            // 1. Crop / Rotate Tool
-                            IconButton(onClick = { openUnifiedEditor() }) {
-                                Icon(Icons.Filled.CropRotate, contentDescription = "Обрезка и поворот", tint = Color.White)
-                            }
-
-                            // 2. Draw / Paint / Blur Tool
-                            IconButton(onClick = { openUnifiedEditor() }) {
-                                Icon(Icons.Filled.Brush, contentDescription = "Рисование", tint = Color.White)
-                            }
-
-                            // 3. Stickers Tool
-                            IconButton(onClick = { openUnifiedEditor() }) {
-                                Icon(Icons.Filled.EmojiEmotions, contentDescription = "Стикеры", tint = Color.White)
-                            }
-
-                            // 4. Text Overlay Tool
-                            IconButton(onClick = { openUnifiedEditor() }) {
-                                Icon(Icons.Filled.TextFields, contentDescription = "Текст", tint = Color.White)
-                            }
-
-                            // 5. Adjustments / Curves / Blur Tool
-                            IconButton(onClick = { openUnifiedEditor() }) {
-                                Icon(Icons.Filled.Tune, contentDescription = "Коррекция", tint = Color.White)
-                            }
-
-                            // 6. Delete
-                            IconButton(onClick = { showDeleteConfirmDialog = true }) {
-                                Icon(Icons.Filled.DeleteOutline, contentDescription = "Удалить", tint = Color(0xFFFF5252))
                             }
                         }
                     }
                 }
-            }
-
-            // ==========================================
-            // 1. CROP & ROTATE EDITOR OVERLAY (Telegram style)
-            // ==========================================
-            AnimatedVisibility(
-                visible = activeEditorMode == "crop",
-                enter = fadeIn() + slideInVertically { it },
-                exit = fadeOut() + slideOutVertically { it },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                CropEditorBottomBar(
-                    rotationAngle = rotationAngle,
-                    onAngleChange = { rotationAngle = it },
-                    selectedAspectRatio = cropAspectRatio,
-                    onAspectRatioSelected = { cropAspectRatio = it },
-                    onCancel = {
-                        rotationAngle = 0f
-                        activeEditorMode = "none"
-                    },
-                    onDone = {
-                        activeEditorMode = "none"
-                        Toast.makeText(context, "Кадрирование сохранено", Toast.LENGTH_SHORT).show()
-                    }
-                )
-            }
-
-            // ==========================================
-            // 2. DRAW & MARKUP EDITOR OVERLAY (Telegram style)
-            // ==========================================
-            AnimatedVisibility(
-                visible = activeEditorMode == "draw",
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                DrawEditorOverlay(
-                    currentColor = currentDrawColor,
-                    onColorSelected = { currentDrawColor = it },
-                    brushSize = currentBrushSize,
-                    onBrushSizeSelected = { currentBrushSize = it },
-                    onAddPath = { drawPaths.add(it) },
-                    onClearAll = { drawPaths.clear() },
-                    onCancel = {
-                        drawPaths.clear()
-                        activeEditorMode = "none"
-                    },
-                    onDone = {
-                        activeEditorMode = "none"
-                        Toast.makeText(context, "Рисунок применен", Toast.LENGTH_SHORT).show()
-                    }
-                )
-            }
-
-            // ==========================================
-            // 4. TEXT OVERLAY EDITOR (Telegram style)
-            // ==========================================
-            AnimatedVisibility(
-                visible = activeEditorMode == "text",
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                TextEditorOverlay(
-                    text = editingTextValue,
-                    onTextChange = { editingTextValue = it },
-                    selectedFont = selectedFontName,
-                    onFontSelected = { selectedFontName = it },
-                    textColor = textColor,
-                    onColorSelected = { textColor = it },
-                    isFilledBg = textFilledBg,
-                    onToggleFilledBg = { textFilledBg = !textFilledBg },
-                    onCancel = { activeEditorMode = "none" },
-                    onDone = {
-                        if (editingTextValue.isNotBlank()) {
-                            placedTexts.add(
-                                PlacedText(
-                                    text = editingTextValue,
-                                    fontName = selectedFontName,
-                                    color = textColor,
-                                    isFilledBg = textFilledBg,
-                                    offset = Offset(200f, 400f)
-                                )
-                            )
-                        }
-                        activeEditorMode = "none"
-                    }
-                )
-            }
-
-            // ==========================================
-            // 5. ADJUSTMENTS / TUNE EDITOR (Telegram style)
-            // ==========================================
-            AnimatedVisibility(
-                visible = activeEditorMode == "tune",
-                enter = fadeIn() + slideInVertically { it },
-                exit = fadeOut() + slideOutVertically { it },
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                TuneEditorBottomBar(
-                    subTab = tuneSubTab,
-                    onSubTabChange = { tuneSubTab = it },
-                    smoothSkin = smoothSkinValue,
-                    onSmoothSkinChange = { smoothSkinValue = it },
-                    enhance = enhanceValue,
-                    onEnhanceChange = { enhanceValue = it },
-                    exposure = exposureValue,
-                    onExposureChange = { exposureValue = it },
-                    curvesColorChannel = curvesColorChannel,
-                    onCurvesColorChannelChange = { curvesColorChannel = it },
-                    blurMode = blurMode,
-                    onBlurModeChange = { blurMode = it },
-                    onCancel = {
-                        smoothSkinValue = 0f
-                        enhanceValue = 0f
-                        exposureValue = 0f
-                        blurMode = "Откл."
-                        activeEditorMode = "none"
-                    },
-                    onDone = {
-                        activeEditorMode = "none"
-                        Toast.makeText(context, "Настройки сохранены", Toast.LENGTH_SHORT).show()
-                    }
-                )
-            }
-
-            // ==========================================
-            // STICKER / EMOJI PICKER SHEET
-            // ==========================================
-            if (showStickerSheet) {
-                TelegramStickerPickerSheet(
-                    onDismiss = { showStickerSheet = false },
-                    onStickerSelected = { emojiStr ->
-                        placedStickers.add(
-                            PlacedSticker(
-                                id = UUID.randomUUID().toString(),
-                                content = emojiStr,
-                                offset = Offset(250f, 350f)
-                            )
-                        )
-                        showStickerSheet = false
-                        Toast.makeText(context, "Стикер добавлен на фото", Toast.LENGTH_SHORT).show()
-                    }
-                )
             }
 
             // ==========================================
@@ -845,35 +1367,53 @@ fun LightboxImageViewerDialog(
             }
 
             // ==========================================
-            // DELETE CONFIRMATION DIALOG
+            // DELETE CONFIRMATION DIALOG (Screenshot 142712)
             // ==========================================
             if (showDeleteConfirmDialog) {
                 AlertDialog(
                     onDismissRequest = { showDeleteConfirmDialog = false },
-                    title = { Text("Удалить фото?") },
-                    text = { Text("Вы действительно хотите удалить это медиасообщение?") },
+                    containerColor = Color(0xFF1F222A),
+                    shape = RoundedCornerShape(22.dp),
+                    title = {
+                        Text(
+                            text = "Удалить фотографию",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Вы точно хотите удалить эту фотографию у всех?",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 15.sp
+                        )
+                    },
                     confirmButton = {
                         TextButton(onClick = {
                             showDeleteConfirmDialog = false
                             onDelete?.invoke(currentItem)
-                            onDismiss()
+                            safeDismiss()
                         }) {
-                            Text("Удалить", color = Color(0xFFFF5252))
+                            Text("Удалить", color = Color(0xFFFF5252), fontWeight = FontWeight.SemiBold)
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { showDeleteConfirmDialog = false }) {
-                            Text("Отмена")
+                            Text("Отмена", color = Color(0xFF9E7BFF), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 )
             }
+
+            // ==========================================
+            // FULL PHOTO/VIDEO EDITOR DIALOG
+            // ==========================================
             if (showUnifiedEditor) {
                 val editorSources = remember(items) {
                     items.map { item ->
                         MediaSourceItem(
                             id = item.messageId,
-                            uri = android.net.Uri.parse(item.imageUrl),
+                            uri = Uri.parse(item.imageUrl),
                             displayName = item.fileName.ifBlank { "media_${item.messageId}.jpg" },
                             isVideo = item.isVideo,
                             dateAddedSec = item.timestamp / 1000L
@@ -888,6 +1428,7 @@ fun LightboxImageViewerDialog(
                     caption = unifiedCaption,
                     sendOptions = unifiedSendOptions,
                     draftMap = unifiedDraftMap,
+                    initialMainTab = requestedEditorMainTab,
                     onCaptionChanged = { unifiedCaption = it },
                     onToggleSelectItem = { src ->
                         if (unifiedSelectedIds.contains(src.id)) {
@@ -898,9 +1439,10 @@ fun LightboxImageViewerDialog(
                     },
                     onSendBatch = { payloads, options ->
                         showUnifiedEditor = false
+                        isQuickEditToolbarVisible = false
                         if (onSendEditedMedia != null) {
                             onSendEditedMedia(payloads, options)
-                            onDismiss()
+                            safeDismiss()
                         } else {
                             Toast.makeText(context, "Медиа отредактировано", Toast.LENGTH_SHORT).show()
                         }
@@ -912,18 +1454,69 @@ fun LightboxImageViewerDialog(
     }
 }
 
+private fun forwardAvatarColor(index: Int): Color {
+    val palette = listOf(
+        Color(0xFFE59A45),
+        Color(0xFF42A5F5),
+        Color(0xFF7E57C2),
+        Color(0xFF26A69A),
+        Color(0xFFEF5350),
+        Color(0xFF5C6BC0),
+        Color(0xFFEC407A),
+        Color(0xFF66BB6A)
+    )
+    return palette[index % palette.size]
+}
+
+@Composable
+private fun SubjectCutoutGuideOverlay(
+    isScanning: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "cutout_marquee")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 48f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "dash_phase"
+    )
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val rx = w * 0.14f
+        val ry = h * 0.18f
+        val rw = w * 0.72f
+        val rh = h * 0.60f
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = if (isScanning) 0.95f else 0.72f),
+                    Color(0xFF9E7BFF).copy(alpha = if (isScanning) 0.95f else 0.78f),
+                    Color(0xFF38BDF8).copy(alpha = if (isScanning) 0.95f else 0.72f)
+                )
+            ),
+            topLeft = Offset(rx, ry),
+            size = Size(rw, rh),
+            cornerRadius = CornerRadius(44.dp.toPx(), 44.dp.toPx()),
+            style = Stroke(
+                width = (if (isScanning) 3.dp else 2.dp).toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 14f), phase)
+            )
+        )
+    }
+}
+
 /**
  * Individual Zoomable Image Page supporting pinch-to-zoom, pan, double-tap toggle zoom,
- * and vertical swipe-to-dismiss gesture with photo tuning effects applied.
+ * vertical swipe-to-dismiss gesture, and loading/error resilience so photos never appear as blank black screens.
  */
 @Composable
 private fun ZoomableImagePage(
     mediaItem: LightboxMediaItem,
     isCurrentPage: Boolean,
-    rotationAngle: Float = 0f,
-    smoothSkin: Float = 0f,
-    exposure: Float = 0f,
-    blurMode: String = "Откл.",
     onToggleControls: () -> Unit,
     onDismiss: () -> Unit,
     onZoomScaleChanged: (Float) -> Unit
@@ -934,6 +1527,9 @@ private fun ZoomableImagePage(
     val scale = remember { Animatable(1f) }
     val offset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     val dismissOffsetY = remember { Animatable(0f) }
+
+    var isImageLoading by remember(mediaItem.imageUrl) { mutableStateOf(!mediaItem.isVideo) }
+    var isImageFailed by remember(mediaItem.imageUrl) { mutableStateOf(false) }
 
     LaunchedEffect(isCurrentPage) {
         if (!isCurrentPage) {
@@ -956,9 +1552,7 @@ private fun ZoomableImagePage(
             .fillMaxSize()
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = {
-                        onToggleControls()
-                    },
+                    onTap = { onToggleControls() },
                     onDoubleTap = { tapOffset ->
                         coroutineScope.launch {
                             if (scale.value > 1.2f) {
@@ -969,15 +1563,12 @@ private fun ZoomableImagePage(
                                 val center = Offset(size.width / 2f, size.height / 2f)
                                 val targetOffsetX = (center.x - tapOffset.x) * (targetScale - 1f)
                                 val targetOffsetY = (center.y - tapOffset.y) * (targetScale - 1f)
-                                
                                 val maxOffsetX = (size.width * (targetScale - 1f)) / 2f
                                 val maxOffsetY = (size.height * (targetScale - 1f)) / 2f
-
                                 val clampedOffset = Offset(
                                     x = targetOffsetX.coerceIn(-maxOffsetX, maxOffsetX),
                                     y = targetOffsetY.coerceIn(-maxOffsetY, maxOffsetY)
                                 )
-
                                 launch { scale.animateTo(targetScale, spring(dampingRatio = 0.8f, stiffness = 400f)) }
                                 launch { offset.animateTo(clampedOffset, spring(dampingRatio = 0.8f, stiffness = 400f)) }
                             }
@@ -986,7 +1577,7 @@ private fun ZoomableImagePage(
                 )
             }
             .pointerInput(Unit) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
+                detectTransformGestures { _, pan, zoom, _ ->
                     coroutineScope.launch {
                         val newScale = (scale.value * zoom).coerceIn(minScale, maxScale)
                         scale.snapTo(newScale)
@@ -994,15 +1585,12 @@ private fun ZoomableImagePage(
                         if (newScale > 1.02f) {
                             val maxOffsetX = (size.width * (newScale - 1f)) / 2f
                             val maxOffsetY = (size.height * (newScale - 1f)) / 2f
-
                             val newOffsetX = (offset.value.x + pan.x * newScale).coerceIn(-maxOffsetX, maxOffsetX)
                             val newOffsetY = (offset.value.y + pan.y * newScale).coerceIn(-maxOffsetY, maxOffsetY)
-
                             offset.snapTo(Offset(newOffsetX, newOffsetY))
                         } else {
                             val newDismissY = dismissOffsetY.value + pan.y
                             dismissOffsetY.snapTo(newDismissY)
-
                             if (abs(newDismissY) > 220f) {
                                 onDismiss()
                             }
@@ -1017,9 +1605,7 @@ private fun ZoomableImagePage(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    alpha = backgroundAlpha
-                },
+                .graphicsLayer { alpha = backgroundAlpha },
             contentAlignment = Alignment.Center
         ) {
             if (mediaItem.isVideo) {
@@ -1036,7 +1622,6 @@ private fun ZoomableImagePage(
                         .graphicsLayer {
                             scaleX = scale.value
                             scaleY = scale.value
-                            rotationZ = rotationAngle
                         },
                     autoPlay = isCurrentPage,
                     isLooping = true,
@@ -1051,6 +1636,23 @@ private fun ZoomableImagePage(
                         .allowHardware(false)
                         .build(),
                     contentDescription = mediaItem.caption.ifBlank { "Shared photo" },
+                    onState = { state ->
+                        when (state) {
+                            is AsyncImagePainter.State.Loading -> {
+                                isImageLoading = true
+                                isImageFailed = false
+                            }
+                            is AsyncImagePainter.State.Success -> {
+                                isImageLoading = false
+                                isImageFailed = false
+                            }
+                            is AsyncImagePainter.State.Error -> {
+                                isImageLoading = false
+                                isImageFailed = true
+                            }
+                            else -> Unit
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .offset {
@@ -1062,801 +1664,146 @@ private fun ZoomableImagePage(
                         .graphicsLayer {
                             scaleX = scale.value
                             scaleY = scale.value
-                            rotationZ = rotationAngle
                         },
                     contentScale = ContentScale.Fit
                 )
-            }
 
-            // Tilt-shift blur guide overlay if active
-            if (blurMode == "Линейное") {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val y1 = size.height * 0.35f
-                    val y2 = size.height * 0.65f
-                    val pathEffect = PathEffect.dashPathEffect(floatArrayOf(20f, 15f), 0f)
-                    drawLine(Color.White.copy(alpha = 0.8f), Offset(0f, y1), Offset(size.width, y1), strokeWidth = 3f, pathEffect = pathEffect)
-                    drawLine(Color.White.copy(alpha = 0.8f), Offset(0f, y2), Offset(size.width, y2), strokeWidth = 3f, pathEffect = pathEffect)
-                }
-            } else if (blurMode == "Радиальное") {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val radius = size.width * 0.35f
-                    val pathEffect = PathEffect.dashPathEffect(floatArrayOf(20f, 15f), 0f)
-                    drawCircle(Color.White.copy(alpha = 0.8f), radius = radius, center = center, style = Stroke(width = 3f, pathEffect = pathEffect))
-                }
-            }
-        }
-    }
-}
-
-/**
- * 1. CROP & ROTATE TOOLBAR (Telegram style)
- */
-@Composable
-private fun CropEditorBottomBar(
-    rotationAngle: Float,
-    onAngleChange: (Float) -> Unit,
-    selectedAspectRatio: String,
-    onAspectRatioSelected: (String) -> Unit,
-    onCancel: () -> Unit,
-    onDone: () -> Unit
-) {
-    Surface(
-        color = Color(0xFF181818),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .padding(bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Cut object button (Вырезать объект)
-            OutlinedButton(
-                onClick = { /* AI object cutout simulation */ },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.padding(bottom = 12.dp)
-            ) {
-                Icon(Icons.Outlined.ContentCut, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Вырезать объект", fontSize = 13.sp)
-            }
-
-            // Angle degree text & slider
-            Text(
-                text = "${String.format(Locale.US, "%.1f", rotationAngle)}°",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
-
-            Slider(
-                value = rotationAngle,
-                onValueChange = onAngleChange,
-                valueRange = -45f..45f,
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color(0xFF3390EC),
-                    inactiveTrackColor = Color.DarkGray
-                ),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-            )
-
-            // Aspect Ratio Presets
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 8.dp)
-            ) {
-                val aspectRatios = listOf("Оригинал", "1:1", "4:3", "16:9", "3:4", "9:16")
-                aspectRatios.forEach { ratio ->
-                    val isSelected = selectedAspectRatio == ratio
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) Color(0xFF3390EC) else Color(0xFF2C2C2C),
-                        modifier = Modifier.clickable { onAspectRatioSelected(ratio) }
-                    ) {
-                        Text(
-                            text = ratio,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            // Action Buttons (ОТМЕНА / ГОТОВО)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onCancel) {
-                    Text("ОТМЕНА", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-                TextButton(onClick = onDone) {
-                    Text("ГОТОВО", color = Color(0xFF3390EC), fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-/**
- * 2. DRAW & MARKUP EDITOR OVERLAY (Telegram style)
- */
-@Composable
-private fun DrawEditorOverlay(
-    currentColor: Color,
-    onColorSelected: (Color) -> Unit,
-    brushSize: Float,
-    onBrushSizeSelected: (Float) -> Unit,
-    onAddPath: (DrawPath) -> Unit,
-    onClearAll: () -> Unit,
-    onCancel: () -> Unit,
-    onDone: () -> Unit
-) {
-    val currentPoints = remember { mutableStateListOf<Offset>() }
-    var showShapeMenu by remember { mutableStateOf(false) }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Drawing touch surface
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            currentPoints.clear()
-                            currentPoints.add(offset)
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            currentPoints.add(change.position)
-                        },
-                        onDragEnd = {
-                            if (currentPoints.isNotEmpty()) {
-                                onAddPath(
-                                    DrawPath(
-                                        points = currentPoints.toList(),
-                                        color = currentColor,
-                                        strokeWidth = brushSize
-                                    )
-                                )
-                                currentPoints.clear()
-                            }
-                        }
+                if (isImageLoading) {
+                    CircularProgressIndicator(
+                        color = Color.White.copy(alpha = 0.85f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(36.dp)
                     )
-                }
-        ) {
-            if (currentPoints.size > 1) {
-                val path = Path().apply {
-                    moveTo(currentPoints.first().x, currentPoints.first().y)
-                    for (i in 1 until currentPoints.size) {
-                        lineTo(currentPoints[i].x, currentPoints[i].y)
-                    }
-                }
-                drawPath(
-                    path,
-                    color = currentColor,
-                    style = Stroke(width = brushSize, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
-        }
-
-        // Top bar: Очистить всё
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.End
-        ) {
-            Button(
-                onClick = onClearAll,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.Black.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("Очистить всё", color = Color.White, fontSize = 13.sp)
-            }
-        }
-
-        // Bottom drawing tools panel
-        Surface(
-            color = Color(0xFF181818),
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(12.dp)
-                    .padding(bottom = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Color Palette dots
-                val paletteColors = listOf(
-                    Color(0xFFFFFFFF),
-                    Color(0xFF000000),
-                    Color(0xFFFFEB3B),
-                    Color(0xFFFF9800),
-                    Color(0xFFF44336),
-                    Color(0xFFE91E63),
-                    Color(0xFF9C27B0),
-                    Color(0xFF2196F3),
-                    Color(0xFF00BCD4),
-                    Color(0xFF4CAF50)
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                ) {
-                    paletteColors.forEach { col ->
-                        val isSelected = currentColor == col
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(col)
-                                .border(
-                                    if (isSelected) 3.dp else 1.dp,
-                                    if (isSelected) Color(0xFF3390EC) else Color.Gray,
-                                    CircleShape
-                                )
-                                .clickable { onColorSelected(col) }
-                        )
-                    }
-                }
-
-                // Brush thickness & shapes button
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-                ) {
-                    // Shapes dropdown
-                    Box {
-                        OutlinedButton(
-                            onClick = { showShapeMenu = true },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                        ) {
-                            Icon(Icons.Filled.Category, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Фигуры", fontSize = 12.sp)
-                        }
-
-                        DropdownMenu(
-                            expanded = showShapeMenu,
-                            onDismissRequest = { showShapeMenu = false },
-                            modifier = Modifier.background(Color(0xFF222222))
-                        ) {
-                            listOf("Круг", "Прямоугольник", "Звезда", "Облако", "Стрелка").forEach { shape ->
-                                DropdownMenuItem(
-                                    text = { Text(shape, color = Color.White) },
-                                    onClick = {
-                                        showShapeMenu = false
-                                        // Shape stamp demo
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // Brush sizes (3 presets)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(4f, 8f, 16f, 24f).forEach { sz ->
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(if (brushSize == sz) Color(0xFF3390EC) else Color(0xFF2A2A2A))
-                                    .clickable { onBrushSizeSelected(sz) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size((sz / 2).dp.coerceIn(4.dp, 16.dp))
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // Bottom Action buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onCancel) {
-                        Text("ОТМЕНА", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    TextButton(onClick = onDone) {
-                        Text("ГОТОВО", color = Color(0xFF3390EC), fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 4. TEXT OVERLAY EDITOR (Telegram style with font selector)
- */
-@Composable
-private fun TextEditorOverlay(
-    text: String,
-    onTextChange: (String) -> Unit,
-    selectedFont: String,
-    onFontSelected: (String) -> Unit,
-    textColor: Color,
-    onColorSelected: (Color) -> Unit,
-    isFilledBg: Boolean,
-    onToggleFilledBg: () -> Unit,
-    onCancel: () -> Unit,
-    onDone: () -> Unit
-) {
-    var showFontDropdown by remember { mutableStateOf(false) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.75f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Top action buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onCancel) {
-                    Icon(Icons.Filled.Close, contentDescription = "Закрыть", tint = Color.White)
-                }
-
-                // Font family picker pill (Mono-serif, Roboto, Serif, etc.)
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF333333),
-                        modifier = Modifier.clickable { showFontDropdown = true }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(selectedFont, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = Color.White)
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = showFontDropdown,
-                        onDismissRequest = { showFontDropdown = false },
-                        modifier = Modifier.background(Color(0xFF222222))
-                    ) {
-                        val telegramFonts = listOf(
-                            "Roboto", "Italic", "Serif", "Condensed", "Mono-serif",
-                            "Merriweather", "Dancing Script", "Carrois Gothic", "Cutive Mono", "Droid Sans"
-                        )
-                        telegramFonts.forEach { fontName ->
-                            DropdownMenuItem(
-                                text = { Text(fontName, color = Color.White) },
-                                onClick = {
-                                    onFontSelected(fontName)
-                                    showFontDropdown = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                TextButton(onClick = onDone) {
-                    Text("Готово", color = Color(0xFF3390EC), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                }
-            }
-
-            // Center Text Input Preview
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isFilledBg) Color.Black.copy(alpha = 0.7f) else Color.Transparent,
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    BasicTextField(
-                        value = text,
-                        onValueChange = onTextChange,
-                        textStyle = LocalTextStyle.current.copy(
-                            color = textColor,
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            fontFamily = getFontFamilyByName(selectedFont)
-                        ),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
-            }
-
-            // Bottom Palette & Background Mode toggle
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
-                ) {
-                    val colors = listOf(
-                        Color.White, Color.Black, Color(0xFFFFEB3B), Color(0xFFFF9800),
-                        Color(0xFFF44336), Color(0xFFE91E63), Color(0xFF9C27B0),
-                        Color(0xFF2196F3), Color(0xFF00BCD4), Color(0xFF4CAF50)
-                    )
-                    colors.forEach { c ->
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(c)
-                                .border(
-                                    if (textColor == c) 3.dp else 1.dp,
-                                    if (textColor == c) Color(0xFF3390EC) else Color.Gray,
-                                    CircleShape
-                                )
-                                .clickable { onColorSelected(c) }
-                        )
-                    }
-                }
-
-                // Background toggle button
-                OutlinedButton(
-                    onClick = onToggleFilledBg,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                ) {
-                    Icon(Icons.Filled.FormatPaint, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (isFilledBg) "Фон: Вкл" else "Фон: Выкл", fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
-/**
- * 5. ADJUSTMENTS / TUNE EDITOR (Telegram style: Sliders, RGB Curves, Tilt-Shift Blur)
- */
-@Composable
-private fun TuneEditorBottomBar(
-    subTab: String,
-    onSubTabChange: (String) -> Unit,
-    smoothSkin: Float,
-    onSmoothSkinChange: (Float) -> Unit,
-    enhance: Float,
-    onEnhanceChange: (Float) -> Unit,
-    exposure: Float,
-    onExposureChange: (Float) -> Unit,
-    curvesColorChannel: String,
-    onCurvesColorChannelChange: (String) -> Unit,
-    blurMode: String,
-    onBlurModeChange: (String) -> Unit,
-    onCancel: () -> Unit,
-    onDone: () -> Unit
-) {
-    Surface(
-        color = Color(0xFF181818),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(16.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            // Sub-mode content
-            when (subTab) {
-                "sliders" -> {
-                    Column {
-                        // 1. Smooth skin (Гладкая кожа)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Гладкая кожа", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text("${smoothSkin.roundToInt()}", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Slider(
-                            value = smoothSkin,
-                            onValueChange = onSmoothSkinChange,
-                            valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFF3390EC))
-                        )
-
-                        // 2. Enhance (Улучшение)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Улучшение", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text("${enhance.roundToInt()}", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Slider(
-                            value = enhance,
-                            onValueChange = onEnhanceChange,
-                            valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFF3390EC))
-                        )
-
-                        // 3. Exposure (Экспозиция)
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Экспозиция", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text("${exposure.roundToInt()}", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Slider(
-                            value = exposure,
-                            onValueChange = onExposureChange,
-                            valueRange = -100f..100f,
-                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color(0xFF3390EC))
-                        )
-                    }
-                }
-                "curves" -> {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        // Curves channel radio buttons: Все, Красный, Зеленый, Синий
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
-                        ) {
-                            listOf("Все", "Красный", "Зелёный", "Синий").forEach { ch ->
-                                val isSelected = curvesColorChannel == ch
-                                val chColor = when (ch) {
-                                    "Красный" -> Color.Red
-                                    "Зелёный" -> Color.Green
-                                    "Синий" -> Color.Blue
-                                    else -> Color.White
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable { onCurvesColorChannelChange(ch) }
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .border(if (isSelected) 4.dp else 2.dp, chColor, CircleShape)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(ch, color = Color.White, fontSize = 12.sp)
-                                }
-                            }
-                        }
-
-                        // Curves Graph interactive simulation
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(120.dp)
-                                .background(Color(0xFF222222), RoundedCornerShape(8.dp))
-                                .padding(8.dp)
-                        ) {
-                            val curveColor = when (curvesColorChannel) {
-                                "Красный" -> Color.Red
-                                "Зелёный" -> Color.Green
-                                "Синий" -> Color.Blue
-                                else -> Color.White
-                            }
-                            drawLine(Color.DarkGray, Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = 2f)
-                            drawCircle(curveColor, radius = 8f, center = Offset(size.width * 0.25f, size.height * 0.75f))
-                            drawCircle(curveColor, radius = 8f, center = Offset(size.width * 0.5f, size.height * 0.5f))
-                            drawCircle(curveColor, radius = 8f, center = Offset(size.width * 0.75f, size.height * 0.25f))
-                        }
-
-                        // Curve anchors labels
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                        ) {
-                            listOf("0.00", "0.25", "0.50", "0.75", "1.00").forEach { label ->
-                                Text(label, color = Color.Gray, fontSize = 10.sp)
-                            }
-                        }
-                    }
-                }
-                "blur" -> {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
-                    ) {
-                        listOf("Откл.", "Радиальное", "Линейное").forEach { mode ->
-                            val isSelected = blurMode == mode
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) Color(0xFF3390EC) else Color(0xFF2A2A2A),
-                                modifier = Modifier.clickable { onBlurModeChange(mode) }
-                            ) {
-                                Text(
-                                    text = mode,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // Sub-mode tabs row & Actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onCancel) {
-                    Text("ОТМЕНА", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-
-                // Sub-tabs icons (Sliders, Curves, Blur)
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    IconButton(onClick = { onSubTabChange("sliders") }) {
-                        Icon(
-                            Icons.Filled.Tune,
-                            contentDescription = "Sliders",
-                            tint = if (subTab == "sliders") Color(0xFF3390EC) else Color.White
-                        )
-                    }
-                    IconButton(onClick = { onSubTabChange("curves") }) {
-                        Icon(
-                            Icons.Filled.ShowChart,
-                            contentDescription = "Curves",
-                            tint = if (subTab == "curves") Color(0xFF3390EC) else Color.White
-                        )
-                    }
-                    IconButton(onClick = { onSubTabChange("blur") }) {
-                        Icon(
-                            Icons.Filled.Opacity,
-                            contentDescription = "Blur",
-                            tint = if (subTab == "blur") Color(0xFF3390EC) else Color.White
-                        )
-                    }
-                }
-
-                TextButton(onClick = onDone) {
-                    Text("ГОТОВО", color = Color(0xFF3390EC), fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-/**
- * TELEGRAM STICKER & EMOJI PICKER SHEET
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TelegramStickerPickerSheet(
-    onDismiss: () -> Unit,
-    onStickerSelected: (String) -> Unit
-) {
-    val modalBottomSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = modalBottomSheetState,
-        containerColor = Color(0xFF1E1E1E),
-        dragHandle = { BottomSheetDefaults.DragHandle(color = Color.Gray) }
-    ) {
-        var selectedTab by remember { mutableStateOf("Эмодзи") }
-        val tabs = listOf("Эмодзи", "Стикеры", "GIF")
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 360.dp, max = 500.dp)
-                .padding(16.dp)
-        ) {
-            // Tabs Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF2C2C2C), RoundedCornerShape(12.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.SpaceAround
-            ) {
-                tabs.forEach { tab ->
-                    val isSelected = selectedTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) Color(0xFF3390EC) else Color.Transparent)
-                            .clickable { selectedTab = tab }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(tab, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            when (selectedTab) {
-                "Эмодзи" -> {
-                    val emojis = listOf(
-                        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣",
-                        "🥲", "🥹", "😊", "😇", "🙂", "🙃", "😉", "😌",
-                        "😍", "🥰", "😘", "😗", "😙", "😚", "😋", "😛",
-                        "😎", "🤓", "🧐", "🤠", "🥳", "🥸", "😎", "🤩",
-                        "❤️", "🔥", "✨", "💯", "🎉", "👍", "👏", "🚀"
-                    )
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(7),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                } else if (isImageFailed) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().weight(1f)
+                        modifier = Modifier.padding(24.dp)
                     ) {
-                        items(emojis.size) { idx ->
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF2A2A2A))
-                                    .clickable { onStickerSelected(emojis[idx]) },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(emojis[idx], fontSize = 24.sp)
-                            }
-                        }
-                    }
-                }
-                "Стикеры" -> {
-                    val stickers = listOf("🐶", "🐱", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵")
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth().weight(1f)
-                    ) {
-                        items(stickers.size) { idx ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF2A2A2A),
-                                modifier = Modifier
-                                    .height(70.dp)
-                                    .clickable { onStickerSelected(stickers[idx]) }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(stickers[idx], fontSize = 36.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Text("GIF анимации", color = Color.Gray)
+                        Icon(
+                            Icons.Filled.BrokenImage,
+                            contentDescription = "Не удалось загрузить фото",
+                            tint = Color.White.copy(alpha = 0.6f),
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Text(
+                            text = "Не удалось загрузить изображение",
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }
         }
     }
+}
+
+private suspend fun openImageInputStream(context: Context, imageUrl: String): InputStream? = withContext(Dispatchers.IO) {
+    runCatching {
+        when {
+            imageUrl.startsWith("http://") || imageUrl.startsWith("https://") -> {
+                URL(imageUrl).openStream()
+            }
+            imageUrl.startsWith("/") -> {
+                val f = File(imageUrl)
+                if (f.exists()) FileInputStream(f) else null
+            }
+            else -> {
+                val parsed = Uri.parse(imageUrl)
+                if (parsed.scheme == "file") {
+                    val f = File(parsed.path.orEmpty())
+                    if (f.exists()) FileInputStream(f) else null
+                } else {
+                    context.contentResolver.openInputStream(parsed)
+                }
+            }
+        }
+    }.getOrNull()
+}
+
+private suspend fun savePhotoToDeviceGallery(
+    context: Context,
+    imageUrl: String,
+    fileName: String
+): Boolean = withContext(Dispatchers.IO) {
+    val cleanBaseName = fileName.substringBeforeLast(".").ifBlank { "KuoteX_${System.currentTimeMillis()}" }
+    val exportName = "${cleanBaseName}_${System.currentTimeMillis()}.jpg"
+    val resolver = context.contentResolver
+
+    runCatching {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, exportName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KuoteX")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@withContext false
+
+        val copied = openImageInputStream(context, imageUrl)?.use { input ->
+            resolver.openOutputStream(uri)?.use { output ->
+                input.copyTo(output)
+                output.flush()
+                true
+            } ?: false
+        } ?: false
+
+        if (!copied) {
+            resolver.delete(uri, null, null)
+            return@withContext false
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val done = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+private suspend fun sharePhotoViaFileProvider(
+    context: Context,
+    imageUrl: String,
+    caption: String
+) {
+    val shareFile = withContext(Dispatchers.IO) {
+        runCatching {
+            val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+            val outFile = File(shareDir, "share_${System.currentTimeMillis()}.jpg")
+            openImageInputStream(context, imageUrl)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+            if (outFile.exists() && outFile.length() > 0L) outFile else null
+        }.getOrNull()
+    }
+
+    val sendIntent = if (shareFile != null) {
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.provider", shareFile)
+        }.getOrNull()
+        if (contentUri != null) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/*"
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else null
+    } else null
+
+    val finalIntent = sendIntent ?: Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, caption.ifBlank { imageUrl })
+    }
+    context.startActivity(Intent.createChooser(finalIntent, "Поделиться фото"))
 }
 
 /**
@@ -1871,10 +1818,11 @@ private fun SharedMediaGallerySheet(
     onItemClick: (LightboxMediaItem) -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf("Общие материалы") }
-    var gridColumns by remember { mutableIntStateOf(3) }
+    var gridColumns by remember { mutableStateOf(3) }
     var showGalleryMenu by remember { mutableStateOf(false) }
     var showCalendarView by remember { mutableStateOf(false) }
     var showStoriesArchive by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     val filteredItems = remember(items, selectedFilter) {
         when (selectedFilter) {
@@ -1893,7 +1841,6 @@ private fun SharedMediaGallerySheet(
             modifier = Modifier.fillMaxSize()
         ) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                // Top App Bar
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1927,7 +1874,6 @@ private fun SharedMediaGallerySheet(
                         }
                     }
 
-                    // 3-Dots Gallery Menu
                     Box {
                         IconButton(onClick = { showGalleryMenu = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Опции", tint = Color.White)
@@ -1975,7 +1921,6 @@ private fun SharedMediaGallerySheet(
                 }
 
                 if (showStoriesArchive) {
-                    // Telegram Stories Archive screen
                     Column(
                         modifier = Modifier.fillMaxSize().padding(32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2004,21 +1949,10 @@ private fun SharedMediaGallerySheet(
                             color = Color.Gray,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(Modifier.height(24.dp))
-                        Button(
-                            onClick = { /* Add story */ },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE91E63)),
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Icon(Icons.Filled.PhotoCamera, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Добавить", fontWeight = FontWeight.Bold)
-                        }
                     }
                 } else if (showCalendarView) {
-                    // Telegram Media Calendar View
                     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                        Text("Август 2026", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp))
+                        Text("Календарь медиа", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp))
                         val days = (1..31).toList()
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(7),
@@ -2027,22 +1961,23 @@ private fun SharedMediaGallerySheet(
                         ) {
                             items(days.size) { idx ->
                                 val day = days[idx]
-                                val hasPhoto = day == 28 || day == 26
+                                val linkedItem = items.getOrNull(idx)
                                 Box(
                                     modifier = Modifier
                                         .aspectRatio(1f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(if (hasPhoto) Color(0xFF3390EC).copy(alpha = 0.3f) else Color.Transparent)
-                                        .clickable {
-                                            if (hasPhoto && items.isNotEmpty()) {
-                                                onItemClick(items.first())
-                                            }
+                                        .background(if (linkedItem != null) Color(0xFF3390EC).copy(alpha = 0.25f) else Color.Transparent)
+                                        .clickable(enabled = linkedItem != null) {
+                                            linkedItem?.let { onItemClick(it) }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (hasPhoto && items.isNotEmpty()) {
+                                    if (linkedItem != null) {
                                         AsyncImage(
-                                            model = items.first().imageUrl,
+                                            model = ImageRequest.Builder(context)
+                                                .data(linkedItem.imageUrl)
+                                                .allowHardware(false)
+                                                .build(),
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
@@ -2050,15 +1985,14 @@ private fun SharedMediaGallerySheet(
                                     }
                                     Text(
                                         text = "$day",
-                                        color = if (hasPhoto) Color.White else Color.Gray,
-                                        fontWeight = if (hasPhoto) FontWeight.Bold else FontWeight.Normal
+                                        color = if (linkedItem != null) Color.White else Color.Gray,
+                                        fontWeight = if (linkedItem != null) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
                             }
                         }
                     }
                 } else {
-                    // Segmented Filter Chips
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2083,14 +2017,13 @@ private fun SharedMediaGallerySheet(
                         }
                     }
 
-                    // Media Grid
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(gridColumns),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp)
                     ) {
-                        itemsIndexed(filteredItems) { idx, item ->
+                        itemsIndexed(filteredItems) { _, item ->
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1f)
@@ -2098,7 +2031,10 @@ private fun SharedMediaGallerySheet(
                                     .clickable { onItemClick(item) }
                             ) {
                                 AsyncImage(
-                                    model = item.imageUrl,
+                                    model = ImageRequest.Builder(context)
+                                        .data(item.imageUrl)
+                                        .allowHardware(false)
+                                        .build(),
                                     contentDescription = item.caption,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -2126,18 +2062,5 @@ private fun SharedMediaGallerySheet(
                 }
             }
         }
-    }
-}
-
-/**
- * Helper to retrieve Compose FontFamily from font name.
- */
-private fun getFontFamilyByName(name: String): FontFamily {
-    return when (name) {
-        "Mono-serif", "Cutive Mono" -> FontFamily.Monospace
-        "Serif", "Merriweather" -> FontFamily.Serif
-        "Condensed" -> FontFamily.Default
-        "Italic", "Dancing Script" -> FontFamily.Cursive
-        else -> FontFamily.Default
     }
 }

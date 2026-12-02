@@ -365,11 +365,39 @@ object ImageCompressionManager {
     }
 
     private fun createTempCacheFile(context: Context, fileName: String): File {
-        val cacheDir = File(context.cacheDir, "compressed_uploads").apply {
+        val mediaDir = File(context.filesDir, "compressed_uploads").apply {
             if (!exists()) mkdirs()
         }
         val safeName = fileName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
-        return File(cacheDir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}_$safeName")
+        return File(mediaDir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}_$safeName")
+    }
+
+    suspend fun persistContentUriIfNeeded(
+        context: Context,
+        sourceUri: Uri,
+        subDir: String = "sent_media",
+        preferredName: String = "media_${System.currentTimeMillis()}"
+    ): Uri = withContext(Dispatchers.IO) {
+        if (sourceUri.scheme.equals("file", ignoreCase = true)) {
+            return@withContext sourceUri
+        }
+        if (!sourceUri.scheme.equals("content", ignoreCase = true)) {
+            return@withContext sourceUri
+        }
+        runCatching {
+            val dir = File(context.applicationContext.filesDir, subDir).apply {
+                if (!exists()) mkdirs()
+            }
+            val safeName = preferredName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
+            val destFile = File(dir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}_$safeName")
+            context.applicationContext.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            } ?: return@withContext sourceUri
+            if (destFile.exists() && destFile.length() > 0L) Uri.fromFile(destFile) else sourceUri
+        }.getOrDefault(sourceUri)
     }
 
     private fun logCompressionMetrics(result: ImageCompressionResult) {

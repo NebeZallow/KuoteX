@@ -141,4 +141,115 @@ class MediaEditorModelsTest {
         val metaLine = MediaEditorMath.formatMediaMetadataLine(draft, BatchSendOptions())
         assertTrue(metaLine.startsWith("1280x720, 0:30, ~"))
     }
+
+    @Test
+    fun resolveBestMediaUri_prefersExistingLocalUriOverSyntheticBucketUrl() {
+        val tempFile = java.io.File.createTempFile("kuotex_test_", ".jpg")
+        try {
+            tempFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+            val localUri = android.net.Uri.fromFile(tempFile).toString()
+            val syntheticRemote = "https://firebasestorage.googleapis.com/v0/b/neon-messenger.appspot.com/o/photos%2Ftest.jpg"
+            val docJson = org.json.JSONObject().apply {
+                put("uri", syntheticRemote)
+                put("localUri", localUri)
+                put("mimeType", "image/jpeg")
+                put("groupId", "album_1")
+            }.toString()
+
+            val resolved = com.example.ui.components.resolveBestMediaUri(syntheticRemote, docJson)
+            assertEquals(localUri, resolved)
+
+            val msg = com.example.ui.Message(
+                id = "m1",
+                senderId = "u1",
+                text = "",
+                mediaPath = syntheticRemote,
+                mediaType = "image",
+                documentData = docJson
+            )
+            val lightboxItem = com.example.ui.components.extractLightboxMediaItem(msg, "Alex", isMe = true)
+            assertEquals(localUri, lightboxItem?.imageUrl)
+            assertEquals("album_1", lightboxItem?.groupId)
+
+            val replyMeta = com.example.ui.components.extractReplyMediaMeta(msg)
+            assertEquals(localUri, replyMeta?.thumbUrl)
+            assertEquals("Альбом", replyMeta?.summaryLabel)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun groupChatMessagesIntoEntries_groupsConsecutiveAlbumItemsWithCapTen() {
+        fun photoMsg(id: String, groupId: String? = null): com.example.ui.Message {
+            val doc = org.json.JSONObject().apply {
+                put("uri", "file:///tmp/$id.jpg")
+                put("mimeType", "image/jpeg")
+                if (!groupId.isNullOrBlank()) put("groupId", groupId)
+            }.toString()
+            return com.example.ui.Message(
+                id = id,
+                senderId = "u1",
+                text = "",
+                mediaPath = "file:///tmp/$id.jpg",
+                mediaType = "image",
+                documentData = doc
+            )
+        }
+
+        val list = buildList {
+            add(com.example.ui.Message(id = "txt0", senderId = "u1", text = "Hello"))
+            repeat(12) { idx -> add(photoMsg("alb_${idx}", "g_abc")) }
+            add(photoMsg("single_g", "g_single"))
+            add(photoMsg("plain"))
+        }
+
+        val entries = com.example.ui.groupChatMessagesIntoEntries(list)
+        assertEquals(5, entries.size)
+        assertTrue(entries[0] is com.example.ui.ChatTimelineEntry.Single)
+        val firstAlbum = entries[1] as com.example.ui.ChatTimelineEntry.Album
+        assertEquals(10, firstAlbum.messages.size)
+        val secondAlbum = entries[2] as com.example.ui.ChatTimelineEntry.Album
+        assertEquals(2, secondAlbum.messages.size)
+        assertTrue(entries[3] is com.example.ui.ChatTimelineEntry.Single)
+        assertTrue(entries[4] is com.example.ui.ChatTimelineEntry.Single)
+    }
+
+    @Test
+    fun extendedMediaTuneState_tracksFadeGrainSharpenAndTint() {
+        val neutral = MediaTuneState()
+        assertFalse(neutral.isModified)
+
+        val faded = MediaTuneState(fade = 40f)
+        assertTrue(faded.isModified)
+        val fadedMatrix = MediaEditorMath.buildTuneColorMatrixValues(faded)
+        assertTrue(fadedMatrix[4] > 0f)
+
+        val tinted = MediaTuneState(shadowsTintColor = 0xFF3E8CFF.toInt(), grain = 25f, sharpen = 30f)
+        assertTrue(tinted.isModified)
+    }
+
+    @Test
+    fun customImageSticker_roundTripsImagePathThroughDocumentJson() {
+        val sticker = com.example.ui.media.StickerItem(
+            id = "cutout_1",
+            emoji = "✨",
+            label = "Мой стикер",
+            tags = listOf("стикер"),
+            bgColorHex = 0xFF000000L,
+            accentColorHex = 0xFF8B5CF6L,
+            isAnimated = false,
+            imagePath = "/data/user/0/com.example/files/custom_stickers/sticker_1.png"
+        )
+        val json = com.example.ui.media.MediaExpressionManager.buildStickerDocumentData("custom", sticker)
+        val msg = com.example.ui.Message(
+            id = "s1",
+            senderId = "u1",
+            text = "✨",
+            mediaType = "sticker",
+            documentData = json
+        )
+        val parsed = com.example.ui.media.MediaExpressionManager.parseStickerFromMessage(msg)
+        assertEquals("/data/user/0/com.example/files/custom_stickers/sticker_1.png", parsed?.imagePath)
+    }
 }
