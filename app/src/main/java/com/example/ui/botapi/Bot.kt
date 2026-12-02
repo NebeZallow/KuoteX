@@ -1,6 +1,5 @@
 package com.example.ui.botapi
 
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import com.example.ui.Message
@@ -24,12 +23,12 @@ interface Bot {
     /** 
      * Called when the bot is added to a group or channel.
      */
-    suspend fun onJoinedGroup(chat: Chat, repository: MessengerRepository, signalProtocolManager: SignalProtocolManager) {}
+    suspend fun onJoinedGroup(chat: Chat, repository: MessengerRepository) {}
 
     /** 
      * Called when the bot is removed from a group or channel.
      */
-    suspend fun onLeftGroup(chat: Chat, repository: MessengerRepository, signalProtocolManager: SignalProtocolManager) {}
+    suspend fun onLeftGroup(chat: Chat, repository: MessengerRepository) {}
 
 
     /**
@@ -37,21 +36,18 @@ interface Bot {
      * @param messageText The plaintext message received.
      * @param chat The chat where the message was received.
      * @param repository The repository to access and save messages.
-     * @param signalProtocolManager Used for encrypting outgoing messages.
      */
     suspend fun onCallbackQuery(
         callbackData: String,
         messageId: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {}
 
     suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     )
 
     /**
@@ -61,20 +57,14 @@ interface Bot {
     suspend fun sendReply(
         text: String,
         chatId: String,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val sanitizedText = MessageSanitizer.sanitize(text)
-        val encryptedReply = try {
-            signalProtocolManager.encryptMessage(sanitizedText, sessionId = chatId)
-        } catch (_: java.security.GeneralSecurityException) {
-            return
-        }
         val replyMsg = Message(
             id = UUID.randomUUID().toString(),
             chatId = chatId,
             senderId = "bot_$id",
-            text = encryptedReply,
+            text = sanitizedText,
             timestamp = System.currentTimeMillis()
         )
         repository.insertMessageAndUpdateChat(replyMsg, sanitizedText, name)

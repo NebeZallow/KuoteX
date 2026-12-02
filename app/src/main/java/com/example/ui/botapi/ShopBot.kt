@@ -1,7 +1,6 @@
 package com.example.ui.botapi
 
 import com.example.botapi.*
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import java.util.UUID
@@ -23,11 +22,10 @@ class ShopBot : Bot {
     override suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         if (messageText == "/start") {
-            sendReply("Welcome to the shop! Use /buy to get a test item.", chat.id, repository, signalProtocolManager)
+            sendReply("Welcome to the shop! Use /buy to get a test item.", chat.id, repository)
         } else if (messageText == "/buy") {
             // Send an invoice
             val markup = InlineKeyboardMarkup(
@@ -48,7 +46,7 @@ class ShopBot : Bot {
             )
             val invoiceText = "🧾 Invoice: ${invoice.title}\n\n${invoice.description}\n\nPrice: $10.00"
             
-            sendReplyWithMarkup(invoiceText, jsonMarkup, chat.id, repository, signalProtocolManager)
+            sendReplyWithMarkup(invoiceText, jsonMarkup, chat.id, repository)
             
             // Log pending transaction
             val transaction = PaymentTransaction(
@@ -63,7 +61,7 @@ class ShopBot : Bot {
             repository.insertPaymentTransaction(transaction)
             
         } else {
-            sendReply("Unknown command.", chat.id, repository, signalProtocolManager)
+            sendReply("Unknown command.", chat.id, repository)
         }
     }
 
@@ -71,8 +69,7 @@ class ShopBot : Bot {
         callbackData: String,
         messageId: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         if (callbackData == "pay_1000") {
             // Simulate PreCheckoutQuery / Answer
@@ -84,7 +81,7 @@ class ShopBot : Bot {
                 repository.updatePaymentTransactionStatus(pendingTx.id, "completed")
             }
             
-            sendReply("Payment successful! Thank you for purchasing Test Product.", chat.id, repository, signalProtocolManager)
+            sendReply("Payment successful! Thank you for purchasing Test Product.", chat.id, repository)
         }
     }
     
@@ -92,20 +89,14 @@ class ShopBot : Bot {
         text: String,
         jsonMarkup: String,
         chatId: String,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val sanitizedText = com.example.utils.MessageSanitizer.sanitize(text)
-        val encryptedReply = try {
-            signalProtocolManager.encryptMessage(sanitizedText, sessionId = chatId)
-        } catch (_: java.security.GeneralSecurityException) {
-            return
-        }
         val replyMsg = com.example.ui.Message(
             id = UUID.randomUUID().toString(),
             chatId = chatId,
             senderId = "bot_$id",
-            text = encryptedReply,
+            text = sanitizedText,
             buttonsData = jsonMarkup,
             timestamp = System.currentTimeMillis()
         )

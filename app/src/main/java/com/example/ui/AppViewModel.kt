@@ -13,7 +13,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.InboundEvent
 import androidx.compose.ui.graphics.Color
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.data.folders.ChatFolder
 
@@ -92,7 +91,7 @@ data class Message(
     val senderId: String,
     val text: String,
     val audioPath: String? = null,
-    val isE2EEncrypted: Boolean = true,
+    val isE2EEncrypted: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
     val reaction: String? = null,
     val expiresAt: Long? = null,
@@ -285,15 +284,6 @@ data class DatabaseSearchResults(
         get() = users.isEmpty() && channels.isEmpty() && groups.isEmpty() && bots.isEmpty()
 }
 
-data class E2EChatSecurityInfo(
-    val peerId: String?,
-    val peerTitle: String,
-    val hasSession: Boolean,
-    val identityKeyChanged: Boolean,
-    val safetyNumber: String?,
-    val isRemotePeer: Boolean
-)
-
 class AppViewModel(
     val repository: MessengerRepository,
     val userPrefs: com.example.data.UserPreferencesRepository,
@@ -326,23 +316,6 @@ class AppViewModel(
         _searchQuery.value = query
     }
 
-    private val signalProtocolManager: SignalProtocolManager by lazy {
-        val ctx = try {
-            com.example.di.Injector.get().context
-        } catch (_: Throwable) {
-            null
-        }
-        SignalProtocolManager(context = ctx)
-    }
-
-    private val e2eKeyExchangeRepository: com.example.crypto.E2EKeyExchangeRepository by lazy {
-        try {
-            com.example.di.Injector.get().e2eKeyExchangeRepository
-        } catch (_: Throwable) {
-            com.example.crypto.E2EKeyExchangeRepository(signalProtocolManager)
-        }
-    }
-
     private val firestoreChatRepository: com.example.data.repository.FirestoreChatRepository? by lazy {
         try {
             com.example.di.Injector.get().firestoreChatRepository
@@ -361,80 +334,6 @@ class AppViewModel(
                 ?.let { return it }
         }
         return chatId.takeIf { it.isNotBlank() && it != "saved_messages" }
-    }
-
-    fun getE2EStatusForChat(chatId: String, chatTitle: String): E2EChatSecurityInfo {
-        val currentUid = runCatching {
-            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: activeAccount.value?.id.orEmpty()
-        val isRemoteDirect = chatId.startsWith("direct_")
-        val peerId = resolvePeerIdForDirectChat(chatId)
-        val hasSession = peerId != null && signalProtocolManager.hasSession(peerId)
-        val identityChanged = peerId != null && signalProtocolManager.hasIdentityChanged(peerId)
-        val safetyNumber = if (peerId != null && currentUid.isNotBlank()) {
-            e2eKeyExchangeRepository.getSafetyNumber(currentUid, peerId)
-        } else null
-        return E2EChatSecurityInfo(
-            peerId = peerId,
-            peerTitle = chatTitle,
-            hasSession = hasSession,
-            identityKeyChanged = identityChanged,
-            safetyNumber = safetyNumber,
-            isRemotePeer = isRemoteDirect
-        )
-    }
-
-    fun establishE2ESessionForChat(
-        chatId: String,
-        chatTitle: String,
-        onResult: (E2EChatSecurityInfo, String?) -> Unit
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val isRemoteDirect = chatId.startsWith("direct_")
-            val peerId = resolvePeerIdForDirectChat(chatId)
-            val statusMessage: String? = if (!isRemoteDirect || peerId == null) {
-                signalProtocolManager.initializeSession(chatId)
-                "Локальная Signal-сессия инициализирована"
-            } else {
-                val res = e2eKeyExchangeRepository.ensureSessionWithPeer(peerId)
-                when {
-                    res.isFailure -> res.exceptionOrNull()?.message ?: "Не удалось установить X3DH-сессию"
-                    res.getOrNull() == com.example.crypto.E2ESessionState.ESTABLISHED ->
-                        "X3DH-сессия с собеседником установлена"
-                    res.getOrNull() == com.example.crypto.E2ESessionState.IDENTITY_KEY_CHANGED ->
-                        "Ключ идентификации собеседника изменился"
-                    else -> "Собеседник ещё не опубликовал PreKeyBundle в облако"
-                }
-            }
-            val updated = getE2EStatusForChat(chatId, chatTitle)
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                onResult(updated, statusMessage)
-            }
-        }
-    }
-
-    fun retrustPeerIdentityForChat(
-        chatId: String,
-        chatTitle: String,
-        onResult: (E2EChatSecurityInfo, String?) -> Unit
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val peerId = resolvePeerIdForDirectChat(chatId)
-            val statusMessage: String? = if (peerId == null) {
-                "Собеседник не определён"
-            } else {
-                val res = e2eKeyExchangeRepository.retrustPeerIdentity(peerId)
-                if (res.isSuccess) {
-                    "Новый ключ идентификации подтверждён"
-                } else {
-                    res.exceptionOrNull()?.message ?: "Ошибка подтверждения нового ключа"
-                }
-            }
-            val updated = getE2EStatusForChat(chatId, chatTitle)
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                onResult(updated, statusMessage)
-            }
-        }
     }
 
     private val _theme = MutableStateFlow(
@@ -1012,7 +911,7 @@ class AppViewModel(
     fun triggerBackgroundMessageSync(context: android.content.Context) {
         viewModelScope.launch {
             try {
-                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository, signalProtocolManager)
+                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository)
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Manual message sync failed", e)
             }
@@ -1215,10 +1114,6 @@ class AppViewModel(
         )
     }
 
-    private val _isE2EEnabled = MutableStateFlow(true)
-    val isE2EEnabled: StateFlow<Boolean> = _isE2EEnabled.asStateFlow()
-
-
     private val _userPresences = MutableStateFlow<Map<String, UserPresence>>(emptyMap())
     val userPresences: StateFlow<Map<String, UserPresence>> = _userPresences.asStateFlow()
 
@@ -1298,7 +1193,7 @@ class AppViewModel(
                 // Public Groups
                 Chat("g1", "OpenAI Developers", isGroup = true, lastMessage = "Discussing LLM integration and prompt tuning", unreadCount = 0),
                 Chat("g2", "Android Kotlin Developers", isGroup = true, lastMessage = "Jetpack Compose best practices and tips", unreadCount = 0),
-                Chat("g3", "Cyber Security Hub", isGroup = true, lastMessage = "E2E encryption and Signal protocol discussion", unreadCount = 0),
+                Chat("g3", "Cyber Security Hub", isGroup = true, lastMessage = "MTProto security and protocol discussion", unreadCount = 0),
                 Chat("g4", "KuoteX Global Community", isGroup = true, lastMessage = "Welcome everyone to KuoteX community!", unreadCount = 0),
                 Chat("g5", "Compose UI Designers", isGroup = true, lastMessage = "New neon themes and animations showcased", unreadCount = 0),
 
@@ -1537,7 +1432,7 @@ class AppViewModel(
             _isRefreshing.value = true
             try {
                 // Silently sync any pending messages with Firebase and Firestore
-                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository, signalProtocolManager)
+                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository)
                 firestoreChatRepository?.syncPendingMessages()
                 userPrefs.saveLastSyncTime(System.currentTimeMillis())
             } catch (e: Exception) {
@@ -1624,46 +1519,6 @@ class AppViewModel(
         _isLoadingMoreMessages.update { it - chatId }
     }
 
-    private fun decryptEnvelopeForChat(chatId: String, rawText: String): String {
-        if (!rawText.startsWith("e2e:")) return rawText
-        val peerId = if (chatId.startsWith("direct_")) resolvePeerIdForDirectChat(chatId) else null
-        return if (!peerId.isNullOrBlank() && signalProtocolManager.hasSession(peerId)) {
-            val res = signalProtocolManager.decryptFromPeer(peerId, rawText)
-            if (res != SignalProtocolManager.DECRYPTION_FAILED) res else signalProtocolManager.decryptMessage(rawText)
-        } else {
-            signalProtocolManager.decryptMessage(rawText)
-        }
-    }
-
-    private fun sanitizeDisplayOrDecrypted(
-        value: String?,
-        fallbackText: String? = null
-    ): String? {
-        if (value == null) return null
-        if (!value.startsWith("e2e:")) {
-            return value
-        }
-        val decoded = signalProtocolManager.decryptMessage(value)
-        return if (decoded != "[Decryption Failed]" && !decoded.startsWith("e2e:")) {
-            decoded
-        } else {
-            fallbackText?.takeIf { it.isNotBlank() && !it.startsWith("e2e:") } ?: "Сообщение"
-        }
-    }
-
-    private fun decryptMessageFields(
-        msg: Message,
-        fallbackById: Map<String, String> = emptyMap()
-    ): Message {
-        val decryptedText = decryptEnvelopeForChat(msg.chatId, msg.text)
-        val fallback = msg.replyToMessageId?.let { fallbackById[it] }
-        val decryptedReply = sanitizeDisplayOrDecrypted(msg.replyToMessageText, fallback)
-        return msg.copy(
-            text = decryptedText,
-            replyToMessageText = decryptedReply
-        )
-    }
-
     private fun isMultiUserChannelOrDiscussion(chat: Chat?): Boolean {
         if (chat == null) return false
         if (chat.isChannel) return true
@@ -1683,39 +1538,10 @@ class AppViewModel(
             .flatMapLatest { limit ->
                 repository.getPagedMessages(chatId, limit)
             }
-            .map { messages ->
-                val withText = messages.map { msg ->
-                    msg.copy(text = decryptEnvelopeForChat(msg.chatId.ifBlank { chatId }, msg.text))
-                }
-                val byId = withText.associate { it.id to it.text }
-                withText.map { msg ->
-                    val fallback = msg.replyToMessageId?.let { byId[it] }
-                    val decryptedReply = sanitizeDisplayOrDecrypted(msg.replyToMessageText, fallback)
-                    if (decryptedReply != msg.replyToMessageText) {
-                        msg.copy(replyToMessageText = decryptedReply)
-                    } else {
-                        msg
-                    }
-                }
-            }
 
     fun getMessageCountForChat(chatId: String): Flow<Int> = repository.getMessageCountForChat(chatId)
 
-    fun getMessages(chatId: String) = repository.getMessages(chatId).map { messages ->
-        val withText = messages.map { msg ->
-            msg.copy(text = decryptEnvelopeForChat(msg.chatId.ifBlank { chatId }, msg.text))
-        }
-        val byId = withText.associate { it.id to it.text }
-        withText.map { msg ->
-            val fallback = msg.replyToMessageId?.let { byId[it] }
-            val decryptedReply = sanitizeDisplayOrDecrypted(msg.replyToMessageText, fallback)
-            if (decryptedReply != msg.replyToMessageText) {
-                msg.copy(replyToMessageText = decryptedReply)
-            } else {
-                msg
-            }
-        }
-    }
+    fun getMessages(chatId: String) = repository.getMessages(chatId)
     fun getGroupMembers(chatId: String) = repository.getGroupMembers(chatId)
 
     fun updateAdminStatus(chatId: String, userId: String, isAdmin: Boolean) {
@@ -1975,16 +1801,9 @@ class AppViewModel(
         viewModelScope.launch {
             val messages = repository.getMessages(chatId).firstOrNull() ?: emptyList()
             val text = messages.joinToString("\n") { msg ->
-                val decrypted = signalProtocolManager.decryptMessage(msg.text)
-                "[${java.util.Date(msg.timestamp)}] ${msg.senderId}: $decrypted"
+                "[${java.util.Date(msg.timestamp)}] ${msg.senderId}: ${msg.text}"
             }
-            try {
-                val encryptedBackup = signalProtocolManager.encryptMessage(text, sessionId = chatId)
-                // Simulating saving to a file. In a real app we'd use FileOutputStream to Context.filesDir.
-                println("Exported history for $chatId: \n$encryptedBackup")
-            } catch (e: java.security.GeneralSecurityException) {
-                android.util.Log.e("AppViewModel", "History export encryption failed for $chatId", e)
-            }
+            println("Exported history for $chatId: \n$text")
         }
     }
     fun updateProfile(
@@ -2417,13 +2236,13 @@ class AppViewModel(
             val bot = com.example.ui.botapi.BotRegistry.getBot(chatId) ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
             if (bot != null) {
                 if (bot is com.example.ui.botapi.BotFather) {
-                    bot.onCallbackQuery(buttonText, messageId, repository.getChatById(chatId)!!, repository, signalProtocolManager)
+                    bot.onCallbackQuery(buttonText, messageId, repository.getChatById(chatId)!!, repository)
                 } else {
-                    bot.onMessageReceived(buttonText, repository.getChatById(chatId)!!, repository, signalProtocolManager)
+                    bot.onMessageReceived(buttonText, repository.getChatById(chatId)!!, repository)
                 }
             } else if (chatId == "botfather") {
                 val bf = com.example.ui.botapi.BotRegistry.getBot("botfather") as? com.example.ui.botapi.BotFather
-                bf?.onCallbackQuery(buttonText, messageId, repository.getChatById(chatId)!!, repository, signalProtocolManager)
+                bf?.onCallbackQuery(buttonText, messageId, repository.getChatById(chatId)!!, repository)
             }
         }
     }
@@ -2556,13 +2375,13 @@ class AppViewModel(
             }
 
             val sanitizedText = MessageSanitizer.sanitize(text)
-            val safeReplyToText = sanitizeDisplayOrDecrypted(replyToMessageText)
+            val safeReplyToText = replyToMessageText
             val usePlaintextStorage = isMultiUserChannelOrDiscussion(targetChat)
             val firebaseUid = runCatching {
                 com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
             }.getOrNull()?.takeIf { it.isNotBlank() }
 
-            // Direct cross-user Firestore chats route through E2E FirestoreChatRepositoryImpl
+            // Direct cross-user Firestore chats route through FirestoreChatRepositoryImpl
             if (chatId.startsWith("direct_") && targetChat?.isBot != true && !usePlaintextStorage && firebaseUid != null) {
                 val remotePeerId = com.example.data.repository.FirestoreChatRepositoryImpl
                     .resolveOtherUserId(chatId, firebaseUid)
@@ -2584,7 +2403,7 @@ class AppViewModel(
                     )
                     if (fsResult.isFailure) {
                         _moderationAlertMessage.value = fsResult.exceptionOrNull()?.message
-                            ?: "Ошибка сквозного шифрования сообщения"
+                            ?: "Не удалось отправить сообщение"
                         return@launch
                     }
                     repository.updateDraft(chatId, null)
@@ -2593,21 +2412,7 @@ class AppViewModel(
                 }
             }
 
-            val directPeerId = if (chatId.startsWith("direct_")) resolvePeerIdForDirectChat(chatId) else null
-            val storedBody = if (usePlaintextStorage) {
-                sanitizedText
-            } else {
-                try {
-                    if (!directPeerId.isNullOrBlank() && signalProtocolManager.hasSession(directPeerId)) {
-                        signalProtocolManager.encryptForPeer(directPeerId, sanitizedText)
-                    } else {
-                        signalProtocolManager.encryptMessage(sanitizedText, sessionId = chatId)
-                    }
-                } catch (e: java.security.GeneralSecurityException) {
-                    android.util.Log.e("AppViewModel", "Message encryption failed for chat $chatId", e)
-                    return@launch
-                }
-            }
+            val storedBody = sanitizedText
             
             val isOnline = _connectionStatus.value == ConnectionStatus.ONLINE
             val messageId = java.util.UUID.randomUUID().toString()
@@ -2782,7 +2587,7 @@ class AppViewModel(
                                 botMessageText = json.optString("uri", "")
                             } catch (e: Exception) {}
                         }
-                        BotService.handleMessage(botMessageText, chat, repository, signalProtocolManager)
+                        BotService.handleMessage(botMessageText, chat, repository)
                     }
                 }
             }
@@ -2797,23 +2602,11 @@ class AppViewModel(
     ) {
         viewModelScope.launch {
             val isOnline = _connectionStatus.value == ConnectionStatus.ONLINE
-            val targetChat = repository.allChats.firstOrNull()?.find { it.id == targetChatId }
-            val usePlaintextTarget = isMultiUserChannelOrDiscussion(targetChat)
             for ((index, item) in messagesToForward.withIndex()) {
                 val originalMessage = item.first
                 val originalSenderName = item.second
-                val decodedOriginal = signalProtocolManager.decryptMessage(originalMessage.text)
-                val sanitizedText = MessageSanitizer.sanitize(decodedOriginal)
-                val storedBody = if (usePlaintextTarget) {
-                    sanitizedText
-                } else {
-                    try {
-                        signalProtocolManager.encryptMessage(sanitizedText, sessionId = targetChatId)
-                    } catch (e: java.security.GeneralSecurityException) {
-                        android.util.Log.e("AppViewModel", "Forward encryption failed for chat $targetChatId", e)
-                        continue
-                    }
-                }
+                val sanitizedText = MessageSanitizer.sanitize(originalMessage.text)
+                val storedBody = sanitizedText
                 
                 val originalAuthorName = if (originalMessage.isForwarded && !originalMessage.forwardOriginalSenderName.isNullOrBlank()) {
                     originalMessage.forwardOriginalSenderName
@@ -2898,8 +2691,7 @@ class AppViewModel(
             try {
                 // Auto-push all Room-cached outgoing messages to Firebase & Firestore
                 com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(
-                    repository = repository,
-                    signalProtocolManager = signalProtocolManager
+                    repository = repository
                 )
                 firestoreChatRepository?.syncPendingMessages()
                 userPrefs.saveLastSyncTime(System.currentTimeMillis())
@@ -3943,9 +3735,6 @@ class AppViewModel(
             displayName = activeAccount.displayName
         )
         com.example.ui.PresenceManager.updatePresence(context, user.uid, true)
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { e2eKeyExchangeRepository.publishLocalKeyBundle(user.uid) }
-        }
     }
 
     fun logout(context: Context? = null) {
@@ -4020,17 +3809,11 @@ class AppViewModel(
         
         viewModelScope.launch(Dispatchers.IO) {
             val targetChat = repository.allChats.firstOrNull()?.find { it.id == chatId }
-            val encryptedText = try {
-                signalProtocolManager.encryptMessage(sanitized, sessionId = chatId)
-            } catch (e: java.security.GeneralSecurityException) {
-                android.util.Log.e("AppViewModel", "Incoming message encryption failed for $chatId", e)
-                return@launch
-            }
             val newMsg = Message(
                 id = messageId,
                 chatId = chatId,
                 senderId = "simulated_sender",
-                text = encryptedText,
+                text = sanitized,
                 timestamp = System.currentTimeMillis(),
                 isDelivered = true
             )
@@ -4285,18 +4068,12 @@ class AppViewModel(
         viewModelScope.launch {
             val threadId = com.example.ui.channel.ChannelDirectMessageManager.buildThreadId(channelId, subscriberId)
             val sanitizedText = MessageSanitizer.sanitize(text)
-            val encryptedMsg = try {
-                signalProtocolManager.encryptMessage(sanitizedText, sessionId = threadId)
-            } catch (e: java.security.GeneralSecurityException) {
-                android.util.Log.e("AppViewModel", "Direct message encryption failed for $threadId", e)
-                return@launch
-            }
             val activeAcc = activeAccount.value
             val msg = Message(
                 id = java.util.UUID.randomUUID().toString(),
                 chatId = threadId,
                 senderId = senderId.ifBlank { activeAcc?.id ?: "me" },
-                text = encryptedMsg,
+                text = sanitizedText,
                 timestamp = System.currentTimeMillis(),
                 isDelivered = true,
                 mediaPath = mediaPath,
@@ -4382,18 +4159,12 @@ class AppViewModel(
 
             val threadId = com.example.ui.channel.ChannelDirectMessageManager.buildThreadId(channelId, resolvedSubId)
             val sanitizedText = MessageSanitizer.sanitize(payload.text)
-            val encryptedMsg = try {
-                signalProtocolManager.encryptMessage(sanitizedText, sessionId = threadId)
-            } catch (e: java.security.GeneralSecurityException) {
-                onError("Не удалось зашифровать предложенный пост")
-                return@launch
-            }
             val activeAcc = activeAccount.value
             val msg = Message(
                 id = java.util.UUID.randomUUID().toString(),
                 chatId = threadId,
                 senderId = resolvedSubId,
-                text = encryptedMsg,
+                text = sanitizedText,
                 timestamp = System.currentTimeMillis(),
                 isDelivered = true,
                 mediaPath = mediaPath,
@@ -4547,9 +4318,7 @@ class AppViewModel(
     }
 
     fun observePostMessage(postId: String): Flow<Message?> {
-        return repository.observeMessageById(postId).map { msg ->
-            msg?.let { decryptMessageFields(it) }
-        }
+        return repository.observeMessageById(postId)
     }
 
     fun observePostComments(channelId: String, postId: String): Flow<List<com.example.ui.channel.ChannelPostCommentEntity>> {
@@ -4632,7 +4401,7 @@ class AppViewModel(
         }
         val channelCustom = com.example.ui.channel.ChannelCustomizationManager.getCustomization(channelId)
         val channelTitle = channelChat?.title?.ifBlank { "Канал" } ?: "Канал"
-        val plainPostBody = signalProtocolManager.decryptMessage(post.text)
+        val plainPostBody = post.text
         val newMirroredId = java.util.UUID.randomUUID().toString()
         val fwdMsg = Message(
             id = newMirroredId,
@@ -4689,7 +4458,7 @@ class AppViewModel(
             val active = activeAccount.value ?: repository.activeAccountFlow.firstOrNull()
             val channelChat = repository.getChatById(channelId)
             val channelCustom = com.example.ui.channel.ChannelCustomizationManager.getCustomization(channelId)
-            val post = repository.getDecryptedMessageById(postId)?.let { decryptMessageFields(it) }
+            val post = repository.getDecryptedMessageById(postId)
             val senderId = active?.id?.ifBlank { "me" } ?: "me"
 
             val channelMembers = repository.getGroupMembers(channelId).firstOrNull().orEmpty()
@@ -4719,8 +4488,7 @@ class AppViewModel(
                         ?: mirroredGroupPostId
                     val rawReplySnippet = replyToComment?.text?.takeIf { it.isNotBlank() }
                         ?: post.text.ifBlank { "Публикация канала" }
-                    val replySnippet = sanitizeDisplayOrDecrypted(rawReplySnippet, "Публикация канала")
-                        ?: "Публикация канала"
+                    val replySnippet = rawReplySnippet.ifBlank { "Публикация канала" }
                     val groupReplyId = java.util.UUID.randomUUID().toString()
                     val groupReplyMsg = Message(
                         id = groupReplyId,

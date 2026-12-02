@@ -295,13 +295,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
     var showBotAutoDeleteDialog by remember { mutableStateOf(false) }
     var botAutoDeletePeriod by remember { mutableStateOf<String?>(null) }
 
-    var showE2EDialog by remember { mutableStateOf(false) }
-    var e2eSecurityInfo by remember(chatId, chat.title) {
-        mutableStateOf(viewModel.getE2EStatusForChat(chatId, chat.title))
-    }
-    var e2eStatusMessage by remember { mutableStateOf<String?>(null) }
-    var e2eActionLoading by remember { mutableStateOf(false) }
-
     // Custom notification settings states
     var notifShowText by remember { mutableStateOf(true) }
     var notifShowHistory by remember { mutableStateOf(false) }
@@ -867,29 +860,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (!chat.isBot && !chat.isChannel && !chat.isGroup && chatId != "saved_messages") {
-                                    Icon(
-                                        imageVector = if (e2eSecurityInfo.identityKeyChanged) Icons.Filled.Warning else Icons.Filled.Lock,
-                                        contentDescription = if (e2eSecurityInfo.identityKeyChanged) {
-                                            "Ключ безопасности E2E изменён"
-                                        } else {
-                                            "Сквозное шифрование E2E"
-                                        },
-                                        tint = if (e2eSecurityInfo.identityKeyChanged) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            Color(0xFF34D399)
-                                        },
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clickable {
-                                                e2eSecurityInfo = viewModel.getE2EStatusForChat(chatId, chat.title)
-                                                e2eStatusMessage = null
-                                                showE2EDialog = true
-                                            }
-                                            .testTag("chat_header_e2e_lock")
-                                    )
-                                }
                                 Text(
                                     text = statusText,
                                     style = MaterialTheme.typography.labelSmall,
@@ -1034,14 +1004,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 onDeleteChannel = {
                                     viewModel.deleteChat(chatId)
                                     navController.popBackStack()
-                                },
-                                onOpenEncryptionInfo = if (!chat.isChannel && !chat.isGroup && chatId != "saved_messages") {
-                                    {
-                                        e2eSecurityInfo = viewModel.getE2EStatusForChat(chatId, chat.title)
-                                        e2eStatusMessage = null
-                                        showE2EDialog = true
-                                    }
-                                } else null
+                                }
                             )
                         }
                     }
@@ -4328,36 +4291,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
             )
         }
 
-        if (showE2EDialog) {
-            com.example.ui.components.E2ESafetyNumberDialog(
-                peerTitle = e2eSecurityInfo.peerTitle,
-                safetyNumber = e2eSecurityInfo.safetyNumber,
-                hasSession = e2eSecurityInfo.hasSession,
-                identityKeyChanged = e2eSecurityInfo.identityKeyChanged,
-                isLoading = e2eActionLoading,
-                statusMessage = e2eStatusMessage,
-                onEstablishSession = {
-                    e2eActionLoading = true
-                    viewModel.establishE2ESessionForChat(chatId, chat.title) { updated, msg ->
-                        e2eSecurityInfo = updated
-                        e2eStatusMessage = msg
-                        e2eActionLoading = false
-                    }
-                },
-                onTrustNewIdentity = {
-                    e2eActionLoading = true
-                    viewModel.retrustPeerIdentityForChat(chatId, chat.title) { updated, msg ->
-                        e2eSecurityInfo = updated
-                        e2eStatusMessage = msg
-                        e2eActionLoading = false
-                    }
-                },
-                onDismiss = { showE2EDialog = false }
-            )
-        }
-
-
-
         // --- Notifications: Duration Picker Bottom Sheet ---
         if (showMuteDurationPicker) {
             val durationOptions = remember {
@@ -5271,7 +5204,6 @@ fun MessageBubble(
                 isMe = isMe,
                 isDelivered = message.isDelivered,
                 isRead = message.isRead,
-                isE2EEncrypted = message.isE2EEncrypted,
                 isSelectionMode = isSelectionMode,
                 isSelected = isSelected,
                 onToggleSelect = onClick,
@@ -5340,9 +5272,6 @@ fun MessageBubble(
                 if (message.isRead) append("Прочитано.")
                 else if (message.isDelivered) append("Доставлено.")
                 else append("В очереди.")
-            }
-            if (message.isE2EEncrypted) {
-                append(" Сквозное шифрование.")
             }
         }
     }
@@ -5664,22 +5593,11 @@ fun MessageBubble(
 
                         if (lightboxItem.caption.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (message.isE2EEncrypted) {
-                                    Icon(
-                                        Icons.Filled.Lock,
-                                        contentDescription = "Encrypted",
-                                        modifier = Modifier.size(12.dp),
-                                        tint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(
-                                    text = lightboxItem.caption,
-                                    color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
+                            Text(
+                                text = lightboxItem.caption,
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
                         }
                     }
                 } else if (GifSearchRepository.parseGifFromMessage(message) != null) {
@@ -5796,13 +5714,7 @@ fun MessageBubble(
                         }
                         if (message.text.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (message.isE2EEncrypted) {
-                                    Icon(Icons.Filled.Lock, contentDescription = "Encrypted", modifier = Modifier.size(12.dp), tint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha=0.6f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.6f))
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                            }
+                            Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 } else if (message.audioPath != null) {
@@ -5831,13 +5743,7 @@ fun MessageBubble(
                                 lineHeight = emojiSize * 1.15f
                             )
                         } else {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (message.isE2EEncrypted) {
-                                    Icon(Icons.Filled.Lock, contentDescription = "Encrypted", modifier = Modifier.size(12.dp), tint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha=0.6f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.6f))
-                                    Spacer(Modifier.width(4.dp))
-                                }
-                                Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                            }
+                            Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         }
                         if (hasInviteLink && onOpenInviteUrl != null) {
                             val extractedUrl = remember(message.text) {

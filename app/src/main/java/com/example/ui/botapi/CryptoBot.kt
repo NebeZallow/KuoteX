@@ -1,6 +1,5 @@
 package com.example.ui.botapi
 
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import kotlinx.coroutines.delay
@@ -16,8 +15,7 @@ class CryptoBot : Bot {
     override suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         delay(600) // Simulate fetching from external exchange API
         val text = messageText.trim()
@@ -38,6 +36,6 @@ class CryptoBot : Bot {
         } else {
             "I can track crypto prices. Try sending: /price BTC"
         }
-        sendReply(reply, chat.id, repository, signalProtocolManager)
+        sendReply(reply, chat.id, repository)
     }
 }

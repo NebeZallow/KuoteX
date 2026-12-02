@@ -2,10 +2,6 @@ package com.example.di
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.example.crypto.CryptoSession
-import com.example.crypto.E2EKeyExchangeRepository
-import com.example.crypto.GroupSessionManager
-import com.example.crypto.SignalProtocolManager
 import com.example.data.AppDatabase
 import com.example.data.dataStore
 import com.example.data.MessengerRepository
@@ -121,19 +117,6 @@ val repositoryModule = module {
     single<com.google.firebase.firestore.FirebaseFirestore> {
         com.example.data.FirestoreClientProvider.getFirestore(androidContext())
     }
-    single<E2EKeyExchangeRepository> {
-        E2EKeyExchangeRepository(
-            signalProtocolManager = SignalProtocolManager(androidContext()),
-            firestoreProvider = { get<com.google.firebase.firestore.FirebaseFirestore>() }
-        )
-    }
-    single<GroupSessionManager> {
-        GroupSessionManager(
-            store = SignalProtocolManager.resolveStore(androidContext()),
-            context = androidContext(),
-            firestoreProvider = { get<com.google.firebase.firestore.FirebaseFirestore>() }
-        )
-    }
     single<FirestoreChatRepository> {
         FirestoreChatRepositoryImpl(
             chatDao = get(),
@@ -141,9 +124,6 @@ val repositoryModule = module {
             queuedMessageDao = get(),
             draftDao = get(),
             firestoreProvider = { get<com.google.firebase.firestore.FirebaseFirestore>() },
-            signalProtocolManager = SignalProtocolManager(androidContext()),
-            e2eKeyExchangeRepository = get(),
-            groupSessionManager = get(),
             userPreferencesRepository = get()
         )
     }
@@ -175,14 +155,6 @@ val repositoryModule = module {
  * Instances are created fresh per request and disposed of immediately upon call/encryption termination.
  */
 val sessionModule = module {
-    // Ephemeral Signal Protocol & Crypto Sessions
-    factory<SignalProtocolManager> {
-        SignalProtocolManager(androidContext())
-    }
-    factory<CryptoSession> { (sessionId: String) ->
-        CryptoSession(sessionId = sessionId)
-    }
-
     // Ephemeral WebRTC Call Session (active only during active call screen)
     factory<WebRtcCallSession> { (chatId: String, isVideo: Boolean) ->
         WebRtcCallSession(chatId = chatId, isVideo = isVideo, context = androidContext())

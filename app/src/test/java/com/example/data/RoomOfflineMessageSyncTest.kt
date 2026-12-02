@@ -140,8 +140,7 @@ class RoomOfflineMessageSyncTest {
 
         // Execute Firebase sync push
         val syncedCount = FirebaseMessageSyncManager.syncAllCachedMessages(
-            repository = repository,
-            signalProtocolManager = null
+            repository = repository
         )
 
         assertEquals(2, syncedCount)

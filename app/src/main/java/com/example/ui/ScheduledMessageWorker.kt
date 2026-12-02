@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.SecureDatabaseHelper
-import com.example.crypto.SignalProtocolManager
 import com.example.utils.MessageSanitizer
 
 class ScheduledMessageWorker(appContext: Context, workerParams: WorkerParameters) : CoroutineWorker(appContext, workerParams) {
@@ -14,18 +13,12 @@ class ScheduledMessageWorker(appContext: Context, workerParams: WorkerParameters
         val senderId = inputData.getString("senderId") ?: return Result.failure()
         
         val sanitizedText = MessageSanitizer.sanitize(text)
-        val signalManager = SignalProtocolManager(applicationContext)
-        val encryptedMsg = try {
-            signalManager.encryptMessage(sanitizedText, sessionId = chatId)
-        } catch (_: java.security.GeneralSecurityException) {
-            return Result.failure()
-        }
         
         val msg = Message(
             id = java.util.UUID.randomUUID().toString(),
             chatId = chatId,
             senderId = senderId,
-            text = encryptedMsg,
+            text = sanitizedText,
             timestamp = System.currentTimeMillis(),
             isDelivered = true
         )

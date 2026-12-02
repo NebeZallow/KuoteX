@@ -77,8 +77,7 @@ fun ChannelChatDropdownMenu(
     onClearHistory: (() -> Unit)? = null,
     onReport: (() -> Unit)? = null,
     onLeaveChannel: (() -> Unit)? = null,
-    onDeleteChannel: (() -> Unit)? = null,
-    onOpenEncryptionInfo: (() -> Unit)? = null
+    onDeleteChannel: (() -> Unit)? = null
 ) {
     var currentPage by remember { mutableStateOf(ChannelMenuPage.MAIN) }
 
@@ -252,18 +251,6 @@ fun ChannelChatDropdownMenu(
                             }
                         } else {
                             // Direct Chat Menu
-                            if (onOpenEncryptionInfo != null) {
-                                TelegramMenuRow(
-                                    icon = Icons.Outlined.VerifiedUser,
-                                    iconTint = Color(0xFF34D399),
-                                    title = "Шифрование (E2E)",
-                                    onClick = {
-                                        onDismissRequest()
-                                        onOpenEncryptionInfo()
-                                    }
-                                )
-                            }
-
                             if (onSearch != null) {
                                 TelegramMenuRow(
                                     icon = Icons.Outlined.Search,

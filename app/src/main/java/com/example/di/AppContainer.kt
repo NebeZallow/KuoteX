@@ -4,9 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import com.example.crypto.CryptoSession
-import com.example.crypto.E2EKeyExchangeRepository
-import com.example.crypto.SignalProtocolManager
 import com.example.data.AppDatabase
 import com.example.data.MessengerRepository
 import com.example.data.SecureDatabaseHelper
@@ -38,14 +35,8 @@ interface AppContainer {
     val themeEngine: ThemeEngine
     val callSignalingRepository: FirebaseCallSignalingRepository
     val callManager: CallManager
-    val e2eKeyExchangeRepository: E2EKeyExchangeRepository
-
-    /** Group Sender Keys manager sharing the Signal store singleton with [createSignalProtocolManager]. */
-    val groupSessionManager: com.example.crypto.GroupSessionManager
 
     // Factory methods for Ephemeral / Scoped instances (avoiding memory leaks)
-    fun createSignalProtocolManager(): SignalProtocolManager
-    fun createCryptoSession(sessionId: String = "sess_${System.currentTimeMillis()}"): CryptoSession
     fun createCallSession(chatId: String, isVideo: Boolean): WebRtcCallSession
 }
 
@@ -74,10 +65,6 @@ class DefaultAppContainer(override val context: Context) : AppContainer {
         WebSocketManager(okHttpClient)
     }
 
-    override fun createSignalProtocolManager(): SignalProtocolManager = SignalProtocolManager(context)
-
-    override fun createCryptoSession(sessionId: String): CryptoSession = CryptoSession(sessionId)
-
     override fun createCallSession(chatId: String, isVideo: Boolean): WebRtcCallSession =
         WebRtcCallSession(chatId, isVideo, context)
 
@@ -102,21 +89,6 @@ class DefaultAppContainer(override val context: Context) : AppContainer {
         )
     }
 
-    override val e2eKeyExchangeRepository: E2EKeyExchangeRepository by lazy {
-        E2EKeyExchangeRepository(
-            signalProtocolManager = createSignalProtocolManager(),
-            firestoreProvider = { com.example.data.FirestoreClientProvider.getFirestore(context) }
-        )
-    }
-
-    override val groupSessionManager: com.example.crypto.GroupSessionManager by lazy {
-        com.example.crypto.GroupSessionManager(
-            store = com.example.crypto.SignalProtocolManager.resolveStore(context),
-            context = context,
-            firestoreProvider = { com.example.data.FirestoreClientProvider.getFirestore(context) }
-        )
-    }
-
     override val firestoreChatRepository: com.example.data.repository.FirestoreChatRepository by lazy {
         val db = database
         com.example.data.repository.FirestoreChatRepositoryImpl(
@@ -125,9 +97,6 @@ class DefaultAppContainer(override val context: Context) : AppContainer {
             queuedMessageDao = db.queuedMessageDao(),
             draftDao = db.draftDao(),
             firestoreProvider = { com.example.data.FirestoreClientProvider.getFirestore(context) },
-            signalProtocolManager = createSignalProtocolManager(),
-            e2eKeyExchangeRepository = e2eKeyExchangeRepository,
-            groupSessionManager = groupSessionManager,
             userPreferencesRepository = userPreferencesRepository
         )
     }

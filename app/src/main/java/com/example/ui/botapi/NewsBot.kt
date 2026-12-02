@@ -1,6 +1,5 @@
 package com.example.ui.botapi
 
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import kotlinx.coroutines.delay
@@ -16,8 +15,7 @@ class NewsBot : Bot {
     override suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         delay(1200) // Simulate network call to external news API
         val text = messageText.lowercase()
@@ -28,6 +26,6 @@ class NewsBot : Bot {
         } else {
             "I'm NewsBot! Use /news or /tech to get updates."
         }
-        sendReply(reply, chat.id, repository, signalProtocolManager)
+        sendReply(reply, chat.id, repository)
     }
 }

@@ -1,6 +1,5 @@
 package com.example.ui.botapi
 
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import kotlinx.coroutines.delay
@@ -16,10 +15,9 @@ class ReminderBot : Bot {
     override suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         delay(500)
-        sendReply("I have set a reminder for you! ⏰", chat.id, repository, signalProtocolManager)
+        sendReply("I have set a reminder for you! ⏰", chat.id, repository)
     }
 }

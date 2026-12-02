@@ -1,6 +1,5 @@
 package com.example.ui.botapi
 
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import kotlinx.coroutines.delay
@@ -16,8 +15,7 @@ class WeatherBot : Bot {
     override suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         delay(1200) // Simulate network call to external weather API
         
@@ -32,6 +30,6 @@ class WeatherBot : Bot {
             "The weather is currently 72°F and partly cloudy. ⛅"
         }
         
-        sendReply(reply, chat.id, repository, signalProtocolManager)
+        sendReply(reply, chat.id, repository)
     }
 }

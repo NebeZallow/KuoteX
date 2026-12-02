@@ -7,7 +7,6 @@ import com.example.botapi.InlineKeyboardMarkup
 import com.example.botapi.Invoice
 import com.example.botapi.PaymentWebhookPayload
 import com.example.botapi.VipSubscriptionPlan
-import com.example.crypto.SignalProtocolManager
 import com.example.data.MessengerRepository
 import com.example.data.ecosystem.KuoteXEcosystemFirestoreManager
 import com.example.ui.Chat
@@ -46,16 +45,15 @@ class KuoteXVipBot : Bot {
     override suspend fun onMessageReceived(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val trimmed = messageText.trim()
         when {
             trimmed == "/start" || trimmed == "/vip" -> {
-                sendVipInvoice(chat, repository, signalProtocolManager)
+                sendVipInvoice(chat, repository)
             }
             trimmed == "/status" -> {
-                sendStatusReport(chat, repository, signalProtocolManager)
+                sendStatusReport(chat, repository)
             }
             trimmed == "/help" -> {
                 val helpText = """
@@ -69,18 +67,17 @@ class KuoteXVipBot : Bot {
                     
                     Для оформления нажмите **/vip**.
                 """.trimIndent()
-                sendReply(helpText, chat.id, repository, signalProtocolManager)
+                sendReply(helpText, chat.id, repository)
             }
             else -> {
-                sendReply("Используйте команду /vip для оформления подписки или /status для проверки.", chat.id, repository, signalProtocolManager)
+                sendReply("Используйте команду /vip для оформления подписки или /status для проверки.", chat.id, repository)
             }
         }
     }
 
     private suspend fun sendVipInvoice(
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val markup = InlineKeyboardMarkup(
             inlineKeyboard = listOf(
@@ -116,13 +113,12 @@ class KuoteXVipBot : Bot {
             Нажмите кнопку ниже для подтверждения оплаты:
         """.trimIndent()
 
-        sendReplyWithMarkup(invoiceText, jsonMarkup, chat.id, repository, signalProtocolManager)
+        sendReplyWithMarkup(invoiceText, jsonMarkup, chat.id, repository)
     }
 
     private suspend fun sendStatusReport(
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val currentUser = KuoteXEcosystemFirestoreManager.currentUserState.value
         val isVip = currentUser?.isVipActive() == true
@@ -146,15 +142,14 @@ class KuoteXVipBot : Bot {
             ${if (!isVip) "Оформить подписку: /vip" else "Спасибо за поддержку KuoteX!"}
         """.trimIndent()
 
-        sendReply(text, chat.id, repository, signalProtocolManager)
+        sendReply(text, chat.id, repository)
     }
 
     override suspend fun onCallbackQuery(
         callbackData: String,
         messageId: String,
         chat: Chat,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         when (callbackData) {
             "pay_vip_300" -> {
@@ -180,11 +175,11 @@ class KuoteXVipBot : Bot {
                                 ⭐️ **Начислено +4 буст-голоса** для прокачки каналов.
                                 👑 Значок VIP и расширенные возможности профиля уже доступны в вашем аккаунте.
                             """.trimIndent()
-                            sendReply(successMsg, chat.id, repository, signalProtocolManager)
+                            sendReply(successMsg, chat.id, repository)
                         },
                         onFailure = { error ->
                             val errorMsg = "❌ Не удалось завершить транзакцию: ${error.localizedMessage ?: "Недостаточно средств на балансе"}. Пополните баланс Stars и повторите попытку."
-                            sendReply(errorMsg, chat.id, repository, signalProtocolManager)
+                            sendReply(errorMsg, chat.id, repository)
                         }
                     )
                 }
@@ -199,7 +194,7 @@ class KuoteXVipBot : Bot {
                     • 🎨 **Кастомизация каналов**: цвета, эмодзи-статусы, обои
                     • ⚡️ **Увеличенная скорость** отправки медиа и лимит историй
                 """.trimIndent()
-                sendReply(helpText, chat.id, repository, signalProtocolManager)
+                sendReply(helpText, chat.id, repository)
             }
         }
     }
@@ -208,20 +203,14 @@ class KuoteXVipBot : Bot {
         text: String,
         jsonMarkup: String,
         chatId: String,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val sanitizedText = MessageSanitizer.sanitize(text)
-        val encryptedReply = try {
-            signalProtocolManager.encryptMessage(sanitizedText, sessionId = chatId)
-        } catch (_: java.security.GeneralSecurityException) {
-            return
-        }
         val replyMsg = com.example.ui.Message(
             id = UUID.randomUUID().toString(),
             chatId = chatId,
             senderId = "bot_$id",
-            text = encryptedReply,
+            text = sanitizedText,
             buttonsData = jsonMarkup,
             timestamp = System.currentTimeMillis()
         )

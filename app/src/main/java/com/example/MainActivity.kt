@@ -339,9 +339,6 @@ class MainActivity : ComponentActivity() {
                     ?.takeIf { it.isNotBlank() }
                     ?.let { uid ->
                         com.example.ui.PresenceManager.updatePresence(appCtx, uid, true)
-                        runCatching {
-                            com.example.di.Injector.get().e2eKeyExchangeRepository.publishLocalKeyBundle(uid)
-                        }
                     }
             } catch (e: Exception) {
                 Log.w("MainActivity", "Async DB/WorkManager init notice: ${e.message}")

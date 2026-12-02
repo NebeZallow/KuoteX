@@ -615,7 +615,7 @@ fun TelegramVideoNoteRecordingOverlay(
  * - Perfectly circular video frame (210dp x 210dp)
  * - Play/Pause tap interaction with animated circular progress border
  * - Duration badge and volume toggle
- * - E2E encryption lock and delivery / read status checkmarks
+ * - Delivery and read status checkmarks
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -625,7 +625,6 @@ fun TelegramRoundVideoBubble(
     isMe: Boolean,
     isDelivered: Boolean,
     isRead: Boolean,
-    isE2EEncrypted: Boolean,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
@@ -665,7 +664,7 @@ fun TelegramRoundVideoBubble(
         label = "spin_angle"
     )
 
-    val videoAccessibilityLabel = remember(durationText, isMe, isPlaying, isDelivered, isRead, isE2EEncrypted) {
+    val videoAccessibilityLabel = remember(durationText, isMe, isPlaying, isDelivered, isRead) {
         buildString {
             if (isMe) append("Вы: ") else append("Собеседник: ")
             append("Видеокружочек, длительность $durationText. ")
@@ -675,7 +674,6 @@ fun TelegramRoundVideoBubble(
                 else if (isDelivered) append("Доставлено. ")
                 else append("В очереди. ")
             }
-            if (isE2EEncrypted) append("Сквозное шифрование. ")
         }
     }
 
@@ -856,15 +854,6 @@ fun TelegramRoundVideoBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        if (isE2EEncrypted) {
-                            Icon(
-                                Icons.Filled.Lock,
-                                contentDescription = "E2E",
-                                tint = Color.White.copy(alpha = 0.8f),
-                                modifier = Modifier.size(10.dp)
-                            )
-                            Spacer(Modifier.width(2.dp))
-                        }
                         Text(
                             text = formatTime(timestamp),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),

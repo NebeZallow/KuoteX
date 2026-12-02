@@ -35,8 +35,7 @@ class MessageSyncWorker(
 
             // Auto-push all Room-cached outgoing messages to Firebase silently
             val syncedCount = FirebaseMessageSyncManager.syncAllCachedMessages(
-                repository = repository,
-                signalProtocolManager = null
+                repository = repository
             )
             Log.d("MessageSyncWorker", "Silent background sync completed. Pushed $syncedCount messages.")
             

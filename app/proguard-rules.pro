@@ -39,7 +39,7 @@
 -keep class com.example.data.CustomBotEntity { *; }
 
 # ------------------------------------------------------------------------------
-# 3. Security, Encryption & Database (SQLCipher, Tink, Signal Protocol)
+# 3. Security, Encryption & Database (SQLCipher, Tink, MTProto)
 # ------------------------------------------------------------------------------
 -keep class net.zetetic.** { *; }
 -keep class net.zetetic.database.sqlcipher.** { *; }
@@ -54,8 +54,6 @@
 -dontwarn androidx.room.**
 
 -keep class com.example.crypto.** { *; }
--keep class org.whispersystems.** { *; }
--dontwarn org.whispersystems.**
 
 # ------------------------------------------------------------------------------
 # 4. WebRTC, Media3 & Real-Time Telephony

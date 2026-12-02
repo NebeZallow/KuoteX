@@ -41,7 +41,6 @@ android {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
-      buildConfigField("boolean", "E2E_STRICT_MODE", "true")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Attach the upload keystore only when the store file and credentials are actually
       // available; otherwise produce an unsigned release APK instead of failing the build.
@@ -54,7 +53,6 @@ android {
       }
     }
     debug {
-      buildConfigField("boolean", "E2E_STRICT_MODE", "false")
       // debug.keystore is gitignored and therefore absent on fresh clones in cloud build
       // environments such as Google AI Studio. Use the custom config only when the file
       // exists (stable signatures across local machines); otherwise let AGP fall back to
@@ -127,7 +125,6 @@ dependencies {
   implementation(libs.androidx.camera.view)
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
   implementation(libs.stream.webrtc.android)
-  implementation(libs.libsignal.android)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
@@ -164,7 +161,6 @@ dependencies {
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
-  testImplementation(libs.libsignal.client)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)

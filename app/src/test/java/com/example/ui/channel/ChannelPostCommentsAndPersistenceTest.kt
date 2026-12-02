@@ -284,15 +284,6 @@ class ChannelPostCommentsAndPersistenceTest {
     }
 
     @Test
-    fun `signalProtocolManager decrypts e2e channel post and reply snippets cleanly`() {
-        val signal = com.example.crypto.SignalProtocolManager()
-        val encrypted = signal.encryptMessage("Всем здарова")
-        assertTrue(encrypted.startsWith("e2e:"))
-        assertEquals("Всем здарова", signal.decryptMessage(encrypted))
-        assertEquals("Обычный текст", signal.decryptMessage("Обычный текст"))
-    }
-
-    @Test
     fun `mainActivity unregisters ConnectivityManager NetworkCallback in onDestroy`() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         val shadowCm = org.robolectric.Shadows.shadowOf(cm)

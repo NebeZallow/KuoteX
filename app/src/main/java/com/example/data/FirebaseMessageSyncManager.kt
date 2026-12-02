@@ -8,7 +8,6 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.analytics.AnalyticsTracker
-import com.example.crypto.SignalProtocolManager
 import com.example.ui.Message
 import com.example.ui.BotService
 import kotlinx.coroutines.Dispatchers
@@ -99,8 +98,7 @@ object FirebaseMessageSyncManager {
      * Push all cached outgoing messages from Room to Firebase backend.
      */
     suspend fun syncAllCachedMessages(
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager? = null
+        repository: MessengerRepository
     ): Int = withContext(Dispatchers.IO) {
         val pendingList = repository.getPendingQueueList()
         if (pendingList.isEmpty()) {
@@ -153,9 +151,7 @@ object FirebaseMessageSyncManager {
                     )
 
                     // 6. Handle Bot or Simulated reply if needed
-                    signalProtocolManager?.let { cryptoManager ->
-                        processPostSyncReply(queuedMsg, repository, cryptoManager)
-                    }
+                    processPostSyncReply(queuedMsg, repository)
                 } else {
                     repository.updateQueuedSyncStatus(
                         id = queuedMsg.id,
@@ -236,8 +232,7 @@ object FirebaseMessageSyncManager {
      */
     private suspend fun processPostSyncReply(
         queued: QueuedMessage,
-        repository: MessengerRepository,
-        signalProtocolManager: SignalProtocolManager
+        repository: MessengerRepository
     ) {
         val chat = repository.allChats.firstOrNull()?.find { it.id == queued.chatId } ?: return
         if (chat.isBot || (chat.isGroup && queued.text.contains("@"))) {
@@ -248,7 +243,7 @@ object FirebaseMessageSyncManager {
                     botMessageText = json.optString("uri", "")
                 } catch (e: Exception) {}
             }
-            BotService.handleMessage(botMessageText, chat, repository, signalProtocolManager)
+            BotService.handleMessage(botMessageText, chat, repository)
         }
     }
 }
