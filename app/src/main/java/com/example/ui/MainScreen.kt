@@ -39,6 +39,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
+import com.example.utils.ChatDateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -317,7 +320,9 @@ fun MainAppNavigation(
     var isStoryExpanded by remember { mutableStateOf(false) }
     var isSearchCollapsed by remember { mutableStateOf(false) }
     var requestSearchFocus by remember { mutableStateOf(false) }
-    var storiesProgress by remember { mutableFloatStateOf(0f) }
+    var isThemeBgPaused by remember { mutableStateOf(false) }
+
+    val shouldPauseThemeBg = isThemeBgPaused || !isAuthComplete || splashState == SplashTransitionState.ACTIVE
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Main App Screen (Chat list, navigation, drawer)
@@ -332,18 +337,18 @@ fun MainAppNavigation(
         ) {
             CompositionLocalProvider(LocalActiveAccount provides activeAccount) {
                 Box(modifier = Modifier.fillMaxSize()) {
-            // Render Active Theme Canvas in background
+            // Render Active Theme Canvas in background (paused whenever offscreen/in chat)
             androidx.compose.animation.Crossfade(
                 targetState = theme,
-                animationSpec = tween(1000),
+                animationSpec = tween(420),
                 label = "ThemeTransition"
             ) { targetTheme ->
                 when (targetTheme) {
-                    AppTheme.NEON_SNOWFLAKES -> NeonSnowflakesBackground(isBatterySaver = isBatterySaver, opacity = 1f)
-                    AppTheme.NEON_CHERRY_BLOSSOM -> NeonCherryBlossomBackground(isBatterySaver = isBatterySaver, opacity = 1f)
-                    AppTheme.NEON_CONFETTI -> NeonConfettiBackground(isBatterySaver = isBatterySaver, opacity = 1f)
-                    AppTheme.NEON_MOON -> NeonMoonBackground(opacity = 1f)
-                    AppTheme.NEON_ROOM_FOG -> NeonRoomFogBackground(opacity = 1f)
+                    AppTheme.NEON_SNOWFLAKES -> NeonSnowflakesBackground(isStatic = shouldPauseThemeBg, isBatterySaver = isBatterySaver, opacity = 1f)
+                    AppTheme.NEON_CHERRY_BLOSSOM -> NeonCherryBlossomBackground(isStatic = shouldPauseThemeBg, isBatterySaver = isBatterySaver, opacity = 1f)
+                    AppTheme.NEON_CONFETTI -> NeonConfettiBackground(isStatic = shouldPauseThemeBg, isBatterySaver = isBatterySaver, opacity = 1f)
+                    AppTheme.NEON_MOON -> NeonMoonBackground(isStatic = shouldPauseThemeBg, opacity = 1f)
+                    AppTheme.NEON_ROOM_FOG -> NeonRoomFogBackground(isStatic = shouldPauseThemeBg, opacity = 1f)
                     AppTheme.DEFAULT -> ElegantDarkBackground(opacity = 1f)
                 }
             }
@@ -389,6 +394,10 @@ fun MainAppNavigation(
                 val currentBackStackEntry by mainNavController.currentBackStackEntryAsState()
                 val currentRoute = currentBackStackEntry?.destination?.route?.substringBefore("/")
                 val fullRoute = currentBackStackEntry?.destination?.route
+
+                LaunchedEffect(currentRoute) {
+                    isThemeBgPaused = currentRoute != null && currentRoute != AppDestinations.CHAT_LIST
+                }
 
                 // Firebase Analytics: Track Screen Transitions
                 LaunchedEffect(fullRoute) {
@@ -478,8 +487,8 @@ fun MainAppNavigation(
                             onStoryExpandedChange = { isStoryExpanded = it },
                             isSearchCollapsed = isSearchCollapsed,
                             onSearchCollapsedChange = { isSearchCollapsed = it },
-                            storiesProgress = storiesProgress,
-                            onStoriesProgressChange = { storiesProgress = it },
+                            storiesProgress = 0f,
+                            onStoriesProgressChange = {},
                             requestSearchFocus = requestSearchFocus,
                             onSearchFocusHandled = { requestSearchFocus = false },
                             onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -943,24 +952,13 @@ fun ChatListScreen(
     val searchHeightPx = with(density) { searchBarHeightDp.toPx() }
 
     // Start with stories hidden (-storiesHeightPx) unless expanded
-    val headerOffsetAnimatable = remember { 
-        Animatable(if (isStoryExpanded) 0f else -storiesHeightPx) 
+    val headerOffsetPxState = remember {
+        mutableFloatStateOf(if (isStoryExpanded) 0f else -storiesHeightPx)
+    }
+    val headerOffsetAnimatable = remember {
+        Animatable(headerOffsetPxState.floatValue)
     }
     val animJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-
-    // Search bar unfolds between -maxHeaderHeightPx and -storiesHeightPx
-    val searchFraction by remember {
-        derivedStateOf {
-            ((headerOffsetAnimatable.value + maxHeaderHeightPx) / searchHeightPx).coerceIn(0f, 1f)
-        }
-    }
-
-    // Stories panel unfolds between -storiesHeightPx and 0f
-    val storiesFraction by remember {
-        derivedStateOf {
-            ((headerOffsetAnimatable.value + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)
-        }
-    }
 
     // Telegram-style spring specification: fluid, bouncy yet responsive
     val springSpec = remember {
@@ -968,6 +966,39 @@ fun ChatListScreen(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow
         )
+    }
+
+    fun animateHeaderTo(target: Float, onDone: (() -> Unit)? = null) {
+        animJob.value?.cancel()
+        animJob.value = coroutineScope.launch {
+            headerOffsetAnimatable.snapTo(headerOffsetPxState.floatValue)
+            headerOffsetAnimatable.animateTo(target, springSpec) {
+                headerOffsetPxState.floatValue = value
+            }
+            onDone?.invoke()
+        }
+    }
+
+    // Coarse boolean flags derived only when thresholds cross (zero recomposition per drag frame)
+    val isStoriesLayerMounted by remember(storiesHeightPx) {
+        derivedStateOf {
+            ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx) > 0.01f
+        }
+    }
+    val isSearchLayerMounted by remember(maxHeaderHeightPx, searchHeightPx) {
+        derivedStateOf {
+            ((headerOffsetPxState.floatValue + maxHeaderHeightPx) / searchHeightPx) > 0.01f
+        }
+    }
+    val isSearchCollapsedDerived by remember(maxHeaderHeightPx, searchHeightPx) {
+        derivedStateOf {
+            ((headerOffsetPxState.floatValue + maxHeaderHeightPx) / searchHeightPx) < 0.2f
+        }
+    }
+    val showCompactHeaderAvatars by remember(storiesHeightPx) {
+        derivedStateOf {
+            ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx) < 0.99f
+        }
     }
 
     // Automatic opening of stories and streams panel when reaching top edge of chat list
@@ -990,12 +1021,8 @@ fun ChatListScreen(
 
             // When scrolling up and reaching the very start of the chat list:
             if (isAtStart && wasScrolledDown && isScrollingUp) {
-                if (headerOffsetAnimatable.value < 0f && animJob.value?.isActive != true) {
-                    animJob.value?.cancel()
-                    animJob.value = coroutineScope.launch {
-                        headerOffsetAnimatable.animateTo(0f, springSpec)
-                        onStoryExpandedChange(true)
-                    }
+                if (headerOffsetPxState.floatValue < 0f && animJob.value?.isActive != true) {
+                    animateHeaderTo(0f) { onStoryExpandedChange(true) }
                 }
             }
 
@@ -1005,28 +1032,23 @@ fun ChatListScreen(
     }
 
     // Telegram "Pull-to-Reveal" Stories Panel Mechanics with sequential unfolding:
-    // 1. Scrolling down into chats collapses the stories panel first, then search bar.
-    // 2. Scrolling up reveals search bar first, and reaching the beginning of the list reveals the stories panel.
-    // 3. Elastic pull resistance and spring animation ensure smooth motion without jerks.
+    // Updates headerOffsetPxState synchronously without launching per-frame coroutines.
     val nestedScrollConnection = remember(maxHeaderHeightPx, storiesHeightPx, safeTabIndex) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 val delta = available.y
-                val currentOffset = headerOffsetAnimatable.value
+                val currentOffset = headerOffsetPxState.floatValue
 
                 // Cancel running animation on user drag
                 if (source == NestedScrollSource.UserInput && animJob.value?.isActive == true) {
                     animJob.value?.cancel()
                 }
 
-                // Scrolling DOWN into chats (delta < 0, finger dragging up):
-                // 1. If stories panel is open (offset > -storiesHeightPx), collapse stories first!
+                // 1. If stories panel is open, collapse stories first!
                 if (delta < 0f && currentOffset > -storiesHeightPx) {
                     val newOffset = (currentOffset + delta).coerceIn(-storiesHeightPx, 0f)
                     val consumedY = newOffset - currentOffset
-                    coroutineScope.launch {
-                        headerOffsetAnimatable.snapTo(newOffset)
-                    }
+                    headerOffsetPxState.floatValue = newOffset
                     return Offset(0f, consumedY)
                 }
 
@@ -1037,9 +1059,7 @@ fun ChatListScreen(
                     if (isScrolledPastTop) {
                         val newOffset = (currentOffset + delta).coerceIn(-maxHeaderHeightPx, -storiesHeightPx)
                         val consumedY = newOffset - currentOffset
-                        coroutineScope.launch {
-                            headerOffsetAnimatable.snapTo(newOffset)
-                        }
+                        headerOffsetPxState.floatValue = newOffset
                         return Offset(0f, consumedY)
                     }
                 }
@@ -1049,7 +1069,7 @@ fun ChatListScreen(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 val delta = available.y
-                val currentOffset = headerOffsetAnimatable.value
+                val currentOffset = headerOffsetPxState.floatValue
 
                 if (source == NestedScrollSource.UserInput && animJob.value?.isActive == true) {
                     animJob.value?.cancel()
@@ -1063,9 +1083,7 @@ fun ChatListScreen(
                 if (delta > 0f && currentOffset < -storiesHeightPx) {
                     val newOffset = (currentOffset + delta).coerceIn(-maxHeaderHeightPx, -storiesHeightPx)
                     val consumedY = newOffset - currentOffset
-                    coroutineScope.launch {
-                        headerOffsetAnimatable.snapTo(newOffset)
-                    }
+                    headerOffsetPxState.floatValue = newOffset
                     return Offset(0f, consumedY)
                 }
 
@@ -1075,9 +1093,7 @@ fun ChatListScreen(
                     val resistance = 0.85f - (0.35f * progress)
                     val newOffset = (currentOffset + delta * resistance).coerceIn(-storiesHeightPx, 0f)
                     val consumedY = (newOffset - currentOffset) / resistance
-                    coroutineScope.launch {
-                        headerOffsetAnimatable.snapTo(newOffset)
-                    }
+                    headerOffsetPxState.floatValue = newOffset
                     return Offset(0f, consumedY)
                 }
 
@@ -1085,40 +1101,27 @@ fun ChatListScreen(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                val currentOffset = headerOffsetAnimatable.value
+                val currentOffset = headerOffsetPxState.floatValue
                 val currentList = tabListStates[safeTabIndex]
                 val isAtVeryTop = (currentList?.firstVisibleItemIndex ?: 0) == 0 &&
                         (currentList?.firstVisibleItemScrollOffset ?: 0) == 0
 
                 if (currentOffset > -storiesHeightPx && currentOffset < 0f) {
-                    animJob.value?.cancel()
                     if (available.y < -120f) {
-                        animJob.value = coroutineScope.launch {
-                            headerOffsetAnimatable.animateTo(-storiesHeightPx, springSpec)
-                            onStoryExpandedChange(false)
-                        }
+                        animateHeaderTo(-storiesHeightPx) { onStoryExpandedChange(false) }
                         return available
                     } else if (available.y > 120f && isAtVeryTop) {
-                        animJob.value = coroutineScope.launch {
-                            headerOffsetAnimatable.animateTo(0f, springSpec)
-                            onStoryExpandedChange(true)
-                        }
+                        animateHeaderTo(0f) { onStoryExpandedChange(true) }
                         return available
                     } else {
                         val threshold = -storiesHeightPx * 0.70f
                         val shouldOpen = currentOffset > threshold && isAtVeryTop
                         val target = if (shouldOpen) 0f else -storiesHeightPx
-                        animJob.value = coroutineScope.launch {
-                            headerOffsetAnimatable.animateTo(target, springSpec)
-                            onStoryExpandedChange(shouldOpen)
-                        }
+                        animateHeaderTo(target) { onStoryExpandedChange(shouldOpen) }
                     }
                 } else if (currentOffset < -storiesHeightPx && currentOffset > -maxHeaderHeightPx) {
                     val target = if (currentOffset > -maxHeaderHeightPx + searchHeightPx * 0.5f) -storiesHeightPx else -maxHeaderHeightPx
-                    animJob.value?.cancel()
-                    animJob.value = coroutineScope.launch {
-                        headerOffsetAnimatable.animateTo(target, springSpec)
-                    }
+                    animateHeaderTo(target)
                 }
                 return super.onPreFling(available)
             }
@@ -1128,12 +1131,8 @@ fun ChatListScreen(
                     val currentList = tabListStates[safeTabIndex]
                     val isAtVeryTop = (currentList?.firstVisibleItemIndex ?: 0) == 0 &&
                             (currentList?.firstVisibleItemScrollOffset ?: 0) == 0
-                    if (isAtVeryTop && headerOffsetAnimatable.value < 0f) {
-                        animJob.value?.cancel()
-                        animJob.value = coroutineScope.launch {
-                            headerOffsetAnimatable.animateTo(0f, springSpec)
-                            onStoryExpandedChange(true)
-                        }
+                    if (isAtVeryTop && headerOffsetPxState.floatValue < 0f) {
+                        animateHeaderTo(0f) { onStoryExpandedChange(true) }
                     }
                 }
                 return super.onPostFling(consumed, available)
@@ -1141,27 +1140,20 @@ fun ChatListScreen(
         }
     }
 
-    LaunchedEffect(storiesFraction) {
-        onStoriesProgressChange(storiesFraction)
-    }
-
-    LaunchedEffect(searchFraction) {
-        onSearchCollapsedChange(searchFraction < 0.2f)
+    LaunchedEffect(isSearchCollapsedDerived) {
+        onSearchCollapsedChange(isSearchCollapsedDerived)
     }
 
     LaunchedEffect(isStoryExpanded) {
         val target = if (isStoryExpanded) 0f else -storiesHeightPx
-        if (headerOffsetAnimatable.value != target && animJob.value?.isActive != true) {
-            animJob.value?.cancel()
-            animJob.value = coroutineScope.launch {
-                headerOffsetAnimatable.animateTo(target, springSpec)
-            }
+        if (headerOffsetPxState.floatValue != target && animJob.value?.isActive != true) {
+            animateHeaderTo(target)
         }
     }
 
     LaunchedEffect(currentQuery) {
         if (currentQuery.isNotBlank()) {
-            headerOffsetAnimatable.animateTo(-storiesHeightPx, springSpec)
+            animateHeaderTo(-storiesHeightPx)
         }
     }
 
@@ -1169,7 +1161,7 @@ fun ChatListScreen(
         if (requestSearchFocus) {
             coroutineScope.launch {
                 tabListStates[safeTabIndex]?.animateScrollToItem(0)
-                headerOffsetAnimatable.animateTo(-storiesHeightPx, springSpec)
+                animateHeaderTo(-storiesHeightPx)
                 kotlinx.coroutines.delay(100)
                 try {
                     searchFocusRequester.requestFocus()
@@ -1199,17 +1191,18 @@ fun ChatListScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Start
                     ) {
-                        val compactAvatarScale = (1f - storiesProgress).coerceIn(0f, 1f)
-                        val compactAvatarAlpha = (1f - storiesProgress * 1.5f).coerceIn(0f, 1f)
-                        if (compactAvatarScale > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .graphicsLayer {
-                                        scaleX = compactAvatarScale
-                                        scaleY = compactAvatarScale
-                                        alpha = compactAvatarAlpha
-                                        transformOrigin = TransformOrigin(0f, 0.5f)
-                                    }
+                        if (showCompactHeaderAvatars) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.graphicsLayer {
+                                    val storiesFrac = ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)
+                                    val s = (1f - storiesFrac).coerceIn(0f, 1f)
+                                    val a = (1f - storiesFrac * 1.5f).coerceIn(0f, 1f)
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = a
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
                             ) {
                                 CompactStoryAvatarGroup(
                                     stories = headerStories,
@@ -1217,8 +1210,8 @@ fun ChatListScreen(
                                         onStoryExpandedChange(!isStoryExpanded)
                                     }
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
                             }
-                            Spacer(modifier = Modifier.width((6 * compactAvatarScale).dp))
                         }
 
                         AnimatedContent(
@@ -1324,7 +1317,7 @@ fun ChatListScreen(
                                 onSearchCollapsedChange(false)
                                 coroutineScope.launch {
                                     tabListStates[safeTabIndex]?.animateScrollToItem(0)
-                                    headerOffsetAnimatable.animateTo(-storiesHeightPx, springSpec)
+                                    animateHeaderTo(-storiesHeightPx)
                                     kotlinx.coroutines.delay(100)
                                     try {
                                         searchFocusRequester.requestFocus()
@@ -1420,72 +1413,92 @@ fun ChatListScreen(
             .imePadding()
             .nestedScroll(nestedScrollConnection)
     ) {
-        val avatarScale = (0.35f + 0.65f * storiesFraction).coerceIn(0.35f, 1f)
-        val storiesAlpha = storiesFraction.coerceIn(0f, 1f)
-        val searchScale = (0.75f + 0.25f * searchFraction).coerceIn(0.75f, 1f)
-        val searchAlpha = searchFraction.coerceIn(0f, 1f)
-
-        // Stage 3 element: Stories Panel (Height: 0 to storiesHeightDp, avatars scale and fade smoothly)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(storiesHeightDp * storiesFraction)
-                .clipToBounds()
-                .graphicsLayer {
-                    alpha = storiesAlpha
-                }
-        ) {
-            Column(
+        // Stage 3 element: Stories Panel (measured in layout phase, zero recomposition per drag pixel)
+        if (isStoriesLayerMounted) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
+                    .layout { measurable, constraints ->
+                        val frac = ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)
+                        val targetH = (storiesHeightPx * frac).roundToInt().coerceIn(0, constraints.maxHeight)
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = 0, maxHeight = storiesHeightPx.roundToInt().coerceAtMost(constraints.maxHeight))
+                        )
+                        layout(placeable.width, targetH) {
+                            placeable.placeRelative(0, targetH - placeable.height)
+                        }
+                    }
+                    .clipToBounds()
+                    .graphicsLayer {
+                        alpha = ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)
+                    }
             ) {
-                StoriesPanel(
-                    onStorySwipe = { onStoryExpandedChange(it) },
-                    onAvatarClick = { story -> 
-                        viewModel.addBot(Chat(story.id, story.author, isGroup = false, isChannel = false, isBot = false, lastMessage = ""))
-                        navController.navigate("profile/${story.id}") 
-                    },
-                    onLiveClick = { streamId ->
-                        navController.navigate("broadcast/$streamId")
-                    },
-                    viewModel = viewModel,
-                    avatarScale = avatarScale
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                ) {
+                    val storiesScale = (0.35f + 0.65f * ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)).coerceIn(0.35f, 1f)
+                    StoriesPanel(
+                        onStorySwipe = { onStoryExpandedChange(it) },
+                        onAvatarClick = { story ->
+                            viewModel.addBot(Chat(story.id, story.author, isGroup = false, isChannel = false, isBot = false, lastMessage = ""))
+                            navController.navigate("profile/${story.id}")
+                        },
+                        onLiveClick = { streamId ->
+                            navController.navigate("broadcast/$streamId")
+                        },
+                        viewModel = viewModel,
+                        avatarScale = storiesScale
+                    )
+                }
             }
         }
 
-        // Stage 2 element: Search Bar (Height: 0 to searchBarHeightDp, scales and fades smoothly)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(searchBarHeightDp * searchFraction)
-                .clipToBounds()
-                .graphicsLayer {
-                    alpha = searchAlpha
-                }
-        ) {
-            val searchPlaceholder = when (currentTab) {
-                is ChatTabItem.All -> "Поиск по всем чатам, каналам, ботам, людям..."
-                is ChatTabItem.Personal -> "Поиск личных чатов и пользователей..."
-                is ChatTabItem.Groups -> "Поиск групп по названию..."
-                is ChatTabItem.Channels -> "Поиск каналов по названию..."
-                is ChatTabItem.Bots -> "Поиск ботов по @username или названию..."
-                is ChatTabItem.Custom -> "Поиск в папке «${currentTab.title}»..."
-            }
-
-            Row(
+        // Stage 2 element: Search Bar (measured in layout phase, zero recomposition per drag pixel)
+        if (isSearchLayerMounted) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.Center)
-                    .graphicsLayer {
-                        scaleX = searchScale
-                        scaleY = searchScale
-                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    .layout { measurable, constraints ->
+                        val frac = ((headerOffsetPxState.floatValue + maxHeaderHeightPx) / searchHeightPx).coerceIn(0f, 1f)
+                        val targetH = (searchHeightPx * frac).roundToInt().coerceIn(0, constraints.maxHeight)
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = 0, maxHeight = searchHeightPx.roundToInt().coerceAtMost(constraints.maxHeight))
+                        )
+                        layout(placeable.width, targetH) {
+                            placeable.placeRelative(0, (targetH - placeable.height) / 2)
+                        }
                     }
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clipToBounds()
+                    .graphicsLayer {
+                        val frac = ((headerOffsetPxState.floatValue + maxHeaderHeightPx) / searchHeightPx).coerceIn(0f, 1f)
+                        alpha = frac
+                    }
             ) {
+                val searchPlaceholder = when (currentTab) {
+                    is ChatTabItem.All -> "Поиск по всем чатам, каналам, ботам, людям..."
+                    is ChatTabItem.Personal -> "Поиск личных чатов и пользователей..."
+                    is ChatTabItem.Groups -> "Поиск групп по названию..."
+                    is ChatTabItem.Channels -> "Поиск каналов по названию..."
+                    is ChatTabItem.Bots -> "Поиск ботов по @username или названию..."
+                    is ChatTabItem.Custom -> "Поиск в папке «${currentTab.title}»..."
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
+                        .graphicsLayer {
+                            val frac = ((headerOffsetPxState.floatValue + maxHeaderHeightPx) / searchHeightPx).coerceIn(0f, 1f)
+                            val s = (0.75f + 0.25f * frac).coerceIn(0.75f, 1f)
+                            scaleX = s
+                            scaleY = s
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 OutlinedTextField(
                     value = currentQuery,
                     onValueChange = { tabSearchQueries[safeTabIndex] = it },
@@ -1523,6 +1536,7 @@ fun ChatListScreen(
                     singleLine = true
                 )
             }
+        }
         }
 
         ScrollableTabRow(
@@ -1767,6 +1781,8 @@ fun ChatListScreen(
                 tabListStates.getOrPut(page) { LazyListState() }
             }
 
+            val archivedCount = remember(chats) { chats.count { it.isArchived && !it.isBlocked } }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1776,39 +1792,36 @@ fun ChatListScreen(
                     state = pageListState,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (pageQuery.isBlank() && page == 0) {
-                        item {
-                            val archivedCount = chats.count { it.isArchived && !it.isBlocked }
-                            if (archivedCount > 0) {
-                                ListItem(
-                                    headlineContent = { Text("Archived Chats", fontWeight = FontWeight.Bold) },
-                                    supportingContent = { Text("$archivedCount chat${if (archivedCount > 1) "s" else ""}") },
-                                    leadingContent = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Filled.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .clickable(
-                                            onClick = { navController.navigate("archived_chats") },
-                                            onClickLabel = "Открыть архивные чаты"
-                                        )
-                                        .semantics(mergeDescendants = true) {
-                                            role = Role.Button
-                                            contentDescription = "Архивные чаты, $archivedCount чатов"
-                                        }
-                                )
-                            }
+                    if (pageQuery.isBlank() && page == 0 && archivedCount > 0) {
+                        item(key = "archived_chats_row", contentType = "archived_header") {
+                            ListItem(
+                                headlineContent = { Text("Archived Chats", fontWeight = FontWeight.Bold) },
+                                supportingContent = { Text("$archivedCount chat${if (archivedCount > 1) "s" else ""}") },
+                                leadingContent = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Filled.Archive, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .clickable(
+                                        onClick = { navController.navigate("archived_chats") },
+                                        onClickLabel = "Открыть архивные чаты"
+                                    )
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                        contentDescription = "Архивные чаты, $archivedCount чатов"
+                                    }
+                            )
                         }
                     }
 
                     if (pageQuery.isNotBlank() && pageFilteredChats.isNotEmpty() && !pageDbSearchResults.isEmpty) {
-                        item {
+                        item(key = "search_local_header", contentType = "section_header") {
                             Text(
                                 "Чаты и сообщения",
                                 style = MaterialTheme.typography.labelLarge,
@@ -1821,7 +1834,7 @@ fun ChatListScreen(
 
                     // Empty state when folder has no chats yet
                     if (pageFilteredChats.isEmpty() && pageQuery.isBlank()) {
-                        item {
+                        item(key = "empty_folder_state", contentType = "empty_state") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1861,7 +1874,11 @@ fun ChatListScreen(
                         }
                     }
 
-                    items(pageFilteredChats, key = { it.id }) { chat ->
+                    items(
+                        items = pageFilteredChats,
+                        key = { it.id },
+                        contentType = { "chat_item" }
+                    ) { chat ->
                         val chatFolderTags = remember(customFolders, chatTagsEnabled, chat) {
                             if (!chatTagsEnabled) emptyList()
                             else {
@@ -1908,14 +1925,14 @@ fun ChatListScreen(
 
                         // Channels section
                         if (nonLocalChannels.isNotEmpty()) {
-                            item {
+                            item(key = "db_channels_header", contentType = "section_header") {
                                 DatabaseSearchSectionHeader(
                                     title = "Публичные каналы",
                                     icon = Icons.Filled.Campaign,
                                     count = nonLocalChannels.size
                                 )
                             }
-                            items(nonLocalChannels, key = { "db_channel_${it.id}" }) { channel ->
+                            items(nonLocalChannels, key = { "db_channel_${it.id}" }, contentType = { "db_search_row" }) { channel ->
                                 ChannelSearchResultItem(
                                     channel = channel,
                                     onClick = {
@@ -1930,14 +1947,14 @@ fun ChatListScreen(
 
                         // Groups section
                         if (nonLocalGroups.isNotEmpty()) {
-                            item {
+                            item(key = "db_groups_header", contentType = "section_header") {
                                 DatabaseSearchSectionHeader(
                                     title = "Публичные группы",
                                     icon = Icons.Filled.Group,
                                     count = nonLocalGroups.size
                                 )
                             }
-                            items(nonLocalGroups, key = { "db_group_${it.id}" }) { group ->
+                            items(nonLocalGroups, key = { "db_group_${it.id}" }, contentType = { "db_search_row" }) { group ->
                                 GroupSearchResultItem(
                                     group = group,
                                     onClick = {
@@ -1952,14 +1969,14 @@ fun ChatListScreen(
 
                         // Bots section
                         if (nonLocalBots.isNotEmpty()) {
-                            item {
+                            item(key = "db_bots_header", contentType = "section_header") {
                                 DatabaseSearchSectionHeader(
                                     title = "Боты KuoteX",
                                     icon = Icons.Filled.SmartToy,
                                     count = nonLocalBots.size
                                 )
                             }
-                            items(nonLocalBots, key = { "db_bot_${it.id}" }) { bot ->
+                            items(nonLocalBots, key = { "db_bot_${it.id}" }, contentType = { "db_search_row" }) { bot ->
                                 BotSearchResultItem(
                                     bot = bot,
                                     onClick = {
@@ -1974,14 +1991,14 @@ fun ChatListScreen(
 
                         // Users section
                         if (foundUsers.isNotEmpty()) {
-                            item {
+                            item(key = "db_users_header", contentType = "section_header") {
                                 DatabaseSearchSectionHeader(
                                     title = if (safeTabIndex == 1) "Найденные пользователи" else "Пользователи",
                                     icon = Icons.Filled.Person,
                                     count = foundUsers.size
                                 )
                             }
-                            items(foundUsers, key = { "db_user_${it.id}" }) { user ->
+                            items(foundUsers, key = { "db_user_${it.id}" }, contentType = { "db_search_row" }) { user ->
                                 UserSearchResultItem(
                                     user = user,
                                     onClick = {
@@ -2432,27 +2449,31 @@ fun SwipeableChatListItem(
                 else -> ""
             }
             
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(color)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
-            ) {
-                if (dismissState.targetValue != SwipeToDismissBoxValue.Settled) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (direction == SwipeToDismissBoxValue.StartToEnd) {
-                            Icon(icon, contentDescription = label, tint = Color.White)
-                            Spacer(Modifier.width(8.dp))
-                            Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        } else {
-                            Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Icon(icon, contentDescription = label, tint = Color.White)
+            if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled || dismissState.targetValue != SwipeToDismissBoxValue.Settled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(color)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd
+                ) {
+                    if (dismissState.targetValue != SwipeToDismissBoxValue.Settled) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                                Icon(icon, contentDescription = label, tint = Color.White)
+                                Spacer(Modifier.width(8.dp))
+                                Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            } else {
+                                Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(icon, contentDescription = label, tint = Color.White)
+                            }
                         }
                     }
                 }
+            } else {
+                Spacer(Modifier.fillMaxSize())
             }
         },
         content = {
@@ -2482,6 +2503,7 @@ fun ChatListItem(
     onAvatarClick: () -> Unit = {},
     onLongClick: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val chatTypeLabel = when {
         chat.isSecret -> "Секретный чат"
         chat.isChannel -> "Канал"
@@ -2489,19 +2511,32 @@ fun ChatListItem(
         chat.isBot -> "Бот"
         else -> "Личный чат"
     }
-    val presenceLabel = if (!chat.isGroup && !chat.isChannel && !chat.isBot) {
-        if (presence?.isOnline == true) "В сети"
-        else if (presence != null && presence.lastSeen > 0) {
-            val diff = System.currentTimeMillis() - presence.lastSeen
-            val timeStr = when {
+    val presenceStrings = remember(chat.isGroup, chat.isChannel, chat.isBot, presence) {
+        if (chat.isGroup || chat.isChannel || chat.isBot) {
+            null to null
+        } else if (presence?.isOnline == true) {
+            "В сети" to "Online"
+        } else if (presence != null && presence.lastSeen > 0) {
+            val diff = (System.currentTimeMillis() - presence.lastSeen).coerceAtLeast(0L)
+            val ruStr = when {
                 diff < 60_000 -> "только что"
                 diff < 3600_000 -> "${diff / 60_000} мин. назад"
                 diff < 86400_000 -> "${diff / 3600_000} ч. назад"
                 else -> "${diff / 86400_000} дн. назад"
             }
-            "был(а) $timeStr"
-        } else null
-    } else null
+            val enStr = when {
+                diff < 60_000 -> "just now"
+                diff < 3600_000 -> "${diff / 60_000}m ago"
+                diff < 86400_000 -> "${diff / 3600_000}h ago"
+                else -> "${diff / 86400_000}d ago"
+            }
+            "был(а) $ruStr" to "Last active $enStr"
+        } else {
+            null to null
+        }
+    }
+    val presenceLabel = presenceStrings.first
+    val presenceDisplayLabel = presenceStrings.second
 
     val messageStatusLabel = when {
         isTyping -> "Печатает..."
@@ -2514,14 +2549,23 @@ fun ChatListItem(
     val unreadLabel = if (chat.unreadCount > 0) "${chat.unreadCount} непрочитанных сообщений" else null
     val pinnedLabel = if (chat.isPinned) "Закрепленный чат" else null
 
-    val chatItemAccessibilityDescription = listOfNotNull(
+    val chatItemAccessibilityDescription = remember(
         pinnedLabel,
         chatTypeLabel,
         chat.title,
         presenceLabel,
         messageStatusLabel,
         unreadLabel
-    ).joinToString(", ")
+    ) {
+        listOfNotNull(
+            pinnedLabel,
+            chatTypeLabel,
+            chat.title,
+            presenceLabel,
+            messageStatusLabel,
+            unreadLabel
+        ).joinToString(", ")
+    }
 
     // Highlighted card container for pinned chats
     val rowModifier = if (chat.isPinned) {
@@ -2555,10 +2599,13 @@ fun ChatListItem(
             .padding(vertical = 10.dp, horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Avatar
-        val botObj = com.example.ui.botapi.BotRegistry.getBot(chat.id) ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chat.id }
-        val customBot = botObj as? com.example.ui.botapi.CustomBot
-        val avatarUrl = customBot?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/100"
+        // Avatar (cached lookup + GPU hardware bitmap at list thumbnail size)
+        val avatarUrl = remember(chat.id) {
+            val botObj = com.example.ui.botapi.BotRegistry.getBot(chat.id)
+                ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chat.id }
+            val customBot = botObj as? com.example.ui.botapi.CustomBot
+            customBot?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/120"
+        }
 
         Box(
             modifier = Modifier
@@ -2576,17 +2623,20 @@ fun ChatListItem(
                 },
             contentAlignment = Alignment.Center
         ) {
+            val letter = remember(chat.title) { chat.title.take(1).uppercase() }
+            Text(letter, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.align(Alignment.Center))
             AsyncImage(
-                model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).allowHardware(false)
-                    .data(avatarUrl)
-                    .crossfade(true)
-                    .build(),
+                model = remember(avatarUrl, context) {
+                    ImageRequest.Builder(context)
+                        .data(avatarUrl)
+                        .size(144)
+                        .crossfade(120)
+                        .build()
+                },
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(CircleShape)
             )
-            val letter = chat.title.take(1).uppercase()
-            Text(letter, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.align(Alignment.Center).zIndex(-1f))
         }
         
         Spacer(modifier = Modifier.width(14.dp))
@@ -2637,19 +2687,12 @@ fun ChatListItem(
                     }
                 }
             }
-            if (!chat.isGroup && !chat.isChannel && !chat.isBot) {
-                if (presence?.isOnline == true) {
-                    Text("Online", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4CAF50))
-                } else if (presence != null && presence.lastSeen > 0) {
-                    val diff = System.currentTimeMillis() - presence.lastSeen
-                    val timeStr = when {
-                        diff < 60_000 -> "just now"
-                        diff < 3600_000 -> "${diff / 60_000}m ago"
-                        diff < 86400_000 -> "${diff / 3600_000}h ago"
-                        else -> "${diff / 86400_000}d ago"
-                    }
-                    Text("Last active $timeStr", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                }
+            if (presenceDisplayLabel != null) {
+                Text(
+                    text = presenceDisplayLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (presence?.isOnline == true) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                )
             }
             if (isTyping) {
                 Text(
@@ -2740,23 +2783,7 @@ fun ChatListItem(
 
                 if (chat.lastMessageTimestamp > 0L) {
                     val timeStr = remember(chat.lastMessageTimestamp) {
-                        val date = java.util.Date(chat.lastMessageTimestamp)
-                        val now = System.currentTimeMillis()
-                        val diff = now - chat.lastMessageTimestamp
-                        val calNow = java.util.Calendar.getInstance()
-                        val calMsg = java.util.Calendar.getInstance().apply { time = date }
-                        when {
-                            calNow.get(java.util.Calendar.YEAR) == calMsg.get(java.util.Calendar.YEAR) &&
-                            calNow.get(java.util.Calendar.DAY_OF_YEAR) == calMsg.get(java.util.Calendar.DAY_OF_YEAR) -> {
-                                java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(date)
-                            }
-                            diff < 7 * 86400_000L -> {
-                                java.text.SimpleDateFormat("EEE", java.util.Locale("ru")).format(date)
-                            }
-                            else -> {
-                                java.text.SimpleDateFormat("dd.MM", java.util.Locale.getDefault()).format(date)
-                            }
-                        }
+                        ChatDateTimeFormatter.formatChatListTimestamp(chat.lastMessageTimestamp)
                     }
                     Text(
                         text = timeStr,
@@ -4286,9 +4313,10 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         AsyncImage(
-                            model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).allowHardware(false)
+                            model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                                 .data(account?.profilePicUrl ?: "")
-                                .crossfade(true)
+                                .size(192)
+                                .crossfade(120)
                                 .build(),
                             contentDescription = "Фото профиля ${account?.displayName ?: ""}",
                             modifier = Modifier

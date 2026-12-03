@@ -302,38 +302,38 @@ fun MainAppNavGraph(
         modifier = modifier,
         enterTransition = {
             slideInHorizontally(
-                animationSpec = tween(durationMillis = 300, easing = NavForwardEasing)
-            ) { fullWidth -> (fullWidth * 0.92f).toInt() } +
-                fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                animationSpec = tween(durationMillis = 250, easing = NavForwardEasing)
+            ) { fullWidth -> (fullWidth * 0.90f).toInt() } +
+                fadeIn(animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing))
         },
         exitTransition = {
             slideOutHorizontally(
-                animationSpec = tween(durationMillis = 300, easing = NavForwardEasing)
-            ) { fullWidth -> -(fullWidth * 0.22f).toInt() } +
+                animationSpec = tween(durationMillis = 250, easing = NavForwardEasing)
+            ) { fullWidth -> -(fullWidth * 0.20f).toInt() } +
                 scaleOut(
                     targetScale = 0.96f,
-                    animationSpec = tween(durationMillis = 300, easing = NavForwardEasing)
+                    animationSpec = tween(durationMillis = 250, easing = NavForwardEasing)
                 ) +
-                fadeOut(animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing))
+                fadeOut(animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing))
         },
         popEnterTransition = {
             slideInHorizontally(
-                animationSpec = tween(durationMillis = 300, easing = NavBackEasing)
-            ) { fullWidth -> -(fullWidth * 0.22f).toInt() } +
+                animationSpec = tween(durationMillis = 250, easing = NavBackEasing)
+            ) { fullWidth -> -(fullWidth * 0.20f).toInt() } +
                 scaleIn(
                     initialScale = 0.96f,
-                    animationSpec = tween(durationMillis = 300, easing = NavBackEasing)
+                    animationSpec = tween(durationMillis = 250, easing = NavBackEasing)
                 ) +
-                fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing))
         },
         popExitTransition = {
             slideOutHorizontally(
-                animationSpec = tween(durationMillis = 280, easing = NavBackEasing)
+                animationSpec = tween(durationMillis = 240, easing = NavBackEasing)
             ) { fullWidth -> fullWidth } +
                 fadeOut(
                     animationSpec = tween(
-                        durationMillis = 210,
-                        delayMillis = 55,
+                        durationMillis = 180,
+                        delayMillis = 45,
                         easing = FastOutLinearInEasing
                     )
                 )

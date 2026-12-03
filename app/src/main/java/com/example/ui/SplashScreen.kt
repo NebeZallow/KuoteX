@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
@@ -43,11 +44,10 @@ fun SplashScreen(
 
     LaunchedEffect(Unit) {
         isVisible = true
-        // Iceberg rises first, then KuoteX emblem emerges into focus
-        delay(700)
+        // Crisp, responsive iceberg & emblem reveal without artificial blocking
+        delay(220)
         showLogo = true
-        // Allow user to view the full emblem and branding
-        delay(1800)
+        delay(580)
         if (!animationCompleted) {
             animationCompleted = true
             onAnimationReadyToTransition()
@@ -58,53 +58,59 @@ fun SplashScreen(
     val transition = updateTransition(targetState = isVisible, label = "splashTransition")
 
     val icebergScale by transition.animateFloat(
-        transitionSpec = { tween(1600, easing = FastOutSlowInEasing) },
+        transitionSpec = { tween(650, easing = FastOutSlowInEasing) },
         label = "icebergScale"
     ) { visible ->
-        if (visible) 1f else 0.4f
+        if (visible) 1f else 0.55f
     }
 
     val glowOpacity by transition.animateFloat(
-        transitionSpec = { tween(1400, easing = LinearEasing) },
+        transitionSpec = { tween(600, easing = FastOutSlowInEasing) },
         label = "glowOpacity"
     ) { visible ->
         if (visible) 0.85f else 0f
     }
 
     val yOffset by transition.animateFloat(
-        transitionSpec = { tween(1600, easing = FastOutSlowInEasing) },
+        transitionSpec = { tween(650, easing = FastOutSlowInEasing) },
         label = "yOffset"
     ) { visible ->
-        if (visible) 0f else 180f
+        if (visible) 0f else 90f
     }
 
     // Logo entrance animation
     val logoAlpha by animateFloatAsState(
         targetValue = if (showLogo) 1f else 0f,
-        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
         label = "logoAlpha"
     )
 
     val logoScale by animateFloatAsState(
-        targetValue = if (showLogo) 1f else 0.72f,
+        targetValue = if (showLogo) 1f else 0.82f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
         ),
         label = "logoScale"
     )
 
-    // Pulsing halo around the KuoteX logo
+    // Pulsing halo around the KuoteX logo (only runs while splash is active)
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val haloPulse by infiniteTransition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 0.95f,
+        initialValue = 0.55f,
+        targetValue = 0.92f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
+            animation = tween(1400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "haloPulse"
     )
+
+    val icebergPath = remember { Path() }
+    val leftFacet = remember { Path() }
+    val rightFacet = remember { Path() }
+    val ridgePath = remember { Path() }
+    val reflectionPath = remember { Path() }
 
     Box(
         modifier = Modifier
@@ -123,6 +129,29 @@ fun SplashScreen(
                     )
                 )
             )
+            .drawWithCache {
+                val width = size.width
+                val height = size.height
+                val grainXList = ArrayList<Pair<Float, Float>>(((width / 24f).toInt() + 1).coerceAtLeast(1))
+                var gx = 0f
+                var idx = 0
+                while (gx < width) {
+                    grainXList.add(gx to (if (idx % 3 == 0) 0.04f else 0.018f))
+                    gx += 24f
+                    idx++
+                }
+                onDrawBehind {
+                    for (i in 0 until grainXList.size) {
+                        val (lineX, lineAlpha) = grainXList[i]
+                        drawLine(
+                            color = Color.White.copy(alpha = lineAlpha),
+                            start = Offset(lineX, 0f),
+                            end = Offset(lineX, height),
+                            strokeWidth = 1f
+                        )
+                    }
+                }
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -136,26 +165,12 @@ fun SplashScreen(
             },
         contentAlignment = Alignment.Center
     ) {
-        // Background Canvas: Brushed metal subtle grain + Iceberg neon artwork
+        // Iceberg neon artwork reusing pre-allocated Paths
         Canvas(modifier = Modifier.fillMaxSize()) {
             val width = size.width
             val height = size.height
-            val centerX = width / 2
-            val centerY = height / 2 + yOffset + 40f // positioned slightly below logo
-
-            // Draw subtle vertical brushed steel grain lines (matching the metallic photo background)
-            val step = 24f
-            var x = 0f
-            while (x < width) {
-                val alphaVal = if (((x.toInt() / 24) % 3) == 0) 0.04f else 0.018f
-                drawLine(
-                    color = Color.White.copy(alpha = alphaVal),
-                    start = Offset(x, 0f),
-                    end = Offset(x, height),
-                    strokeWidth = 1f
-                )
-                x += step
-            }
+            val centerX = width / 2f
+            val centerY = height / 2f + yOffset + 40f
 
             // Radial Neon Aqua/Cyan Glow
             drawCircle(
@@ -172,8 +187,8 @@ fun SplashScreen(
                 center = Offset(centerX, centerY)
             )
 
-            // Iceberg Polygon Paths
-            val icebergPath = Path().apply {
+            icebergPath.reset()
+            icebergPath.apply {
                 moveTo(centerX, centerY - 180f * icebergScale)
                 lineTo(centerX + 60f * icebergScale, centerY - 80f * icebergScale)
                 lineTo(centerX + 120f * icebergScale, centerY - 20f * icebergScale)
@@ -184,7 +199,8 @@ fun SplashScreen(
                 close()
             }
 
-            val leftFacet = Path().apply {
+            leftFacet.reset()
+            leftFacet.apply {
                 moveTo(centerX, centerY - 180f * icebergScale)
                 lineTo(centerX - 40f * icebergScale, centerY - 90f * icebergScale)
                 lineTo(centerX - 90f * icebergScale, centerY - 40f * icebergScale)
@@ -193,7 +209,8 @@ fun SplashScreen(
                 close()
             }
 
-            val rightFacet = Path().apply {
+            rightFacet.reset()
+            rightFacet.apply {
                 moveTo(centerX, centerY - 180f * icebergScale)
                 lineTo(centerX + 60f * icebergScale, centerY - 80f * icebergScale)
                 lineTo(centerX + 120f * icebergScale, centerY - 20f * icebergScale)
@@ -202,7 +219,8 @@ fun SplashScreen(
                 close()
             }
 
-            val ridgePath = Path().apply {
+            ridgePath.reset()
+            ridgePath.apply {
                 moveTo(centerX, centerY - 180f * icebergScale)
                 lineTo(centerX - 20f * icebergScale, centerY - 50f * icebergScale)
                 lineTo(centerX + 10f * icebergScale, centerY + 30f * icebergScale)
@@ -242,7 +260,8 @@ fun SplashScreen(
             )
 
             // Iceberg Subsurface Reflection
-            val reflectionPath = Path().apply {
+            reflectionPath.reset()
+            reflectionPath.apply {
                 moveTo(centerX - 140f * icebergScale, centerY + 80f * icebergScale)
                 lineTo(centerX + 160f * icebergScale, centerY + 80f * icebergScale)
                 lineTo(centerX + 100f * icebergScale, centerY + 180f * icebergScale)

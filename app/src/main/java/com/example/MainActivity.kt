@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
                 val splashAlpha by splashTransition.animateFloat(
                     transitionSpec = {
                         androidx.compose.animation.core.tween(
-                            durationMillis = 440,
+                            durationMillis = 280,
                             easing = androidx.compose.animation.core.FastOutSlowInEasing
                         )
                     },
@@ -153,13 +153,13 @@ class MainActivity : ComponentActivity() {
                 val splashExitScale by splashTransition.animateFloat(
                     transitionSpec = {
                         androidx.compose.animation.core.tween(
-                            durationMillis = 460,
+                            durationMillis = 300,
                             easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
                         )
                     },
                     label = "splashExitScale"
                 ) { state ->
-                    if (state == com.example.ui.SplashTransitionState.ACTIVE) 1f else 1.24f
+                    if (state == com.example.ui.SplashTransitionState.ACTIVE) 1f else 1.12f
                 }
 
                 LaunchedEffect(Unit) {
@@ -213,7 +213,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(splashState, isStartupWarm) {
                     if (splashState == com.example.ui.SplashTransitionState.TRANSITIONING && isStartupWarm) {
-                        kotlinx.coroutines.delay(460)
+                        kotlinx.coroutines.delay(300)
                         splashState = com.example.ui.SplashTransitionState.DISMISSED
                     }
                 }

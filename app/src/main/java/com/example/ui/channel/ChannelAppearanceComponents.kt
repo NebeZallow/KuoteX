@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -271,14 +272,12 @@ fun WallpaperLuxuryEdgeFadeOverlay(
     edgeIntensity: Float = 1f
 ) {
     val scale = edgeIntensity.coerceIn(0.25f, 1.25f)
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val maxDim = kotlin.math.max(w, h).coerceAtLeast(1f)
-
-        // Smooth top-to-bottom luxury gradient fade so status bar, TopAppBar, and bottom composer melt into the wallpaper
-        drawRect(
-            brush = Brush.verticalGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val maxDim = kotlin.math.max(w, h).coerceAtLeast(1f)
+            val verticalBrush = Brush.verticalGradient(
                 colorStops = arrayOf(
                     0.00f to fadeColor.copy(alpha = (0.88f * scale).coerceIn(0f, 0.96f)),
                     0.09f to fadeColor.copy(alpha = (0.54f * scale).coerceIn(0f, 0.90f)),
@@ -288,13 +287,11 @@ fun WallpaperLuxuryEdgeFadeOverlay(
                     0.82f to fadeColor.copy(alpha = (0.22f * scale).coerceIn(0f, 0.80f)),
                     0.92f to fadeColor.copy(alpha = (0.62f * scale).coerceIn(0f, 0.92f)),
                     1.00f to fadeColor.copy(alpha = (0.92f * scale).coerceIn(0f, 0.98f))
-                )
+                ),
+                startY = 0f,
+                endY = h
             )
-        )
-
-        // Soft left & right edge fade so cropped sides dissolve cleanly
-        drawRect(
-            brush = Brush.horizontalGradient(
+            val horizontalBrush = Brush.horizontalGradient(
                 colorStops = arrayOf(
                     0.00f to fadeColor.copy(alpha = (0.58f * scale).coerceIn(0f, 0.85f)),
                     0.07f to fadeColor.copy(alpha = (0.22f * scale).coerceIn(0f, 0.65f)),
@@ -302,24 +299,28 @@ fun WallpaperLuxuryEdgeFadeOverlay(
                     0.84f to Color.Transparent,
                     0.93f to fadeColor.copy(alpha = (0.22f * scale).coerceIn(0f, 0.65f)),
                     1.00f to fadeColor.copy(alpha = (0.58f * scale).coerceIn(0f, 0.85f))
-                )
+                ),
+                startX = 0f,
+                endX = w
             )
-        )
-
-        // Subtle radial vignette framing the center messages area
-        drawRect(
-            brush = Brush.radialGradient(
+            val vignetteCenter = Offset(w * 0.5f, h * 0.48f)
+            val vignetteBrush = Brush.radialGradient(
                 colorStops = arrayOf(
                     0.00f to Color.Transparent,
                     0.56f to Color.Transparent,
                     0.86f to fadeColor.copy(alpha = (0.28f * scale).coerceIn(0f, 0.72f)),
                     1.00f to fadeColor.copy(alpha = (0.64f * scale).coerceIn(0f, 0.88f))
                 ),
-                center = Offset(w * 0.5f, h * 0.48f),
+                center = vignetteCenter,
                 radius = maxDim * 0.76f
             )
-        )
-    }
+            onDrawBehind {
+                drawRect(brush = verticalBrush)
+                drawRect(brush = horizontalBrush)
+                drawRect(brush = vignetteBrush)
+            }
+        }
+    )
 }
 
 /**
@@ -355,8 +356,7 @@ fun ChannelWallpaperCanvas(
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(customUri)
-                    .crossfade(true)
-                    .allowHardware(false)
+                    .crossfade(120)
                     .build(),
                 contentDescription = "Обои канала из галереи",
                 contentScale = ContentScale.Crop,
@@ -379,37 +379,42 @@ fun ChannelWallpaperCanvas(
                     .background(Brush.verticalGradient(gradient))
             )
 
-            // Ambient luxury radial highlights matching the wallpaper tone
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val accentTop = gradient.firstOrNull() ?: Color(0xFF1D283A)
-                val accentBottom = gradient.lastOrNull() ?: Color(0xFF0E1522)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (isDark) 0.045f else 0.18f),
-                            accentTop.copy(alpha = 0.0f)
-                        ),
-                        center = Offset(w * 0.24f, h * 0.28f),
-                        radius = kotlin.math.min(w, h) * 0.72f
-                    ),
-                    center = Offset(w * 0.24f, h * 0.28f),
-                    radius = kotlin.math.min(w, h) * 0.72f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF7C5CFF).copy(alpha = if (isDark) 0.06f else 0.08f),
-                            accentBottom.copy(alpha = 0.0f)
-                        ),
-                        center = Offset(w * 0.78f, h * 0.70f),
-                        radius = kotlin.math.min(w, h) * 0.78f
-                    ),
-                    center = Offset(w * 0.78f, h * 0.70f),
-                    radius = kotlin.math.min(w, h) * 0.78f
-                )
-            }
+            // Ambient luxury radial highlights matching the wallpaper tone (cached)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val minDim = kotlin.math.min(w, h).coerceAtLeast(1f)
+                        val accentTop = gradient.firstOrNull() ?: Color(0xFF1D283A)
+                        val accentBottom = gradient.lastOrNull() ?: Color(0xFF0E1522)
+                        val center1 = Offset(w * 0.24f, h * 0.28f)
+                        val radius1 = minDim * 0.72f
+                        val brush1 = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (isDark) 0.045f else 0.18f),
+                                accentTop.copy(alpha = 0.0f)
+                            ),
+                            center = center1,
+                            radius = radius1
+                        )
+                        val center2 = Offset(w * 0.78f, h * 0.70f)
+                        val radius2 = minDim * 0.78f
+                        val brush2 = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF7C5CFF).copy(alpha = if (isDark) 0.06f else 0.08f),
+                                accentBottom.copy(alpha = 0.0f)
+                            ),
+                            center = center2,
+                            radius = radius2
+                        )
+                        onDrawBehind {
+                            drawCircle(brush = brush1, center = center1, radius = radius1)
+                            drawCircle(brush = brush2, center = center2, radius = radius2)
+                        }
+                    }
+            )
 
             if (preset.patternType != "none") {
                 val baseAlpha = if (isDark) 0.055f else 0.11f

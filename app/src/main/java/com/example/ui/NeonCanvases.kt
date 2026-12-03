@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -66,77 +67,74 @@ fun ElegantDarkBackground(opacity: Float = 1.0f) {
             alpha = (if (isDark) 0.58f else 0.16f) * clampedOpacity,
             modifier = Modifier.fillMaxSize()
         )
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val width = size.width
-            val height = size.height
-            val minDim = min(width, height).coerceAtLeast(1f)
-            val maxDim = kotlin.math.max(width, height).coerceAtLeast(1f)
-
-            // Ambient color accents for depth
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(pColor.copy(alpha = 0.14f * clampedOpacity), Color.Transparent),
-                    center = Offset(width * 0.22f, height * 0.28f),
-                    radius = minDim * 0.85f
-                ),
-                center = Offset(width * 0.22f, height * 0.28f),
-                radius = minDim * 0.85f
-            )
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(sColor.copy(alpha = 0.11f * clampedOpacity), Color.Transparent),
-                    center = Offset(width * 0.82f, height * 0.72f),
-                    radius = minDim * 0.85f
-                ),
-                center = Offset(width * 0.82f, height * 0.72f),
-                radius = minDim * 0.85f
-            )
-
-            // Smooth vertical edge feathering (top header & bottom composer zone)
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to edgeBase.copy(alpha = if (isDark) 0.90f else 0.88f),
-                        0.10f to edgeBase.copy(alpha = if (isDark) 0.62f else 0.74f),
-                        0.22f to edgeBase.copy(alpha = if (isDark) 0.22f else 0.58f),
-                        0.36f to edgeBase.copy(alpha = if (isDark) 0.06f else 0.48f),
-                        0.68f to edgeBase.copy(alpha = if (isDark) 0.08f else 0.50f),
-                        0.82f to edgeBase.copy(alpha = if (isDark) 0.34f else 0.66f),
-                        0.93f to edgeBase.copy(alpha = if (isDark) 0.72f else 0.82f),
-                        1.00f to edgeBase.copy(alpha = if (isDark) 0.94f else 0.92f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val width = size.width
+                    val height = size.height
+                    val minDim = min(width, height).coerceAtLeast(1f)
+                    val maxDim = kotlin.math.max(width, height).coerceAtLeast(1f)
+                    val center1 = Offset(width * 0.22f, height * 0.28f)
+                    val radius1 = minDim * 0.85f
+                    val brush1 = Brush.radialGradient(
+                        colors = listOf(pColor.copy(alpha = 0.14f * clampedOpacity), Color.Transparent),
+                        center = center1,
+                        radius = radius1
                     )
-                )
-            )
-
-            // Smooth left & right lateral edge fade so cropped photo sides melt invisibly
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to edgeBase.copy(alpha = if (isDark) 0.68f else 0.50f),
-                        0.08f to edgeBase.copy(alpha = if (isDark) 0.28f else 0.20f),
-                        0.18f to Color.Transparent,
-                        0.82f to Color.Transparent,
-                        0.92f to edgeBase.copy(alpha = if (isDark) 0.28f else 0.20f),
-                        1.00f to edgeBase.copy(alpha = if (isDark) 0.68f else 0.50f)
+                    val center2 = Offset(width * 0.82f, height * 0.72f)
+                    val radius2 = minDim * 0.85f
+                    val brush2 = Brush.radialGradient(
+                        colors = listOf(sColor.copy(alpha = 0.11f * clampedOpacity), Color.Transparent),
+                        center = center2,
+                        radius = radius2
                     )
-                )
-            )
-
-            // Soft radial corner vignette for a luxury obsidian frame
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.55f to Color.Transparent,
-                        0.84f to edgeBase.copy(alpha = if (isDark) 0.36f else 0.22f),
-                        1.00f to edgeBase.copy(alpha = if (isDark) 0.72f else 0.42f)
-                    ),
-                    center = Offset(width * 0.5f, height * 0.48f),
-                    radius = maxDim * 0.76f
-                )
-            )
-        }
+                    val verticalBrush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to edgeBase.copy(alpha = if (isDark) 0.90f else 0.88f),
+                            0.10f to edgeBase.copy(alpha = if (isDark) 0.62f else 0.74f),
+                            0.22f to edgeBase.copy(alpha = if (isDark) 0.22f else 0.58f),
+                            0.36f to edgeBase.copy(alpha = if (isDark) 0.06f else 0.48f),
+                            0.68f to edgeBase.copy(alpha = if (isDark) 0.08f else 0.50f),
+                            0.82f to edgeBase.copy(alpha = if (isDark) 0.34f else 0.66f),
+                            0.93f to edgeBase.copy(alpha = if (isDark) 0.72f else 0.82f),
+                            1.00f to edgeBase.copy(alpha = if (isDark) 0.94f else 0.92f)
+                        ),
+                        startY = 0f,
+                        endY = height
+                    )
+                    val horizontalBrush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.00f to edgeBase.copy(alpha = if (isDark) 0.68f else 0.50f),
+                            0.08f to edgeBase.copy(alpha = if (isDark) 0.28f else 0.20f),
+                            0.18f to Color.Transparent,
+                            0.82f to Color.Transparent,
+                            0.92f to edgeBase.copy(alpha = if (isDark) 0.28f else 0.20f),
+                            1.00f to edgeBase.copy(alpha = if (isDark) 0.68f else 0.50f)
+                        ),
+                        startX = 0f,
+                        endX = width
+                    )
+                    val vignetteCenter = Offset(width * 0.5f, height * 0.48f)
+                    val vignetteBrush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            0.84f to edgeBase.copy(alpha = if (isDark) 0.36f else 0.22f),
+                            1.00f to edgeBase.copy(alpha = if (isDark) 0.72f else 0.42f)
+                        ),
+                        center = vignetteCenter,
+                        radius = maxDim * 0.76f
+                    )
+                    onDrawBehind {
+                        drawCircle(brush = brush1, center = center1, radius = radius1)
+                        drawCircle(brush = brush2, center = center2, radius = radius2)
+                        drawRect(brush = verticalBrush)
+                        drawRect(brush = horizontalBrush)
+                        drawRect(brush = vignetteBrush)
+                    }
+                }
+        )
     }
 }
 
@@ -338,16 +336,22 @@ class Confetti(val color: Color) {
 
 // 4. Neon Moon System
 @Composable
-fun NeonMoonBackground(opacity: Float = 1.0f) {
-    val infiniteTransition = rememberInfiniteTransition()
-    val time by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1000f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(100000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
+fun NeonMoonBackground(isStatic: Boolean = false, opacity: Float = 1.0f) {
+    val time = if (isStatic) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "neonMoon")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1000f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(100000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "moonTime"
         )
-    )
+        animated
+    }
 
     Canvas(modifier = Modifier.fillMaxSize().background(Color(0xFF020205))) {
         // Starry Sky
@@ -391,16 +395,22 @@ fun NeonMoonBackground(opacity: Float = 1.0f) {
 
 // 5. Yellow Neon Room with Fog 
 @Composable
-fun NeonRoomFogBackground(opacity: Float = 1.0f) {
-    val infiniteTransition = rememberInfiniteTransition()
-    val time by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
+fun NeonRoomFogBackground(isStatic: Boolean = false, opacity: Float = 1.0f) {
+    val time = if (isStatic) {
+        0.25f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "neonRoomFog")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(3000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "fogTime"
         )
-    )
+        animated
+    }
 
     Canvas(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0A))) {
         val yellowNeon = Color(0xFFFFF000).copy(alpha = opacity)

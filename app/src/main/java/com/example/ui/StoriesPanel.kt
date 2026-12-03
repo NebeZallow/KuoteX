@@ -227,35 +227,34 @@ fun CompactStoryAvatarGroup(
 @Composable
 fun LivePulsatingRing(
     modifier: Modifier = Modifier,
+    animatePulse: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "live_ring")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rotation"
-    )
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.98f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
+    val pulseScale = if (animatePulse) {
+        val infiniteTransition = rememberInfiniteTransition(label = "live_ring")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.98f,
+            targetValue = 1.04f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse"
+        )
+        animated
+    } else {
+        1f
+    }
 
-    val gradientColors = listOf(
-        Color(0xFFFF1744), // Vivid Red
-        Color(0xFFFF4081), // Pink
-        Color(0xFF9C27B0), // Purple
-        Color(0xFF00E5FF), // Cyan
-        Color(0xFFFF1744)  // Loop
-    )
+    val gradientColors = remember {
+        listOf(
+            Color(0xFFFF1744), // Vivid Red
+            Color(0xFFFF4081), // Pink
+            Color(0xFF9C27B0), // Purple
+            Color(0xFF00E5FF), // Cyan
+            Color(0xFFFF1744)  // Loop
+        )
+    }
 
     Box(
         modifier = modifier.graphicsLayer {
@@ -516,7 +515,11 @@ fun StoriesPanel(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        items(stories, key = { it.id }) { story ->
+        items(
+            items = stories,
+            key = { it.id },
+            contentType = { if (it.isLive) "story_live" else "story_regular" }
+        ) { story ->
             val isMyStory = story.id == "1"
             val currentScale = avatarScale.coerceIn(0.2f, 1f)
             Column(
@@ -543,7 +546,8 @@ fun StoriesPanel(
             ) {
                 if (story.isLive) {
                     LivePulsatingRing(
-                        modifier = Modifier.size(68.dp)
+                        modifier = Modifier.size(68.dp),
+                        animatePulse = currentScale > 0.5f
                     ) {
                         AsyncImage(
                             model = story.avatarUrl,

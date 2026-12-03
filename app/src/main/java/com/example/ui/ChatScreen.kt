@@ -892,9 +892,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             val topBarAvatarUrl = customBotAvatar?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/400"
 
                             coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).allowHardware(false)
+                                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                                     .data(topBarAvatarUrl)
-                                    .crossfade(true)
+                                    .size(128)
+                                    .crossfade(120)
                                     .build(),
                                 contentDescription = null,
                                 modifier = avatarModifier,
@@ -2586,8 +2587,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 coil.compose.AsyncImage(
                                     model = coil.request.ImageRequest.Builder(context)
                                         .data(compressionPreviewStats?.compressedUri ?: selectedFileUri)
-                                        .crossfade(true)
-                                        .allowHardware(false)
+                                        .size(720)
+                                        .crossfade(120)
                                         .build(),
                                     contentDescription = "Selected Photo",
                                     modifier = Modifier.fillMaxSize(),
@@ -3433,9 +3434,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     ) {
                         if (descriptionPictureUri != null && descriptionPictureUri.isNotBlank()) {
                             coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(context).allowHardware(false)
+                                model = coil.request.ImageRequest.Builder(context)
                                     .data(descriptionPictureUri)
-                                    .crossfade(true)
+                                    .size(720)
+                                    .crossfade(120)
                                     .build(),
                                 contentDescription = "Bot description picture",
                                 modifier = Modifier
@@ -3466,7 +3468,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     reverseLayout = false
                 ) {
                     if (hasMoreMessages && !isSearchMode) {
-                        item(key = "pagination_history_header") {
+                        item(key = "pagination_history_header", contentType = "pagination_header") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -3527,73 +3529,32 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                 is ChatTimelineEntry.Single -> entry.message.id
                                 is ChatTimelineEntry.Album -> "album_${entry.groupId}_${entry.messages.first().id}"
                             }
+                        },
+                        contentType = { entry ->
+                            when (entry) {
+                                is ChatTimelineEntry.Album -> "album"
+                                is ChatTimelineEntry.Single -> {
+                                    val m = entry.message
+                                    when {
+                                        m.senderIdentityType == "SYSTEM" || m.senderId == "system_group_event" -> "system_event"
+                                        m.mediaType == "video_note" -> "video_note"
+                                        else -> "message"
+                                    }
+                                }
+                            }
                         }
                     ) { entry ->
-                        val leadMessage = when (entry) {
-                            is ChatTimelineEntry.Single -> entry.message
-                            is ChatTimelineEntry.Album -> entry.messages.first()
-                        }
-                        val isMeEntry = leadMessage.senderId == activeAccount?.id
-                        val visibleState = androidx.compose.runtime.remember(
-                            when (entry) {
-                                is ChatTimelineEntry.Single -> entry.message.id
-                                is ChatTimelineEntry.Album -> "album_${entry.groupId}_${entry.messages.first().id}"
-                            }
-                        ) {
-                            androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true }
-                        }
-                        androidx.compose.animation.AnimatedVisibility(
-                            visibleState = visibleState,
-                            enter = androidx.compose.animation.fadeIn(
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(
+                                    fadeInSpec = androidx.compose.animation.core.tween(180),
+                                    fadeOutSpec = androidx.compose.animation.core.tween(140),
+                                    placementSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                    )
                                 )
-                            ) + androidx.compose.animation.scaleIn(
-                                initialScale = 0.85f,
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMeEntry) 1f else 0f, 1f),
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                                )
-                            ) + androidx.compose.animation.slideInVertically(
-                                initialOffsetY = { it / 4 },
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                                )
-                            ),
-                            exit = androidx.compose.animation.fadeOut(
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
-                                )
-                            ) + androidx.compose.animation.scaleOut(
-                                targetScale = 0.85f,
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (isMeEntry) 1f else 0f, 1f),
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
-                                )
-                            ) + androidx.compose.animation.shrinkVertically(
-                                animationSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                                )
-                            ),
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                                ),
-                                fadeOutSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
-                                ),
-                                placementSpec = androidx.compose.animation.core.spring(
-                                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                                )
-                            )
                         ) {
                         when (entry) {
                         is ChatTimelineEntry.Album -> {
@@ -6539,7 +6500,16 @@ private fun ChatMediaTileContent(
                             raw.startsWith("/") -> retriever.setDataSource(raw)
                             raw.startsWith("http://") || raw.startsWith("https://") -> retriever.setDataSource(raw, emptyMap())
                         }
-                        retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                            retriever.getScaledFrameAtTime(
+                                0L,
+                                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                480,
+                                480
+                            )
+                        } else {
+                            retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
                     } catch (_: Throwable) {
                         null
                     } finally {
@@ -6607,11 +6577,13 @@ private fun ChatMediaTileContent(
                 if (item.imageUrl.startsWith("/")) java.io.File(item.imageUrl) else item.imageUrl
             }
             coil.compose.AsyncImage(
-                model = coil.request.ImageRequest.Builder(context)
-                    .data(modelData)
-                    .crossfade(true)
-                    .allowHardware(false)
-                    .build(),
+                model = remember(modelData, context) {
+                    coil.request.ImageRequest.Builder(context)
+                        .data(modelData)
+                        .size(720)
+                        .crossfade(120)
+                        .build()
+                },
                 contentDescription = item.caption.ifBlank { "Shared photo" },
                 onState = { loadState = it },
                 modifier = Modifier.fillMaxSize(),
@@ -7187,10 +7159,8 @@ fun GroupedMediaAlbumBubble(
 }
 
 
-private val timeFormatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
 fun formatTime(timestamp: Long): String {
-    val date = Date(timestamp)
-    return timeFormatter.format(date)
+    return com.example.utils.ChatDateTimeFormatter.formatMessageTime(timestamp)
 }
 
 /**

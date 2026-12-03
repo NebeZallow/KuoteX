@@ -94,6 +94,12 @@ class KuoteXApplication : Application(), ImageLoaderFactory {
                 Log.w("KuoteXApplication", "ChannelCustomizationManager init: ${e.message}")
             }
             try {
+                // Pre-parse SharedPreferences XML off the main thread before AppViewModel construction
+                appContext.getSharedPreferences("neon_messenger_prefs", android.content.Context.MODE_PRIVATE)
+                    .getString("theme", null)
+            } catch (_: Exception) {
+            }
+            try {
                 com.example.data.sync.FirestoreBackgroundSyncWorker.schedulePeriodicSync(appContext)
             } catch (e: Exception) {
                 Log.w("KuoteXApplication", "FirestoreBackgroundSyncWorker schedule: ${e.message}")
@@ -137,8 +143,18 @@ class KuoteXApplication : Application(), ImageLoaderFactory {
                     add(coil.decode.GifDecoder.Factory())
                 }
             }
-            .crossfade(true)
-            .allowHardware(false)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(this)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(120L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(140)
             .build()
     }
 }
