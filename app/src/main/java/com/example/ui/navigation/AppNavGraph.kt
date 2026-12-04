@@ -75,6 +75,9 @@ object AppDestinations {
     const val SETTINGS_FOLDER_EDIT = "settings/folders/edit?folderId={folderId}"
     fun folderEditRoute(folderId: String? = null) = if (folderId != null) "settings/folders/edit?folderId=$folderId" else "settings/folders/edit"
     const val SETTINGS_PRIVACY = "settings/privacy/{title}"
+    const val SETTINGS_PRIVACY_RULE = "settings/privacy/rule/{ruleKey}"
+    const val SETTINGS_PRIVACY_EXCEPTIONS = "settings/privacy/exceptions/{ruleKey}/{mode}"
+    const val SETTINGS_PRIVACY_WEBSITES = "settings/privacy/websites"
     const val SETTINGS_STICKERS_EMOJI = "settings/stickers_emoji"
     const val SETTINGS_EMOJI_PACKS = "settings/stickers_emoji/emoji_packs"
     const val SETTINGS_QUICK_REACTION = "settings/stickers_emoji/quick_reaction"
@@ -167,6 +170,8 @@ object AppDestinations {
     fun groupAddMembers(chatId: String) = "group/$chatId/add_members"
     fun groupJoinRequests(chatId: String) = "group/$chatId/join_requests"
     fun privacy(title: String) = "settings/privacy/$title"
+    fun privacyRule(ruleKey: String) = "settings/privacy/rule/$ruleKey"
+    fun privacyExceptions(ruleKey: String, mode: String) = "settings/privacy/exceptions/$ruleKey/$mode"
     fun settingsProfile(highlightId: String? = null) = if (highlightId != null) "settings/profile?highlightId=$highlightId" else "settings/profile"
     fun settingsGeneral(highlightId: String? = null) = if (highlightId != null) "settings/general?highlightId=$highlightId" else "settings/general"
     fun settingsStorage(highlightId: String? = null) = if (highlightId != null) "settings/storage?highlightId=$highlightId" else "settings/storage"
@@ -477,7 +482,7 @@ fun MainAppNavGraph(
         ) { backStackEntry ->
             val highlightId = backStackEntry.arguments?.getString("highlightId")
             LaunchedEffect(highlightId) { viewModel.setHighlightEvent(highlightId) }
-            SettingsSecurityScreen(
+            com.example.ui.privacy.PrivacySecurityMainScreen(
                 viewModel = viewModel,
                 navController = navController
             )
@@ -541,11 +546,55 @@ fun MainAppNavGraph(
         }
         composable(AppDestinations.SETTINGS_PRIVACY) { backStackEntry ->
             val title = backStackEntry.arguments?.getString("title") ?: ""
-            PrivacySettingScreen(
+            val mappedKey = when (title) {
+                "Группы и каналы", "Groups and Channels", "Приглашения" -> com.example.ui.privacy.PrivacyRuleKey.INVITES
+                "Phone Number", "Номер телефона" -> com.example.ui.privacy.PrivacyRuleKey.PHONE_NUMBER
+                "Last Seen", "Время захода" -> com.example.ui.privacy.PrivacyRuleKey.LAST_SEEN
+                "Profile Photos", "Фотографии профиля" -> com.example.ui.privacy.PrivacyRuleKey.PROFILE_PHOTOS
+                "Calls", "Звонки" -> com.example.ui.privacy.PrivacyRuleKey.CALLS
+                else -> com.example.ui.privacy.PrivacyRuleKey.PHONE_NUMBER
+            }
+            com.example.ui.privacy.PrivacyRuleDetailScreen(
+                ruleKey = mappedKey,
                 viewModel = viewModel,
-                navController = navController,
-                title = title
+                navController = navController
             )
+        }
+        composable(
+            route = AppDestinations.SETTINGS_PRIVACY_RULE,
+            arguments = listOf(navArgument("ruleKey") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val key = com.example.ui.privacy.PrivacyRuleKey.fromRouteKey(
+                backStackEntry.arguments?.getString("ruleKey")
+            )
+            com.example.ui.privacy.PrivacyRuleDetailScreen(
+                ruleKey = key,
+                viewModel = viewModel,
+                navController = navController
+            )
+        }
+        composable(
+            route = AppDestinations.SETTINGS_PRIVACY_EXCEPTIONS,
+            arguments = listOf(
+                navArgument("ruleKey") { type = NavType.StringType },
+                navArgument("mode") { type = NavType.StringType }
+            )
+        ) { backStackEntry ->
+            val key = com.example.ui.privacy.PrivacyRuleKey.fromRouteKey(
+                backStackEntry.arguments?.getString("ruleKey")
+            )
+            val mode = com.example.ui.privacy.ExceptionPickerMode.fromArg(
+                backStackEntry.arguments?.getString("mode")
+            )
+            com.example.ui.privacy.PrivacyExceptionsPickerScreen(
+                ruleKey = key,
+                mode = mode,
+                viewModel = viewModel,
+                navController = navController
+            )
+        }
+        composable(AppDestinations.SETTINGS_PRIVACY_WEBSITES) {
+            com.example.ui.privacy.AuthorizedWebsitesScreen(navController = navController)
         }
         composable(AppDestinations.SETTINGS_FOLDERS) {
             com.example.ui.folders.ChatFoldersScreen(

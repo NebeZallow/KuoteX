@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
                             try {
                                 com.example.ui.media.MediaExpressionManager.init(appCtx)
                                 com.example.ui.channel.ChannelCustomizationManager.init(appCtx)
+                                com.example.ui.privacy.PrivacySettingsManager.init(appCtx)
                             } catch (_: Throwable) {
                             }
                         }

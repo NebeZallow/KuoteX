@@ -152,6 +152,8 @@ fun Modifier.telegramMessageGestures(
 @androidx.compose.animation.ExperimentalSharedTransitionApi
 fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavController) {
     val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val privacyState by com.example.ui.privacy.PrivacySettingsManager.state.collectAsStateWithLifecycle()
+    val showGiftIconInComposer = privacyState.rule(com.example.ui.privacy.PrivacyRuleKey.GIFTS).giftsConfig.showGiftIconInChats
     val chat = chats.find { it.id == chatId } ?: Chat(
         id = chatId,
         title = when {
@@ -1821,7 +1823,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
-                                        } else if (!chat.isGroup && !chat.isBot && chatId != "saved_messages") {
+                                        } else if (showGiftIconInComposer && !chat.isGroup && !chat.isBot && chatId != "saved_messages") {
                                             IconButton(
                                                 onClick = {
                                                     focusManager.clearFocus()
