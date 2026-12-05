@@ -2233,16 +2233,19 @@ class AppViewModel(
 
     fun handleInlineButtonClick(chatId: String, buttonText: String, messageId: String) {
         viewModelScope.launch {
-            val bot = com.example.ui.botapi.BotRegistry.getBot(chatId) ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
+            val bot = com.example.ui.botapi.BotRegistry.getBot(chatId)
+                ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
+            val resolvedChat = repository.getChatById(chatId)
+                ?: Chat(id = chatId, title = bot?.name ?: chatId, isBot = true, lastMessage = "")
             if (bot != null) {
                 if (bot is com.example.ui.botapi.BotFather) {
-                    bot.onCallbackQuery(buttonText, messageId, repository.getChatById(chatId)!!, repository)
+                    bot.onCallbackQuery(buttonText, messageId, resolvedChat, repository)
                 } else {
-                    bot.onMessageReceived(buttonText, repository.getChatById(chatId)!!, repository)
+                    bot.onMessageReceived(buttonText, resolvedChat, repository)
                 }
             } else if (chatId == "botfather") {
                 val bf = com.example.ui.botapi.BotRegistry.getBot("botfather") as? com.example.ui.botapi.BotFather
-                bf?.onCallbackQuery(buttonText, messageId, repository.getChatById(chatId)!!, repository)
+                bf?.onCallbackQuery(buttonText, messageId, resolvedChat, repository)
             }
         }
     }
@@ -2609,6 +2612,9 @@ class AppViewModel(
                                 val json = org.json.JSONObject(documentData)
                                 botMessageText = json.optString("uri", "")
                             } catch (e: Exception) {}
+                        }
+                        if (botMessageText.isBlank() && !mediaPath.isNullOrBlank()) {
+                            botMessageText = mediaPath
                         }
                         BotService.handleMessage(botMessageText, chat, repository)
                     }

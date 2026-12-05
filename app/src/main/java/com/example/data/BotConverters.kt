@@ -2,9 +2,11 @@ package com.example.data
 
 import androidx.room.TypeConverter
 import com.example.ui.botapi.BotCommand
+import com.example.ui.botapi.BotGame
+import com.example.ui.botapi.BotStats
+import com.example.ui.botapi.BotWebApp
 import com.example.ui.botapi.CodeSnapshot
 import com.example.ui.botapi.Collaborator
-import com.example.ui.botapi.BotStats
 import com.example.ui.botapi.LogEntry
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -93,5 +95,33 @@ class BotConverters {
         if (value.isBlank()) return mutableMapOf()
         val type = Types.newParameterizedType(MutableMap::class.java, String::class.java, String::class.java)
         return moshi.adapter<MutableMap<String, String>>(type).fromJson(value) ?: mutableMapOf()
+    }
+
+    @TypeConverter
+    fun fromBotWebAppList(value: MutableList<BotWebApp>?): String {
+        if (value == null) return "[]"
+        val type = Types.newParameterizedType(MutableList::class.java, BotWebApp::class.java)
+        return moshi.adapter<MutableList<BotWebApp>>(type).toJson(value)
+    }
+
+    @TypeConverter
+    fun toBotWebAppList(value: String): MutableList<BotWebApp> {
+        if (value.isBlank()) return mutableListOf()
+        val type = Types.newParameterizedType(MutableList::class.java, BotWebApp::class.java)
+        return moshi.adapter<MutableList<BotWebApp>>(type).fromJson(value) ?: mutableListOf()
+    }
+
+    @TypeConverter
+    fun fromBotGameList(value: MutableList<BotGame>?): String {
+        if (value == null) return "[]"
+        val type = Types.newParameterizedType(MutableList::class.java, BotGame::class.java)
+        return moshi.adapter<MutableList<BotGame>>(type).toJson(value)
+    }
+
+    @TypeConverter
+    fun toBotGameList(value: String): MutableList<BotGame> {
+        if (value.isBlank()) return mutableListOf()
+        val type = Types.newParameterizedType(MutableList::class.java, BotGame::class.java)
+        return moshi.adapter<MutableList<BotGame>>(type).fromJson(value) ?: mutableListOf()
     }
 }

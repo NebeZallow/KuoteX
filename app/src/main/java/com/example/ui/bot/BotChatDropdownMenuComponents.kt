@@ -700,8 +700,11 @@ fun BotReportBottomSheet(
 fun BotPrivacyPolicyBottomSheet(
     botName: String,
     botUsername: String,
+    privacyPolicyUrl: String? = null,
     onDismissRequest: () -> Unit
 ) {
+    val context = LocalContext.current
+    val hasCustomPolicyUrl = privacyPolicyUrl?.startsWith("https://", ignoreCase = true) == true
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         containerColor = Color(0xFF1B1F2A),
@@ -764,6 +767,14 @@ fun BotPrivacyPolicyBottomSheet(
                     .fillMaxWidth()
                     .heightIn(max = 360.dp)
             ) {
+                if (hasCustomPolicyUrl) {
+                    item {
+                        PrivacyPolicyCard(
+                            title = "Официальный документ разработчика",
+                            description = "Разработчик бота указал внешнюю политику конфиденциальности:\n$privacyPolicyUrl"
+                        )
+                    }
+                }
                 item {
                     PrivacyPolicyCard(
                         title = "1. Сбор и обработка сообщений",
@@ -791,6 +802,25 @@ fun BotPrivacyPolicyBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            if (hasCustomPolicyUrl) {
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(privacyPolicyUrl)))
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Открыть политику в браузере", color = Color(0xFF5EABEB), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             Button(
                 onClick = onDismissRequest,

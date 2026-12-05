@@ -1,0 +1,352 @@
+package com.example.ui.botapi
+
+import com.example.botapi.BotApiMoshi
+import com.example.botapi.InlineKeyboardButton
+import com.example.botapi.InlineKeyboardMarkup
+import com.example.data.MessengerRepository
+import com.example.ui.Chat
+import com.example.ui.Message
+import com.example.utils.MessageSanitizer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.SecureRandom
+import java.util.UUID
+
+data class BotWebApp(
+    val shortName: String,
+    val title: String,
+    val description: String = "",
+    val url: String,
+    val photoUrl: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class BotGame(
+    val shortName: String,
+    val title: String,
+    val description: String = "",
+    val photoUrl: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class LogEntry(
+    val timestamp: Long = System.currentTimeMillis(),
+    val level: String = "INFO",
+    val message: String
+)
+
+data class BotStats(
+    var activeUsers: Int = 0,
+    var totalMessages: Int = 0,
+    var interactionRate: Float = 0f
+)
+
+data class CodeSnapshot(
+    val version: Int,
+    val code: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class Collaborator(
+    val username: String,
+    val role: String
+)
+
+object BotFatherProtocol {
+    private val random = SecureRandom()
+    private val tokenChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+    private val usernameRegex = Regex("^[A-Za-z][A-Za-z0-9_]{3,31}$")
+    private val commandRegex = Regex("^[a-z0-9_]{1,32}$")
+    private val shortNameRegex = Regex("^[A-Za-z0-9_]{3,30}$")
+    private val domainRegex = Regex("^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,24}$")
+
+    fun validateBotName(raw: String): String? {
+        val trimmed = raw.trim()
+        return if (trimmed.length in 1..64) trimmed else null
+    }
+
+    fun validateBotUsername(raw: String): Pair<Boolean, String?> {
+        val cleaned = raw.trim().removePrefix("@").replace(" ", "")
+        if (cleaned.length < 5 || cleaned.length > 32) return false to null
+        if (!cleaned.lowercase().endsWith("bot")) return false to null
+        if (!usernameRegex.matches(cleaned)) return false to null
+        return true to cleaned
+    }
+
+    fun generateBotId(): Long {
+        val base = 1_000_000_000L
+        val span = 8_999_999_999L
+        return base + (Math.abs(random.nextLong()) % span)
+    }
+
+    fun generateTelegramToken(numericId: Long): String {
+        val suffix = buildString(35) {
+            append("AA")
+            repeat(33) {
+                append(tokenChars[random.nextInt(tokenChars.length)])
+            }
+        }
+        return "$numericId:$suffix"
+    }
+
+    fun parseCommandsText(input: String): List<BotCommand> {
+        return input.lines()
+            .mapNotNull { rawLine ->
+                val line = rawLine.trim()
+                if (line.isBlank()) return@mapNotNull null
+                val separatorIndex = line.indexOf(" - ")
+                if (separatorIndex <= 0) return@mapNotNull null
+                val cmdName = line.substring(0, separatorIndex).trim().removePrefix("/").lowercase()
+                val cmdDesc = line.substring(separatorIndex + 3).trim()
+                if (!commandRegex.matches(cmdName)) return@mapNotNull null
+                if (cmdDesc.length < 3 || cmdDesc.length > 256) return@mapNotNull null
+                BotCommand("/$cmdName", cmdDesc)
+            }
+            .distinctBy { it.command.lowercase() }
+            .take(100)
+    }
+
+    fun validateHttpsUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+        return try {
+            val url = URL(trimmed)
+            if (url.protocol.equals("https", ignoreCase = true) && !url.host.isNullOrBlank() && url.host.contains(".")) {
+                trimmed
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun normalizeDomain(raw: String): String? {
+        var candidate = raw.trim().lowercase()
+        candidate = candidate.removePrefix("https://").removePrefix("http://")
+        val slashIndex = candidate.indexOf('/')
+        if (slashIndex >= 0) {
+            candidate = candidate.substring(0, slashIndex)
+        }
+        val colonIndex = candidate.indexOf(':')
+        if (colonIndex >= 0) {
+            candidate = candidate.substring(0, colonIndex)
+        }
+        return if (domainRegex.matches(candidate)) candidate else null
+    }
+
+    fun validateShortName(raw: String): Boolean {
+        return shortNameRegex.matches(raw.trim())
+    }
+}
+
+class CustomBot(
+    override var id: String,
+    override var name: String,
+    override var description: String,
+    override var category: String,
+    override var longDescription: String,
+    override var commands: List<BotCommand> = emptyList(),
+    var oauthToken: String? = null,
+    var webhookUrl: String? = null,
+    var rateLimit: Int = 100,
+    var code: String = "fun handleMessage(msg: String): String {\n    return \"Echo from \$name: \$msg\"\n}",
+    var snapshots: MutableList<CodeSnapshot> = mutableListOf(),
+    var collaborators: MutableList<Collaborator> = mutableListOf(),
+    var stats: BotStats = BotStats(),
+    val logs: MutableList<LogEntry> = mutableListOf(),
+    var about: String = "",
+    var botPicUri: String? = null,
+    var descriptionPictureUri: String? = null,
+    var keyboardLayoutConfig: String? = null,
+    var customCommands: List<BotCommand> = emptyList(),
+    var paymentProviderToken: String? = null,
+    val paymentProviders: MutableMap<String, String> = mutableMapOf(),
+    var paymentsEnabled: Boolean = true,
+    var domain: String? = null,
+    var miniAppUrl: String? = null,
+    var miniAppTitle: String? = null,
+    var miniAppShortName: String? = null,
+    var numericId: Long = 0L,
+    var privacyPolicyUrl: String? = null,
+    var isInlineEnabled: Boolean = false,
+    var inlinePlaceholder: String? = null,
+    var isInlineGeoEnabled: Boolean = false,
+    var inlineFeedbackPercent: Int = 0,
+    var allowGroups: Boolean = true,
+    var privacyModeEnabled: Boolean = true,
+    var businessModeEnabled: Boolean = false,
+    var menuButtonText: String? = null,
+    var menuButtonUrl: String? = null,
+    var ownerUsername: String? = null,
+    val webApps: MutableList<BotWebApp> = mutableListOf(),
+    val games: MutableList<BotGame> = mutableListOf(),
+    var monthlyActiveUsers: Int = 0
+) : Bot {
+    override suspend fun onCallbackQuery(
+        callbackData: String,
+        messageId: String,
+        chat: Chat,
+        repository: MessengerRepository
+    ) {
+        handleInput(callbackData, chat, repository, messageId)
+    }
+
+    override suspend fun onMessageReceived(
+        messageText: String,
+        chat: Chat,
+        repository: MessengerRepository
+    ) {
+        handleInput(messageText, chat, repository, null)
+    }
+
+    private suspend fun handleInput(
+        messageText: String,
+        chat: Chat,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        stats.totalMessages++
+        stats.activeUsers = (stats.activeUsers + 1).coerceAtMost(1000)
+        stats.interactionRate = if (stats.activeUsers > 0) stats.totalMessages.toFloat() / stats.activeUsers else 0f
+        if (monthlyActiveUsers == 0) monthlyActiveUsers = 1
+
+        logs.add(LogEntry(message = "Received message from ${chat.id}: $messageText"))
+
+        if (!webhookUrl.isNullOrBlank()) {
+            logs.add(LogEntry(message = "Dispatching to webhook: $webhookUrl"))
+            try {
+                val responseText = withContext(Dispatchers.IO) {
+                    val url = URL(webhookUrl)
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.doOutput = true
+
+                    val payload = org.json.JSONObject().apply {
+                        put("update_type", "message")
+                        put("bot_id", id)
+                        put(
+                            "message",
+                            org.json.JSONObject().apply {
+                                put("text", messageText)
+                                put("chat_id", chat.id)
+                            }
+                        )
+                    }.toString()
+
+                    conn.outputStream.use { os ->
+                        val input = payload.toByteArray(Charsets.UTF_8)
+                        os.write(input, 0, input.size)
+                    }
+
+                    val responseCode = conn.responseCode
+                    if (responseCode in 200..299) {
+                        conn.inputStream.bufferedReader().readText()
+                    } else {
+                        null
+                    }
+                }
+                logs.add(LogEntry(message = "Webhook dispatched successfully."))
+                if (!responseText.isNullOrBlank()) {
+                    var reply = responseText
+                    if (responseText.contains("\"text\":")) {
+                        val textMatch = "\"text\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(responseText)
+                        if (textMatch != null) {
+                            reply = textMatch.groupValues[1]
+                        }
+                    }
+                    logs.add(LogEntry(message = "Webhook reply: $reply"))
+                    sendReply(reply, chat.id, repository)
+                }
+                return
+            } catch (e: Exception) {
+                logs.add(LogEntry(level = "ERROR", message = "Webhook failed: ${e.message}"))
+            }
+        }
+
+        val trimmed = messageText.trim()
+        val normalizedCmd = "/" + trimmed.removePrefix("/").substringBefore(" ").substringBefore("@").lowercase()
+        val allCmds = (commands + customCommands).distinctBy { "/" + it.command.removePrefix("/").lowercase() }
+
+        when {
+            normalizedCmd == "/start" -> {
+                val intro = description.takeIf { it.isNotBlank() }
+                    ?: longDescription.takeIf { it.isNotBlank() }
+                    ?: about.takeIf { it.isNotBlank() }
+                    ?: "Привет! Я $name (@$id)."
+                val cmdListText = if (allCmds.isNotEmpty()) {
+                    "\n\nДоступные команды:\n" + allCmds.joinToString("\n") {
+                        "/${it.command.removePrefix("/")} — ${it.description}"
+                    }
+                } else {
+                    ""
+                }
+                val appUrl = menuButtonUrl?.takeIf { it.startsWith("https://") }
+                    ?: miniAppUrl?.takeIf { it.startsWith("https://") }
+                val buttonsJson = if (appUrl != null) {
+                    val label = menuButtonText?.takeIf { it.isNotBlank() }
+                        ?: miniAppTitle?.takeIf { it.isNotBlank() }
+                        ?: "Открыть приложение"
+                    val markup = InlineKeyboardMarkup(
+                        listOf(listOf(InlineKeyboardButton(text = label, url = appUrl)))
+                    )
+                    BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java).toJson(markup)
+                } else {
+                    null
+                }
+                sendCustomReply("$intro$cmdListText", chat.id, repository, buttonsJson)
+            }
+            normalizedCmd == "/help" -> {
+                val helpBody = if (allCmds.isNotEmpty()) {
+                    "Команды бота $name:\n" + allCmds.joinToString("\n") {
+                        "/${it.command.removePrefix("/")} — ${it.description}"
+                    }
+                } else {
+                    "Бот $name (@$id) готов к работе. Отправьте сообщение или настройте команды через @BotFather."
+                }
+                sendCustomReply(helpBody, chat.id, repository, null)
+            }
+            trimmed.startsWith("/") -> {
+                val matched = allCmds.find {
+                    "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
+                }
+                if (matched != null) {
+                    sendCustomReply(
+                        "Выполнена команда /${matched.command.removePrefix("/")}: ${matched.description}",
+                        chat.id,
+                        repository,
+                        null
+                    )
+                } else {
+                    sendCustomReply("Неизвестная команда $normalizedCmd. Используйте /help.", chat.id, repository, null)
+                }
+            }
+            else -> {
+                val reply = "Echo from $name: $messageText"
+                logs.add(LogEntry(message = "Replied: $reply"))
+                sendReply(reply, chat.id, repository)
+            }
+        }
+    }
+
+    private suspend fun sendCustomReply(
+        text: String,
+        chatId: String,
+        repository: MessengerRepository,
+        buttonsData: String?
+    ) {
+        val sanitizedText = MessageSanitizer.sanitize(text)
+        val replyMsg = Message(
+            id = UUID.randomUUID().toString(),
+            chatId = chatId,
+            senderId = "bot_$id",
+            text = sanitizedText,
+            buttonsData = buttonsData,
+            timestamp = System.currentTimeMillis()
+        )
+        repository.insertMessageAndUpdateChat(replyMsg, sanitizedText, name)
+    }
+}

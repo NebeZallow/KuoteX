@@ -24,7 +24,7 @@ class SecureDatabaseHelper private constructor(context: Context) {
             dbName
         )
             .openHelperFactory(LazyCipherOpenHelperFactory(appContext, dbName))
-            .addMigrations(MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30)
+            .addMigrations(MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -228,6 +228,26 @@ class SecureDatabaseHelper private constructor(context: Context) {
                 db.execSQL("ALTER TABLE `queued_messages` ADD COLUMN `replySourceChatId` TEXT")
                 db.execSQL("ALTER TABLE `queued_messages` ADD COLUMN `replySourceChatTitle` TEXT")
                 db.execSQL("ALTER TABLE `queued_messages` ADD COLUMN `replyIsFragmentQuote` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_30_31 = object : Migration(30, 31) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `numericId` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `privacyPolicyUrl` TEXT")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `isInlineEnabled` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `inlinePlaceholder` TEXT")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `isInlineGeoEnabled` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `inlineFeedbackPercent` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `allowGroups` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `privacyModeEnabled` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `businessModeEnabled` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `menuButtonText` TEXT")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `menuButtonUrl` TEXT")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `ownerUsername` TEXT")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `webApps` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `games` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `monthlyActiveUsers` INTEGER NOT NULL DEFAULT 0")
             }
         }
 

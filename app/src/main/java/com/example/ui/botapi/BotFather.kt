@@ -1,13 +1,17 @@
 package com.example.ui.botapi
 
+import android.util.Log
 import com.example.api.BotApiClient
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.GlobalScope
-
+import com.example.botapi.BotApiMoshi
+import com.example.botapi.InlineKeyboardButton
+import com.example.botapi.InlineKeyboardMarkup
 import com.example.data.MessengerRepository
 import com.example.ui.Chat
 import com.example.ui.Message
 import com.example.utils.MessageSanitizer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 class BotFather : Bot {
@@ -15,13 +19,60 @@ class BotFather : Bot {
     override val name: String = "BotFather"
     override val description: String = "BotFather is the one bot to rule them all."
     override val category: String = "Utility"
-    override val longDescription: String = "BotFather is the one bot to rule them all. Use it to create new bot accounts and manage your existing bots."
+    override val longDescription: String =
+        "BotFather is the one bot to rule them all. Use it to create new bot accounts, Mini Apps, and HTML5 games, and manage your existing bots."
+
     override val commands: List<BotCommand> = listOf(
         BotCommand("/newbot", "create a new bot"),
-        BotCommand("/mybots", "edit your bots")
+        BotCommand("/mybots", "edit your bots"),
+        BotCommand("/setname", "change a bot's name"),
+        BotCommand("/setdescription", "change bot description"),
+        BotCommand("/setabouttext", "change bot about info"),
+        BotCommand("/setuserpic", "change bot profile photo"),
+        BotCommand("/setcommands", "change the list of commands"),
+        BotCommand("/setprivacypolicy", "set privacy policy URL"),
+        BotCommand("/deletebot", "delete a bot"),
+        BotCommand("/token", "get authorization token"),
+        BotCommand("/revoke", "revoke bot access token"),
+        BotCommand("/setinline", "toggle inline mode"),
+        BotCommand("/setinlinegeo", "toggle inline location requests"),
+        BotCommand("/setinlinefeedback", "change inline feedback settings"),
+        BotCommand("/setjoingroups", "can your bot be added to groups?"),
+        BotCommand("/setprivacy", "toggle privacy mode in groups"),
+        BotCommand("/setdomain", "link a domain to a bot"),
+        BotCommand("/setmenubutton", "configure bot menu button"),
+        BotCommand("/myapps", "edit your web apps"),
+        BotCommand("/newapp", "create a new web app"),
+        BotCommand("/listapps", "get a list of your web apps"),
+        BotCommand("/editapp", "edit a web app"),
+        BotCommand("/deleteapp", "delete an existing web app"),
+        BotCommand("/mygames", "edit your games"),
+        BotCommand("/newgame", "create a new game"),
+        BotCommand("/listgames", "get a list of your games"),
+        BotCommand("/editgame", "edit a game"),
+        BotCommand("/deletegame", "delete an existing game"),
+        BotCommand("/empty", "clear current field value"),
+        BotCommand("/cancel", "cancel the current operation"),
+        BotCommand("/help", "show all BotFather commands")
     )
 
     private val states = mutableMapOf<String, BotFatherState>()
+    private val pendingBotNames = mutableMapOf<String, String>()
+    private val pendingAppDrafts = mutableMapOf<String, AppDraft>()
+    private val pendingGameDrafts = mutableMapOf<String, GameDraft>()
+
+    private data class AppDraft(
+        var url: String = "",
+        var title: String = "",
+        var description: String = "",
+        var photoUrl: String? = null
+    )
+
+    private data class GameDraft(
+        var title: String = "",
+        var description: String = "",
+        var photoUrl: String? = null
+    )
 
     sealed class BotFatherState {
         object Idle : BotFatherState()
@@ -36,19 +87,37 @@ class BotFather : Bot {
         data class WaitingForEditCommands(val botId: String) : BotFatherState()
         data class WaitingForEditBotpic(val botId: String) : BotFatherState()
         data class WaitingForEditDescriptionPicture(val botId: String) : BotFatherState()
+        data class WaitingForEditPrivacyPolicy(val botId: String) : BotFatherState()
         data class BotSettings(val botId: String) : BotFatherState()
+        data class InlineSettings(val botId: String) : BotFatherState()
+        data class WaitingForInlinePlaceholder(val botId: String) : BotFatherState()
+        data class GroupSettings(val botId: String) : BotFatherState()
         data class ApiToken(val botId: String) : BotFatherState()
         data class Payments(val botId: String) : BotFatherState()
-        data class TransferOwnership(val botId: String) : BotFatherState()
-        data class WaitingForDomain(val botId: String) : BotFatherState()
-        data class WaitingForMiniAppUrl(val botId: String) : BotFatherState()
-        data class WaitingForMiniAppTitle(val botId: String) : BotFatherState()
-        data class WaitingForMiniAppShortName(val botId: String) : BotFatherState()
         data class WaitingForPaymentProvider(val botId: String, val providerName: String) : BotFatherState()
+        data class WaitingForTransferTarget(val botId: String) : BotFatherState()
+        data class ConfirmTransferOwnership(val botId: String, val targetUsername: String) : BotFatherState()
+        data class ConfirmDeleteBot(val botId: String) : BotFatherState()
+        data class WaitingForDomain(val botId: String) : BotFatherState()
         data class WaitingForWebhookUrl(val botId: String) : BotFatherState()
+        data class WaitingForMenuButtonUrl(val botId: String) : BotFatherState()
+        data class WaitingForMenuButtonText(val botId: String, val url: String) : BotFatherState()
+        data class ManagingApps(val botId: String) : BotFatherState()
+        data class WaitingForAppUrl(val botId: String) : BotFatherState()
+        data class WaitingForAppTitle(val botId: String) : BotFatherState()
+        data class WaitingForAppDescription(val botId: String) : BotFatherState()
+        data class WaitingForAppPhoto(val botId: String) : BotFatherState()
+        data class WaitingForAppShortName(val botId: String) : BotFatherState()
+        data class EditingApp(val botId: String, val shortName: String) : BotFatherState()
+        data class WaitingForEditAppField(val botId: String, val shortName: String, val field: String) : BotFatherState()
+        data class ManagingGames(val botId: String) : BotFatherState()
+        data class WaitingForGameTitle(val botId: String) : BotFatherState()
+        data class WaitingForGameDescription(val botId: String) : BotFatherState()
+        data class WaitingForGamePhoto(val botId: String) : BotFatherState()
+        data class WaitingForGameShortName(val botId: String) : BotFatherState()
+        data class EditingGame(val botId: String, val shortName: String) : BotFatherState()
+        data class WaitingForEditGameField(val botId: String, val shortName: String, val field: String) : BotFatherState()
     }
-
-    private var pendingBotName: String = ""
 
     override suspend fun onCallbackQuery(
         callbackData: String,
@@ -73,279 +142,190 @@ class BotFather : Bot {
         repository: MessengerRepository,
         messageIdToEdit: String?
     ) {
-        val state = states[chat.id] ?: BotFatherState.Idle
+        val trimmed = messageText.trim()
+        val normalizedLower = trimmed.lowercase()
 
-        when (state) {
+        // Global /cancel in any state
+        if (normalizedLower == "/cancel" || normalizedLower == "bf:cancel") {
+            states[chat.id] = BotFatherState.Idle
+            pendingBotNames.remove(chat.id)
+            pendingAppDrafts.remove(chat.id)
+            pendingGameDrafts.remove(chat.id)
+            sendInlineReply(
+                text = "The current operation has been cancelled.\n\nSend /help to see the list of available commands.",
+                rows = listOf(
+                    listOf(
+                        InlineKeyboardButton("My Bots", callbackData = "bf:mybots"),
+                        InlineKeyboardButton("New Bot", callbackData = "bf:newbot")
+                    )
+                ),
+                chatId = chat.id,
+                repository = repository,
+                messageIdToEdit = messageIdToEdit
+            )
+            return
+        }
+
+        // Global callback router (bf:*)
+        if (trimmed.startsWith("bf:")) {
+            handleCallbackProtocol(trimmed, chat, repository, messageIdToEdit)
+            BotRegistry.saveCustomBots()
+            return
+        }
+
+        // Global slash commands in Idle or when user switches command cleanly
+        val currentState = states[chat.id] ?: BotFatherState.Idle
+        if (trimmed.startsWith("/") && normalizedLower != "/empty") {
+            val handledAsGlobal = handleSlashCommand(normalizedLower, chat, repository, messageIdToEdit)
+            if (handledAsGlobal) {
+                BotRegistry.saveCustomBots()
+                return
+            }
+        }
+
+        when (currentState) {
             is BotFatherState.Idle -> {
-                when (messageText.lowercase().trim()) {
-                    "/start", "/help" -> {
-                        sendReplyWithButtons("I can help you create and manage Telegram bots. If you're new to the Bot API, please see the manual.\n\nYou can control me by sending these commands:\n\n/newbot - create a new bot\n/mybots - edit your bots\n\nEdit Bots\n/setname - change a bot's name\n/setdescription - change bot description\n/setabouttext - change bot about info\n/setuserpic - change bot profile photo\n/setcommands - change the list of commands\n/deletebot - delete a bot", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/newbot", "create bot" -> {
-                        states[chat.id] = BotFatherState.WaitingForBotName
-                        sendReplyWithButtons("Alright, a new bot. How are we going to call it? Please choose a name for your bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/diagnostics" -> {
-                        val customBots = BotRegistry.getCustomBots()
-                        val diagnosticLog = StringBuilder()
-                        diagnosticLog.append("--- BotFather Diagnostic Report ---\n")
-                        diagnosticLog.append("Total Custom Bots: ${customBots.size}\n\n")
-                        customBots.forEach { bot ->
-                            val cBot = bot as? CustomBot
-                            if (cBot != null) {
-                                diagnosticLog.append("Bot ID: @${cBot.id}\n")
-                                diagnosticLog.append("Name Sync: ${if (cBot.name.isNotBlank()) "OK" else "FAIL (Missing)"}\n")
-                                diagnosticLog.append("Desc Sync: ${if (cBot.description.isNotBlank()) "OK" else "FAIL (Missing)"}\n")
-                                diagnosticLog.append("About Sync: ${if (cBot.about.isNotBlank()) "OK" else "FAIL (Missing)"}\n")
-                                diagnosticLog.append("Profile Pic Sync: ${if (cBot.botPicUri != null) "OK (${cBot.botPicUri})" else "FAIL (Missing)"}\n")
-                                diagnosticLog.append("Desc Pic Sync: ${if (cBot.descriptionPictureUri != null) "OK (${cBot.descriptionPictureUri})" else "FAIL (Missing)"}\n")
-                                diagnosticLog.append("-------------------------\n")
-                            }
-                        }
-                        
-                        sendReplyWithButtons(diagnosticLog.toString(), listOf("/mybots"), chat.id, repository, messageIdToEdit)
-                    }
-                    "/debug" -> {
-                        val customBots = BotRegistry.getCustomBots()
-                        val info = customBots.joinToString("\n\n") { bot ->
-                            val cBot = bot as? CustomBot
-                            "ID: ${bot.id}\nName: ${bot.name}\nPic: ${cBot?.botPicUri}\nDescPic: ${cBot?.descriptionPictureUri}"
-                        }
-                        val finalInfo = if (info.isBlank()) "No custom bots." else info
-                        sendReplyWithButtons("DEBUG INFO:\n$finalInfo", listOf("/mybots"), chat.id, repository, messageIdToEdit)
-                    }
-                    "/mybots", "manage bots" -> {
-                        val customBots = BotRegistry.getCustomBots()
-                        if (customBots.isEmpty()) {
-                            sendReplyWithButtons("You don't have any bots yet. Create one with '/newbot'.", listOf("/newbot"), chat.id, repository, messageIdToEdit)
-                        } else {
-                            val buttons = customBots.map { "@${it.id}" }
-                            sendReplyWithButtons("Choose a bot from the list below:", buttons, chat.id, repository, messageIdToEdit)
-                        }
-                    }
-                    "/setname", "/setdescription", "/setabouttext", "/setuserpic", "/setcommands", "/deletebot" -> {
-                        val customBots = BotRegistry.getCustomBots()
-                        if (customBots.isEmpty()) {
-                            sendReplyWithButtons("You don't have any bots yet. Create one with '/newbot'.", emptyList(), chat.id, repository, messageIdToEdit)
-                        } else {
-                            val cmd = messageText.lowercase().trim()
-                            states[chat.id] = BotFatherState.WaitingForBotSelection(cmd)
-                            val buttons = customBots.map { "@${it.id}" }
-                            sendReplyWithButtons("Choose a bot to change its settings:", buttons, chat.id, repository, messageIdToEdit)
-                        }
-                    }
-                    else -> {
-                        val username = messageText.removePrefix("@").trim()
-                        val customBot = BotRegistry.getCustomBots().find { it.id == username }
-                        if (customBot != null) {
-                            states[chat.id] = BotFatherState.ManagingBot(customBot.id)
-                            sendBotManagementMenu(customBot as CustomBot, chat.id, repository, messageIdToEdit)
-                        } else {
-                            sendReplyWithButtons(
-                                "I am the BotFather. You can create new bots and manage them here.",
-                                listOf("/newbot", "/mybots"),
-                                chat.id, repository
-                            )
-                        }
-                    }
+                val usernameCandidate = trimmed.removePrefix("@").trim()
+                val customBot = findCustomBot(usernameCandidate)
+                if (customBot != null) {
+                    states[chat.id] = BotFatherState.ManagingBot(customBot.id)
+                    sendBotManagementMenu(customBot, chat.id, repository, messageIdToEdit)
+                } else {
+                    sendHelpMenu(chat.id, repository, messageIdToEdit)
                 }
             }
+
             is BotFatherState.WaitingForBotSelection -> {
-                val username = messageText.removePrefix("@").trim()
-                val customBot = BotRegistry.getCustomBots().find { it.id == username }
-                if (customBot == null) {
-                    sendReplyWithButtons("Invalid bot. Please choose a bot from the list below:", BotRegistry.getCustomBots().map { "@${it.id}" }, chat.id, repository, messageIdToEdit)
-                    return
-                }
-                
-                when (state.command) {
-                    "/setname" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditName(customBot.id)
-                        sendReplyWithButtons("OK. Send me the new name for your bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/setdescription" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditDescription(customBot.id)
-                        sendReplyWithButtons("OK. Send me the new description for the bot. People will see this description when they open a chat with your bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/setabouttext" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditAbout(customBot.id)
-                        sendReplyWithButtons("OK. Send me the new 'About' text. People will see this text on the bot's profile page.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/setuserpic" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditBotpic(customBot.id)
-                        sendReplyWithButtons("OK. Send me the new profile photo for the bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/setcommands" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditCommands(customBot.id)
-                        sendReplyWithButtons("OK. Send me a list of commands for your bot. Please use this format:\n\ncommand1 - Description\ncommand2 - Another description", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "/deletebot" -> {
-                        BotRegistry.unregisterCustomBot(customBot.id)
-                        repository.deleteChat(customBot.id)
-                        states[chat.id] = BotFatherState.Idle
-                        sendReplyWithButtons("Bot deleted.", listOf("/newbot", "/mybots"), chat.id, repository, messageIdToEdit)
-                    }
+                val selected = findCustomBot(trimmed)
+                if (selected == null) {
+                    sendBotSelector(
+                        prompt = "Invalid bot. Please choose one of your bots below:",
+                        command = currentState.command,
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                } else {
+                    dispatchCommandForBot(currentState.command, selected, chat.id, repository, messageIdToEdit)
                 }
             }
+
             is BotFatherState.WaitingForBotName -> {
-                pendingBotName = messageText
+                val validName = BotFatherProtocol.validateBotName(trimmed)
+                if (validName == null) {
+                    sendInlineReply(
+                        text = "Bot name must be between 1 and 64 characters. Please try again:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                pendingBotNames[chat.id] = validName
                 states[chat.id] = BotFatherState.WaitingForBotUsername
-                sendReplyWithButtons("Good. Now let's choose a username for your bot. It must end in 'bot'. Like this: TetrisBot or tetris_bot.", emptyList(), chat.id, repository, messageIdToEdit)
+                sendInlineReply(
+                    text = "Good. Now let's choose a username for your bot. It must end in 'bot'. Like this, for example: TetrisBot or tetris_bot.",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
             }
-                        is BotFatherState.WaitingForBotUsername -> {
-                val username = messageText.replace(" ", "")
-                android.util.Log.d("BotFather", "Attempting to register bot with username: $username")
-                if (!username.lowercase().endsWith("bot")) {
-                    android.util.Log.w("BotFather", "Registration failed: Username $username does not end with 'bot'")
-                    sendReplyWithButtons("Sorry, the username must end in 'bot'. Try again.", emptyList(), chat.id, repository, messageIdToEdit)
+
+            is BotFatherState.WaitingForBotUsername -> {
+                val (isValid, cleanUsername) = BotFatherProtocol.validateBotUsername(trimmed)
+                if (!isValid || cleanUsername == null) {
+                    sendInlineReply(
+                        text = "Sorry, the username must be 5–32 characters long, contain only Latin letters, digits, or underscores, and end in 'bot'. Try again:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
                     return
                 }
-                if (BotRegistry.getBot(username) != null) {
-                    android.util.Log.w("BotFather", "Registration failed: Username $username is already taken")
-                    sendReplyWithButtons("Sorry, this username is already taken. Try again.", emptyList(), chat.id, repository, messageIdToEdit)
+                if (BotRegistry.getBot(cleanUsername) != null) {
+                    sendInlineReply(
+                        text = "Sorry, this username is already taken. Please try another one:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
                     return
                 }
-                
-                android.util.Log.i("BotFather", "Registration successful for: $username")
+                val botDisplayName = pendingBotNames.remove(chat.id)?.takeIf { it.isNotBlank() } ?: cleanUsername
+                val numericId = BotFatherProtocol.generateBotId()
+                val token = BotFatherProtocol.generateTelegramToken(numericId)
                 val newBot = CustomBot(
-                    id = username,
-                    name = pendingBotName,
+                    id = cleanUsername,
+                    name = botDisplayName,
                     description = "",
                     category = "Custom",
                     longDescription = "",
-                    oauthToken = java.util.UUID.randomUUID().toString().replace("-", "")
+                    oauthToken = token,
+                    numericId = numericId,
+                    monthlyActiveUsers = 1
                 )
                 BotRegistry.registerCustomBot(newBot)
-                
-                // Add to database
                 val newChat = Chat(id = newBot.id, title = newBot.name, isBot = true, lastMessage = "")
                 repository.insertChat(newChat)
-                
                 states[chat.id] = BotFatherState.Idle
-                val successMessage = "Done! Congratulations on your new bot. You will find it at t.me/$username. You can now add a description, about section and profile picture for your bot, see /help for a list of commands.\n\nUse this token to access the HTTP API:\n${newBot.oauthToken}\nKeep your token secure and store it safely, it can be used by anyone to control your bot.\n\nFor a description of the Bot API, see this page: https://core.telegram.org/bots/api"
-                sendReplyWithButtons(successMessage, listOf("/mybots"), chat.id, repository, messageIdToEdit)
+
+                val msg = buildString {
+                    appendLine("Done! Congratulations on your new bot. You will find it at https://t.me/$cleanUsername. You can now add a description, about section and profile picture for your bot, see /help for a list of commands.")
+                    appendLine()
+                    appendLine("Use this token to access the HTTP API:")
+                    appendLine(token)
+                    appendLine("Keep your token secure and store it safely, it can be used by anyone to control your bot.")
+                    appendLine()
+                    append("For a description of the Bot API, see this page: https://core.telegram.org/bots/api")
+                }
+                sendInlineReply(
+                    text = msg,
+                    rows = listOf(
+                        listOf(
+                            InlineKeyboardButton("Manage @${newBot.id}", callbackData = "bf:bot:${newBot.id}"),
+                            InlineKeyboardButton("Open @${newBot.id}", url = "https://t.me/${newBot.id}")
+                        )
+                    ),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
             }
+
             is BotFatherState.ManagingBot -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot
-                if (bot == null) {
+                val bot = findCustomBot(currentState.botId) ?: run {
                     states[chat.id] = BotFatherState.Idle
                     return
                 }
-                when (messageText) {
-                    "API Token" -> {
-                        states[chat.id] = BotFatherState.ApiToken(bot.id)
-                        val msg = "Here is the token for bot ${bot.name} @${bot.id}:\n${bot.oauthToken}\nKeep your token secure and store it safely."
-                        sendReplyWithButtons(msg, listOf("Revoke current token", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Edit Bot" -> {
-                        states[chat.id] = BotFatherState.EditingBot(bot.id)
-                        sendEditBotMenu(bot, chat.id, repository, messageIdToEdit)
-                    }
-                    "Payments" -> {
-                        states[chat.id] = BotFatherState.Payments(bot.id)
-                        sendReplyWithButtons("Choose a payment provider for @${bot.id}:", listOf("YooKassa", "Stripe", "DonationAlerts", "Ko-Fi", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Transfer Ownership" -> {
-                        states[chat.id] = BotFatherState.TransferOwnership(bot.id)
-                        sendReplyWithButtons("To transfer ownership, please send the username of the new owner.", listOf("« Back to Bot"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Bot Settings" -> {
-                        states[chat.id] = BotFatherState.BotSettings(bot.id)
-                        val msg = "Settings for @${bot.id}."
-                        val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                        sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                    }
-                    "Delete Bot" -> {
-                        BotRegistry.unregisterCustomBot(bot.id)
-                        repository.deleteChat(bot.id)
-                        states[chat.id] = BotFatherState.Idle
-                        sendReplyWithButtons("Bot deleted.", listOf("/newbot", "/mybots"), chat.id, repository, messageIdToEdit)
-                    }
-                    "« Back to Bot List" -> {
-                        states[chat.id] = BotFatherState.Idle
-                        val customBots = BotRegistry.getCustomBots()
-                        val buttons = customBots.map { "@${it.id}" }
-                        sendReplyWithButtons("Choose a bot from the list below:", buttons, chat.id, repository, messageIdToEdit)
-                    }
-                    else -> sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
-                }
+                handlePlainTextBotManagement(trimmed, bot, chat.id, repository, messageIdToEdit)
             }
+
             is BotFatherState.ApiToken -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                when (messageText) {
-                    "Revoke current token" -> {
-                        bot.oauthToken = "${bot.id}:${UUID.randomUUID().toString().replace("-", "").take(35)}"
-                        sendReplyWithButtons("Token has been revoked. New token:\n${bot.oauthToken}", listOf("Revoke current token", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                    }
+                val bot = findCustomBot(currentState.botId) ?: return
+                when (trimmed) {
+                    "Revoke current token" -> revokeTokenForBot(bot, chat.id, repository, messageIdToEdit)
                     "« Back to Bot" -> {
                         states[chat.id] = BotFatherState.ManagingBot(bot.id)
                         sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
                     }
+                    else -> sendApiTokenMenu(bot, chat.id, repository, messageIdToEdit)
                 }
             }
-            is BotFatherState.BotSettings -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                when (messageText) {
-                    "« Back to Bot" -> {
-                        states[chat.id] = BotFatherState.ManagingBot(bot.id)
-                        sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
-                    }
-                    "Menu Button" -> {
-                        sendReplyWithButtons("Web login is currently unavailable for ${bot.name} @${bot.id}.", listOf("Set domain", "« Back to Settings"), chat.id, repository, messageIdToEdit)
-                    }
-                    "« Back to Settings" -> {
-                        val msg = "Settings for @${bot.id}."
-                        val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                        sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                    }
-                    "Inline Mode" -> {
-                        sendReplyWithButtons("Inline mode is currently disabled for ${bot.name} @${bot.id}.", listOf("Turn on", "« Back to Settings"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Payments" -> {
-                        states[chat.id] = BotFatherState.Payments(bot.id)
-                        sendReplyWithButtons("Choose a payment provider for @${bot.id}:", listOf("YooKassa", "Stripe", "DonationAlerts", "Ko-Fi", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Webhook" -> {
-                        states[chat.id] = BotFatherState.WaitingForWebhookUrl(bot.id)
-                        sendReplyWithButtons("Send me the new Webhook URL for your bot (e.g. https://api.kuotex.msg/webhook):", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Domain" -> {
-                        states[chat.id] = BotFatherState.WaitingForDomain(bot.id)
-                        sendReplyWithButtons("Send me the new domain name for your bot (e.g. example.com):", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
-                    }
-                    "Configure Mini App" -> {
-                        states[chat.id] = BotFatherState.WaitingForMiniAppUrl(bot.id)
-                        sendReplyWithButtons("Send me the Web App URL for your Mini App (e.g. https://yourapp.com/):", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
-                    }
-                }
-            }
+
             is BotFatherState.EditingBot -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                when (messageText) {
-                    "Edit Name" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditName(bot.id)
-                        sendReplyWithButtons("OK. Send me the new name for your bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "Edit About" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditAbout(bot.id)
-                        sendReplyWithButtons("OK. Send me the new 'About' text. People will see this text on the bot's profile page.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "Edit Description" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditDescription(bot.id)
-                        sendReplyWithButtons("OK. Send me the new description for the bot. People will see this description when they open a chat with your bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "Edit Botpic" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditBotpic(bot.id)
-                        sendReplyWithButtons("OK. Send me the new profile photo for the bot.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "Edit Description Picture" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditDescriptionPicture(bot.id)
-                        sendReplyWithButtons("OK. Send me the new description picture.", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
-                    "Edit Commands" -> {
-                        states[chat.id] = BotFatherState.WaitingForEditCommands(bot.id)
-                        sendReplyWithButtons("OK. Send me a list of commands for your bot. Please use this format:\n\ncommand1 - Description\ncommand2 - Another description", emptyList(), chat.id, repository, messageIdToEdit)
-                    }
+                val bot = findCustomBot(currentState.botId) ?: return
+                when (trimmed) {
+                    "Edit Name" -> promptEditName(bot, chat.id, repository, messageIdToEdit)
+                    "Edit About" -> promptEditAbout(bot, chat.id, repository, messageIdToEdit)
+                    "Edit Description" -> promptEditDescription(bot, chat.id, repository, messageIdToEdit)
+                    "Edit Description Picture" -> promptEditDescriptionPicture(bot, chat.id, repository, messageIdToEdit)
+                    "Edit Botpic" -> promptEditBotpic(bot, chat.id, repository, messageIdToEdit)
+                    "Edit Commands" -> promptEditCommands(bot, chat.id, repository, messageIdToEdit)
+                    "Edit Privacy Policy" -> promptEditPrivacyPolicy(bot, chat.id, repository, messageIdToEdit)
                     "« Back to Bot" -> {
                         states[chat.id] = BotFatherState.ManagingBot(bot.id)
                         sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
@@ -353,254 +333,1802 @@ class BotFather : Bot {
                     else -> sendEditBotMenu(bot, chat.id, repository, messageIdToEdit)
                 }
             }
+
             is BotFatherState.WaitingForEditName -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                bot.name = messageText
+                val bot = findCustomBot(currentState.botId) ?: return
+                val validName = BotFatherProtocol.validateBotName(trimmed)
+                if (validName == null) {
+                    sendInlineReply(
+                        text = "Bot name must be 1–64 characters long. Please try again:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                bot.name = validName
                 repository.insertChat(Chat(id = bot.id, title = bot.name, isBot = true, lastMessage = bot.description))
+                syncBotProfileBackground(bot)
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
-                sendReplyWithButtons("Success! Name updated.", listOf("« Back to Bot", "« Back to Bot List"), chat.id, repository, messageIdToEdit)
+                sendBackToBotReply("Success! Name updated to ${bot.name}.", bot.id, chat.id, repository, messageIdToEdit)
             }
-                        is BotFatherState.WaitingForEditAbout -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                bot.about = if (messageText.length > 120) messageText.substring(0, 120) else messageText
-                android.util.Log.d("BotFather", "Received About text: ${bot.about}")
+
+            is BotFatherState.WaitingForEditAbout -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                bot.about = if (normalizedLower == "/empty") "" else trimmed.take(120)
+                syncBotProfileBackground(bot)
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
-                sendReplyWithButtons("Success! About section updated.", listOf("« Back to Bot", "« Back to Bot List"), chat.id, repository, messageIdToEdit)
+                val msg = if (bot.about.isEmpty()) "Success! About section cleared." else "Success! About section updated."
+                sendBackToBotReply(msg, bot.id, chat.id, repository, messageIdToEdit)
             }
+
             is BotFatherState.WaitingForEditDescription -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                bot.description = messageText
-                android.util.Log.d("BotFather", "Received Description: ${bot.description}")
+                val bot = findCustomBot(currentState.botId) ?: return
+                bot.description = if (normalizedLower == "/empty") "" else trimmed.take(512)
+                syncBotProfileBackground(bot)
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
-                sendReplyWithButtons("Success! Description updated.", listOf("« Back to Bot", "« Back to Bot List"), chat.id, repository, messageIdToEdit)
+                val msg = if (bot.description.isEmpty()) "Success! Description cleared." else "Success! Description updated."
+                sendBackToBotReply(msg, bot.id, chat.id, repository, messageIdToEdit)
             }
+
             is BotFatherState.WaitingForEditBotpic -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                android.util.Log.d("BotFather", "Received BotPic URI: $messageText")
-                bot.botPicUri = messageText // Usually it's URI sent as text in mock or file upload handling
-                
-                // Trigger background sync with exponential backoff
-                GlobalScope.launch {
-                    val token = bot.oauthToken ?: "dummy_token"
-                    BotApiClient.syncBotProfileWithBackoff(
-                        token = token,
-                        name = bot.name,
-                        description = bot.description,
-                        about = bot.about,
-                        botPicUrl = bot.botPicUri
-                    )
-                }
-                
+                val bot = findCustomBot(currentState.botId) ?: return
+                bot.botPicUri = if (normalizedLower == "/empty") null else trimmed
+                syncBotProfileBackground(bot)
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
-                sendReplyWithButtons("Success! Profile photo updated.", listOf("« Back to Bot", "« Back to Bot List"), chat.id, repository, messageIdToEdit)
+                val msg = if (bot.botPicUri == null) "Success! Profile photo removed." else "Success! Profile photo updated."
+                sendBackToBotReply(msg, bot.id, chat.id, repository, messageIdToEdit)
             }
+
             is BotFatherState.WaitingForEditDescriptionPicture -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                android.util.Log.d("BotFather", "Received DescriptionPicture URI: $messageText")
-                bot.descriptionPictureUri = messageText
-                
-                // Trigger background sync with exponential backoff
-                GlobalScope.launch {
-                    val token = bot.oauthToken ?: "dummy_token"
-                    BotApiClient.syncBotProfileWithBackoff(
-                        token = token,
-                        name = bot.name,
-                        description = bot.description,
-                        about = bot.about,
-                        botPicUrl = bot.botPicUri // assuming endpoint handles both or we pass both
-                    )
-                }
-                
+                val bot = findCustomBot(currentState.botId) ?: return
+                bot.descriptionPictureUri = if (normalizedLower == "/empty") null else trimmed
+                syncBotProfileBackground(bot)
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
-                sendReplyWithButtons("Success! Description picture updated.", listOf("« Back to Bot", "« Back to Bot List"), chat.id, repository, messageIdToEdit)
+                val msg = if (bot.descriptionPictureUri == null) "Success! Description picture removed." else "Success! Description picture updated."
+                sendBackToBotReply(msg, bot.id, chat.id, repository, messageIdToEdit)
             }
+
             is BotFatherState.WaitingForEditCommands -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                val parsedCommands = messageText.lines().mapNotNull { line ->
-                    val parts = line.split(" - ", limit = 2)
-                    if (parts.size == 2) BotCommand(parts[0].trim(), parts[1].trim()) else null
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (normalizedLower == "/empty") {
+                    bot.customCommands = emptyList()
+                    states[chat.id] = BotFatherState.EditingBot(bot.id)
+                    sendBackToBotReply("Success! Command list cleared.", bot.id, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val parsedCommands = BotFatherProtocol.parseCommandsText(trimmed)
+                if (parsedCommands.isEmpty()) {
+                    sendInlineReply(
+                        text = "Invalid format. Send commands as:\n\ncommand1 - Description\ncommand2 - Another description\n\nOr send /empty to clear commands.",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
                 }
                 bot.customCommands = parsedCommands
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
-                sendReplyWithButtons("Success! Command list updated.", listOf("« Back to Bot", "« Back to Bot List"), chat.id, repository, messageIdToEdit)
+                sendBackToBotReply("Success! Command list updated (${parsedCommands.size} commands).", bot.id, chat.id, repository, messageIdToEdit)
             }
+
+            is BotFatherState.WaitingForEditPrivacyPolicy -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (normalizedLower == "/empty") {
+                    bot.privacyPolicyUrl = null
+                    states[chat.id] = BotFatherState.EditingBot(bot.id)
+                    sendBackToBotReply("Success! Privacy policy URL cleared.", bot.id, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                if (validUrl == null) {
+                    sendInlineReply(
+                        text = "Please provide a valid HTTPS URL (e.g. https://example.com/privacy), or send /empty to remove it.",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                bot.privacyPolicyUrl = validUrl
+                states[chat.id] = BotFatherState.EditingBot(bot.id)
+                sendBackToBotReply("Success! Privacy Policy URL updated to $validUrl.", bot.id, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.BotSettings -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                when (trimmed) {
+                    "Inline Mode" -> {
+                        states[chat.id] = BotFatherState.InlineSettings(bot.id)
+                        sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    "Allow Groups?" -> {
+                        states[chat.id] = BotFatherState.GroupSettings(bot.id)
+                        sendGroupSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    "Group Privacy" -> {
+                        bot.privacyModeEnabled = !bot.privacyModeEnabled
+                        sendBotSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    "Business Mode" -> {
+                        bot.businessModeEnabled = !bot.businessModeEnabled
+                        sendBotSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    "Webhook" -> promptWebhookUrl(bot, chat.id, repository, messageIdToEdit)
+                    "Domain" -> promptDomain(bot, chat.id, repository, messageIdToEdit)
+                    "Menu Button" -> promptMenuButtonUrl(bot, chat.id, repository, messageIdToEdit)
+                    "Configure Mini App" -> {
+                        states[chat.id] = BotFatherState.ManagingApps(bot.id)
+                        sendAppsMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    "Payments" -> {
+                        states[chat.id] = BotFatherState.Payments(bot.id)
+                        sendPaymentsMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    "« Back to Bot" -> {
+                        states[chat.id] = BotFatherState.ManagingBot(bot.id)
+                        sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
+                    }
+                    else -> sendBotSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+                }
+            }
+
+            is BotFatherState.InlineSettings -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForInlinePlaceholder -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                bot.inlinePlaceholder = if (normalizedLower == "/empty") null else trimmed.take(64)
+                states[chat.id] = BotFatherState.InlineSettings(bot.id)
+                sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.GroupSettings -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendGroupSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+
             is BotFatherState.Payments -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Bot") {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (trimmed == "« Back to Bot") {
                     states[chat.id] = BotFatherState.ManagingBot(bot.id)
                     sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
-                } else if (messageText in listOf("YooKassa", "Stripe", "DonationAlerts", "Ko-Fi")) {
-                    states[chat.id] = BotFatherState.WaitingForPaymentProvider(bot.id, messageText)
-                    val hint = if (messageText in listOf("YooKassa", "Stripe")) "provider token" else "API Key / Webhook Secret"
-                    sendReplyWithButtons("You selected $messageText. Please send the $hint:", listOf("« Back to Payments"), chat.id, repository, messageIdToEdit)
+                } else if (trimmed in listOf("YooKassa", "Stripe", "DonationAlerts", "Ko-Fi", "Telegram Stars")) {
+                    states[chat.id] = BotFatherState.WaitingForPaymentProvider(bot.id, trimmed)
+                    sendInlineReply(
+                        text = "You selected $trimmed. Please send the provider token or API secret:",
+                        rows = listOf(listOf(InlineKeyboardButton("« Back to Payments", callbackData = "bf:payments:${bot.id}"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
                 } else {
-                    states[chat.id] = BotFatherState.ManagingBot(bot.id)
-                    sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
+                    sendPaymentsMenu(bot, chat.id, repository, messageIdToEdit)
                 }
             }
-            is BotFatherState.TransferOwnership -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Bot") {
-                    states[chat.id] = BotFatherState.ManagingBot(bot.id)
-                    sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
-                } else {
-                    states[chat.id] = BotFatherState.ManagingBot(bot.id)
-                    sendReplyWithButtons("Ownership of @${bot.id} has been transferred to $messageText.", listOf("« Back to Bot List"), chat.id, repository, messageIdToEdit)
-                }
-            }
-            is BotFatherState.WaitingForWebhookUrl -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Settings") {
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    val msg = "Settings for @${bot.id}."
-                    val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                    sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                } else {
-                    bot.webhookUrl = messageText
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    sendReplyWithButtons("Webhook updated to $messageText.", listOf("« Back to Settings", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                }
-            }
-            is BotFatherState.WaitingForDomain -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Settings") {
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    val msg = "Settings for @${bot.id}."
-                    val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                    sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                } else {
-                    bot.domain = messageText
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    sendReplyWithButtons("Domain updated to $messageText.", listOf("« Back to Settings", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                }
-            }
-            is BotFatherState.WaitingForMiniAppUrl -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Settings") {
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    val msg = "Settings for @${bot.id}."
-                    val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                    sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                } else {
-                    val url = messageText.trim()
-                    val parsedUrl = runCatching { android.net.Uri.parse(url) }.getOrNull()
-                    if (parsedUrl?.scheme != "https" || parsedUrl.host.isNullOrBlank()) {
-                        sendReplyWithButtons(
-                            "Mini App URL must be a valid HTTPS address.",
-                            listOf("« Back to Settings"),
-                            chat.id,
-                            repository,
-                            messageIdToEdit
-                        )
-                        return
-                    }
-                    bot.miniAppUrl = url
-                    states[chat.id] = BotFatherState.WaitingForMiniAppShortName(bot.id)
-                    sendReplyWithButtons("URL saved. Now send me a short name for the Mini App (e.g. myapp):", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
-                }
-            }
-            is BotFatherState.WaitingForMiniAppShortName -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Settings") {
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    val msg = "Settings for @${bot.id}."
-                    val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                    sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                } else {
-                    val shortName = messageText.trim()
-                    if (!shortName.matches(Regex("[A-Za-z0-9_]{1,32}"))) {
-                        sendReplyWithButtons(
-                            "Short name may contain only Latin letters, numbers and underscores.",
-                            listOf("« Back to Settings"),
-                            chat.id,
-                            repository,
-                            messageIdToEdit
-                        )
-                        return
-                    }
-                    bot.miniAppShortName = shortName
-                    states[chat.id] = BotFatherState.WaitingForMiniAppTitle(bot.id)
-                    sendReplyWithButtons("Short name saved. Now send me a Title for the Mini App:", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
-                }
-            }
-            is BotFatherState.WaitingForMiniAppTitle -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Settings") {
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    val msg = "Settings for @${bot.id}."
-                    val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
-                    sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
-                } else {
-                    val title = messageText.trim()
-                    if (title.isBlank() || title.length > 64) {
-                        sendReplyWithButtons(
-                            "Mini App title must contain between 1 and 64 characters.",
-                            listOf("« Back to Settings"),
-                            chat.id,
-                            repository,
-                            messageIdToEdit
-                        )
-                        return
-                    }
-                    bot.miniAppTitle = title
-                    states[chat.id] = BotFatherState.BotSettings(bot.id)
-                    sendReplyWithButtons("Mini App configured successfully! Link: https://t.me/${bot.id}/${bot.miniAppShortName}", listOf("« Back to Settings", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                }
-            }
+
             is BotFatherState.WaitingForPaymentProvider -> {
-                val bot = BotRegistry.getBot(state.botId) as? CustomBot ?: return
-                if (messageText == "« Back to Payments") {
-                    states[chat.id] = BotFatherState.Payments(bot.id)
-                    sendReplyWithButtons("Choose a payment provider for @${bot.id}:", listOf("YooKassa", "Stripe", "DonationAlerts", "Ko-Fi", "« Back to Bot"), chat.id, repository, messageIdToEdit)
-                } else {
-                    bot.paymentProviders[state.providerName] = messageText
-                    states[chat.id] = BotFatherState.ManagingBot(bot.id)
-                    sendReplyWithButtons("${state.providerName} token saved successfully.", listOf("« Back to Bot"), chat.id, repository, messageIdToEdit)
+                val bot = findCustomBot(currentState.botId) ?: return
+                bot.paymentProviders[currentState.providerName] = trimmed
+                bot.paymentsEnabled = true
+                states[chat.id] = BotFatherState.ManagingBot(bot.id)
+                sendInlineReply(
+                    text = "${currentState.providerName} connected successfully for @${bot.id}.",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForTransferTarget -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val cleanTarget = trimmed.removePrefix("@").trim()
+                if (!cleanTarget.matches(Regex("[A-Za-z0-9_]{3,32}"))) {
+                    sendInlineReply(
+                        text = "Invalid username. Please send a valid KuoteX/Telegram @username or /cancel:",
+                        rows = listOf(listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
                 }
+                states[chat.id] = BotFatherState.ConfirmTransferOwnership(bot.id, "@$cleanTarget")
+                sendInlineReply(
+                    text = "Are you sure you want to transfer ownership of ${bot.name} (@${bot.id}) to @$cleanTarget?\n\nThis action transfers full bot control.",
+                    rows = listOf(
+                        listOf(InlineKeyboardButton("Yes, transfer ownership", callbackData = "bf:transfer_confirm:${bot.id}:$cleanTarget")),
+                        listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+                    ),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.ConfirmTransferOwnership -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendInlineReply(
+                    text = "Please confirm or cancel the ownership transfer of @${bot.id} to ${currentState.targetUsername} using the buttons below.",
+                    rows = listOf(
+                        listOf(InlineKeyboardButton("Yes, transfer ownership", callbackData = "bf:transfer_confirm:${bot.id}:${currentState.targetUsername.removePrefix("@")}")),
+                        listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+                    ),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.ConfirmDeleteBot -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendDeleteConfirmation(bot, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForDomain -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (normalizedLower == "/empty") {
+                    bot.domain = null
+                    states[chat.id] = BotFatherState.BotSettings(bot.id)
+                    sendBackToSettingsReply("Domain cleared for @${bot.id}.", bot.id, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val normalized = BotFatherProtocol.normalizeDomain(trimmed)
+                if (normalized == null) {
+                    sendInlineReply(
+                        text = "Invalid domain name. Send a domain like example.com or https://example.com, or /empty to clear:",
+                        rows = listOf(listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                bot.domain = normalized
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBackToSettingsReply("Success! Domain updated to $normalized.", bot.id, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForWebhookUrl -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (normalizedLower == "/empty") {
+                    bot.webhookUrl = null
+                    states[chat.id] = BotFatherState.BotSettings(bot.id)
+                    sendBackToSettingsReply("Webhook cleared for @${bot.id}.", bot.id, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                if (validUrl == null) {
+                    sendInlineReply(
+                        text = "Webhook URL must be a valid HTTPS address (e.g. https://api.kuotex.msg/webhook) or send /empty to clear:",
+                        rows = listOf(listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                bot.webhookUrl = validUrl
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBackToSettingsReply("Success! Webhook URL updated to $validUrl.", bot.id, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForMenuButtonUrl -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (normalizedLower == "/empty") {
+                    bot.menuButtonUrl = null
+                    bot.menuButtonText = null
+                    states[chat.id] = BotFatherState.BotSettings(bot.id)
+                    sendBackToSettingsReply("Menu button reset to default.", bot.id, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                if (validUrl == null) {
+                    sendInlineReply(
+                        text = "Menu button Web App URL must start with https:// (e.g. https://app.example.com) or send /empty to reset.",
+                        rows = listOf(listOf(InlineKeyboardButton("Reset to default", callbackData = "bf:menu_reset:${bot.id}"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                states[chat.id] = BotFatherState.WaitingForMenuButtonText(bot.id, validUrl)
+                sendInlineReply(
+                    text = "Great! Now send me the title for the Menu Button (1–32 characters, e.g. Open App):",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForMenuButtonText -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val label = trimmed.take(32)
+                if (label.isBlank()) {
+                    sendInlineReply(
+                        text = "Button text cannot be empty. Please send a title:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                bot.menuButtonUrl = currentState.url
+                bot.menuButtonText = label
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBackToSettingsReply(
+                    "Menu Button updated!\nTitle: $label\nURL: ${currentState.url}",
+                    bot.id,
+                    chat.id,
+                    repository,
+                    messageIdToEdit
+                )
+            }
+
+            is BotFatherState.ManagingApps -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendAppsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForAppUrl -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                if (validUrl == null) {
+                    sendInlineReply(
+                        text = "Web App URL must be a valid HTTPS URL (e.g. https://kuotex.io/app). Try again or send /cancel:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                pendingAppDrafts[chat.id] = AppDraft(url = validUrl)
+                states[chat.id] = BotFatherState.WaitingForAppTitle(bot.id)
+                sendInlineReply(
+                    text = "OK. Please enter a title for your Web App (e.g. KuoteX Shop):",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForAppTitle -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (trimmed.isBlank() || trimmed.length > 64) {
+                    sendInlineReply(
+                        text = "Title must contain between 1 and 64 characters. Try again:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                val draft = pendingAppDrafts.getOrPut(chat.id) { AppDraft() }
+                draft.title = trimmed
+                states[chat.id] = BotFatherState.WaitingForAppDescription(bot.id)
+                sendInlineReply(
+                    text = "Now please send me a short description of your Web App:",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForAppDescription -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val draft = pendingAppDrafts.getOrPut(chat.id) { AppDraft() }
+                draft.description = if (normalizedLower == "/empty") "" else trimmed.take(256)
+                states[chat.id] = BotFatherState.WaitingForAppPhoto(bot.id)
+                sendInlineReply(
+                    text = "Please upload or send a photo URL for the Web App preview, or send /empty to skip:",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForAppPhoto -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val draft = pendingAppDrafts.getOrPut(chat.id) { AppDraft() }
+                draft.photoUrl = if (normalizedLower == "/empty") null else trimmed
+                states[chat.id] = BotFatherState.WaitingForAppShortName(bot.id)
+                sendInlineReply(
+                    text = "Now please choose a short name for your Web App (3–30 Latin letters, digits, underscores, e.g. shop_app).\nThis will be used in links like https://t.me/${bot.id}/shop_app:",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForAppShortName -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (!BotFatherProtocol.validateShortName(trimmed)) {
+                    sendInlineReply(
+                        text = "Short name must be 3–30 Latin letters, digits, or underscores. Try again:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                if (bot.webApps.any { it.shortName.equals(trimmed, ignoreCase = true) }) {
+                    sendInlineReply(
+                        text = "A Web App with short name '$trimmed' already exists. Choose a different short name:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                val draft = pendingAppDrafts.remove(chat.id) ?: AppDraft()
+                val app = BotWebApp(
+                    shortName = trimmed,
+                    title = draft.title.ifBlank { trimmed },
+                    description = draft.description,
+                    url = draft.url,
+                    photoUrl = draft.photoUrl
+                )
+                bot.webApps.add(app)
+                bot.miniAppUrl = app.url
+                bot.miniAppTitle = app.title
+                bot.miniAppShortName = app.shortName
+                states[chat.id] = BotFatherState.ManagingApps(bot.id)
+                sendInlineReply(
+                    text = "Done! Your Web App '${app.title}' has been created.\nDirect link: https://t.me/${bot.id}/${app.shortName}",
+                    rows = listOf(
+                        listOf(InlineKeyboardButton("Open ${app.title}", url = app.url)),
+                        listOf(InlineKeyboardButton("« Back to Web Apps", callbackData = "bf:apps:${bot.id}"))
+                    ),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.EditingApp -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendEditAppMenu(bot, currentState.shortName, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForEditAppField -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val idx = bot.webApps.indexOfFirst { it.shortName.equals(currentState.shortName, ignoreCase = true) }
+                if (idx < 0) {
+                    states[chat.id] = BotFatherState.ManagingApps(bot.id)
+                    sendAppsMenu(bot, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val current = bot.webApps[idx]
+                val updated = when (currentState.field) {
+                    "url" -> {
+                        val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                        if (validUrl == null) {
+                            sendInlineReply("URL must start with https://. Try again:", emptyList(), chat.id, repository, messageIdToEdit)
+                            return
+                        }
+                        current.copy(url = validUrl)
+                    }
+                    "title" -> current.copy(title = trimmed.take(64))
+                    "desc" -> current.copy(description = if (normalizedLower == "/empty") "" else trimmed.take(256))
+                    "photo" -> current.copy(photoUrl = if (normalizedLower == "/empty") null else trimmed)
+                    else -> current
+                }
+                bot.webApps[idx] = updated
+                if (bot.miniAppShortName.equals(updated.shortName, ignoreCase = true)) {
+                    bot.miniAppUrl = updated.url
+                    bot.miniAppTitle = updated.title
+                }
+                states[chat.id] = BotFatherState.EditingApp(bot.id, updated.shortName)
+                sendEditAppMenu(bot, updated.shortName, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.ManagingGames -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendGamesMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForGameTitle -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (trimmed.isBlank() || trimmed.length > 64) {
+                    sendInlineReply("Game title must be 1–64 characters. Try again:", emptyList(), chat.id, repository, messageIdToEdit)
+                    return
+                }
+                pendingGameDrafts[chat.id] = GameDraft(title = trimmed)
+                states[chat.id] = BotFatherState.WaitingForGameDescription(bot.id)
+                sendInlineReply(
+                    text = "Great! Now send a description for the game:",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForGameDescription -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val draft = pendingGameDrafts.getOrPut(chat.id) { GameDraft() }
+                draft.description = if (normalizedLower == "/empty") "" else trimmed.take(256)
+                states[chat.id] = BotFatherState.WaitingForGamePhoto(bot.id)
+                sendInlineReply(
+                    text = "Now send a cover photo URL for the game, or send /empty to skip:",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForGamePhoto -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val draft = pendingGameDrafts.getOrPut(chat.id) { GameDraft() }
+                draft.photoUrl = if (normalizedLower == "/empty") null else trimmed
+                states[chat.id] = BotFatherState.WaitingForGameShortName(bot.id)
+                sendInlineReply(
+                    text = "Please choose a short name for your game (3–30 Latin letters, digits, underscores, e.g. space_dash):",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.WaitingForGameShortName -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                if (!BotFatherProtocol.validateShortName(trimmed)) {
+                    sendInlineReply(
+                        text = "Short name must be 3–30 Latin letters, digits, or underscores. Try again:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                if (bot.games.any { it.shortName.equals(trimmed, ignoreCase = true) }) {
+                    sendInlineReply(
+                        text = "A game with short name '$trimmed' already exists. Choose another:",
+                        rows = emptyList(),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                    return
+                }
+                val draft = pendingGameDrafts.remove(chat.id) ?: GameDraft()
+                val game = BotGame(
+                    shortName = trimmed,
+                    title = draft.title.ifBlank { trimmed },
+                    description = draft.description,
+                    photoUrl = draft.photoUrl
+                )
+                bot.games.add(game)
+                states[chat.id] = BotFatherState.ManagingGames(bot.id)
+                sendInlineReply(
+                    text = "Done! Game '${game.title}' is ready.\nShare link: https://t.me/${bot.id}?game=${game.shortName}",
+                    rows = listOf(
+                        listOf(InlineKeyboardButton("« Back to Games", callbackData = "bf:games:${bot.id}"))
+                    ),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+
+            is BotFatherState.EditingGame -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                sendEditGameMenu(bot, currentState.shortName, chat.id, repository, messageIdToEdit)
+            }
+
+            is BotFatherState.WaitingForEditGameField -> {
+                val bot = findCustomBot(currentState.botId) ?: return
+                val idx = bot.games.indexOfFirst { it.shortName.equals(currentState.shortName, ignoreCase = true) }
+                if (idx < 0) {
+                    states[chat.id] = BotFatherState.ManagingGames(bot.id)
+                    sendGamesMenu(bot, chat.id, repository, messageIdToEdit)
+                    return
+                }
+                val current = bot.games[idx]
+                val updated = when (currentState.field) {
+                    "title" -> current.copy(title = trimmed.take(64))
+                    "desc" -> current.copy(description = if (normalizedLower == "/empty") "" else trimmed.take(256))
+                    "photo" -> current.copy(photoUrl = if (normalizedLower == "/empty") null else trimmed)
+                    else -> current
+                }
+                bot.games[idx] = updated
+                states[chat.id] = BotFatherState.EditingGame(bot.id, updated.shortName)
+                sendEditGameMenu(bot, updated.shortName, chat.id, repository, messageIdToEdit)
             }
         }
-        
-        BotRegistry.saveCustomBots() // Persist any changes made during this interaction
+
+        BotRegistry.saveCustomBots()
+    }
+
+    private suspend fun handleSlashCommand(
+        normalizedLower: String,
+        chat: Chat,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ): Boolean {
+        val cmd = normalizedLower.substringBefore(" ").substringBefore("@")
+        return when (cmd) {
+            "/start", "/help" -> {
+                states[chat.id] = BotFatherState.Idle
+                sendHelpMenu(chat.id, repository, messageIdToEdit)
+                true
+            }
+            "/newbot" -> {
+                states[chat.id] = BotFatherState.WaitingForBotName
+                sendInlineReply(
+                    text = "Alright, a new bot. How are we going to call it? Please choose a name for your bot.",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+                true
+            }
+            "/mybots" -> {
+                states[chat.id] = BotFatherState.Idle
+                sendMyBotsMenu(chat.id, repository, messageIdToEdit)
+                true
+            }
+            "/setname", "/setdescription", "/setabouttext", "/setuserpic",
+            "/setdescriptionpic", "/setcommands", "/setprivacypolicy", "/deletebot",
+            "/token", "/revoke", "/setinline", "/setinlinegeo", "/setinlinefeedback",
+            "/setjoingroups", "/setprivacy", "/setdomain", "/setmenubutton",
+            "/myapps", "/newapp", "/listapps", "/editapp", "/deleteapp",
+            "/mygames", "/newgame", "/listgames", "/editgame", "/deletegame" -> {
+                val bots = getCustomBotsList()
+                if (bots.isEmpty()) {
+                    states[chat.id] = BotFatherState.Idle
+                    sendInlineReply(
+                        text = "You don't have any bots yet. Create one with /newbot.",
+                        rows = listOf(listOf(InlineKeyboardButton("Create a New Bot", callbackData = "bf:newbot"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                } else {
+                    states[chat.id] = BotFatherState.WaitingForBotSelection(cmd)
+                    sendBotSelector(
+                        prompt = "Choose a bot for $cmd:",
+                        command = cmd,
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    private suspend fun handleCallbackProtocol(
+        data: String,
+        chat: Chat,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val parts = data.split(":")
+        val action = parts.getOrNull(1).orEmpty()
+
+        when (action) {
+            "newbot" -> {
+                states[chat.id] = BotFatherState.WaitingForBotName
+                sendInlineReply(
+                    text = "Alright, a new bot. How are we going to call it? Please choose a name for your bot.",
+                    rows = emptyList(),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "mybots" -> {
+                states[chat.id] = BotFatherState.Idle
+                sendMyBotsMenu(chat.id, repository, messageIdToEdit)
+            }
+            "cmd" -> {
+                val cmd = parts.getOrNull(2).orEmpty()
+                val botId = parts.getOrNull(3).orEmpty()
+                val bot = findCustomBot(botId)
+                if (bot == null) {
+                    sendMyBotsMenu(chat.id, repository, messageIdToEdit)
+                } else {
+                    dispatchCommandForBot(cmd, bot, chat.id, repository, messageIdToEdit)
+                }
+            }
+            "bot" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.ManagingBot(bot.id)
+                sendBotManagementMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "token" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.ApiToken(bot.id)
+                sendApiTokenMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "revoke" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                revokeTokenForBot(bot, chat.id, repository, messageIdToEdit)
+            }
+            "edit" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.EditingBot(bot.id)
+                sendEditBotMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "edit_name" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditName(it, chat.id, repository, messageIdToEdit)
+            }
+            "edit_about" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditAbout(it, chat.id, repository, messageIdToEdit)
+            }
+            "edit_desc" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditDescription(it, chat.id, repository, messageIdToEdit)
+            }
+            "edit_descpic" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditDescriptionPicture(it, chat.id, repository, messageIdToEdit)
+            }
+            "edit_pic" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditBotpic(it, chat.id, repository, messageIdToEdit)
+            }
+            "edit_cmds" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditCommands(it, chat.id, repository, messageIdToEdit)
+            }
+            "edit_privacy_policy" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptEditPrivacyPolicy(it, chat.id, repository, messageIdToEdit)
+            }
+            "settings" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBotSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "inline" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.InlineSettings(bot.id)
+                sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "toggle_inline" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                bot.isInlineEnabled = !bot.isInlineEnabled
+                states[chat.id] = BotFatherState.InlineSettings(bot.id)
+                sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "edit_inline_ph" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.WaitingForInlinePlaceholder(bot.id)
+                sendInlineReply(
+                    text = "Send the new inline query placeholder for @${bot.id} (e.g. 'Search GIFs...'), or /empty to reset:",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Inline", callbackData = "bf:inline:${bot.id}"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "toggle_inline_geo" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                bot.isInlineGeoEnabled = !bot.isInlineGeoEnabled
+                states[chat.id] = BotFatherState.InlineSettings(bot.id)
+                sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "inline_feedback" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val pct = parts.getOrNull(3)?.toIntOrNull()
+                if (pct != null) {
+                    bot.inlineFeedbackPercent = pct
+                    states[chat.id] = BotFatherState.InlineSettings(bot.id)
+                    sendInlineSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+                } else {
+                    sendInlineFeedbackPicker(bot, chat.id, repository, messageIdToEdit)
+                }
+            }
+            "groups" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.GroupSettings(bot.id)
+                sendGroupSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "toggle_groups" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                bot.allowGroups = !bot.allowGroups
+                states[chat.id] = BotFatherState.GroupSettings(bot.id)
+                sendGroupSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "toggle_privacy" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                bot.privacyModeEnabled = !bot.privacyModeEnabled
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBotSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "toggle_business" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                bot.businessModeEnabled = !bot.businessModeEnabled
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBotSettingsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "set_domain" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptDomain(it, chat.id, repository, messageIdToEdit)
+            }
+            "set_webhook" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptWebhookUrl(it, chat.id, repository, messageIdToEdit)
+            }
+            "set_menu" -> findCustomBot(parts.getOrNull(2).orEmpty())?.let {
+                promptMenuButtonUrl(it, chat.id, repository, messageIdToEdit)
+            }
+            "menu_reset" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                bot.menuButtonUrl = null
+                bot.menuButtonText = null
+                states[chat.id] = BotFatherState.BotSettings(bot.id)
+                sendBackToSettingsReply("Menu button reset to default Commands button.", bot.id, chat.id, repository, messageIdToEdit)
+            }
+            "payments" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.Payments(bot.id)
+                sendPaymentsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "pay_provider" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val provider = parts.getOrNull(3).orEmpty()
+                states[chat.id] = BotFatherState.WaitingForPaymentProvider(bot.id, provider)
+                sendInlineReply(
+                    text = "Send the provider token for $provider (@${bot.id}):",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Payments", callbackData = "bf:payments:${bot.id}"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "transfer" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.WaitingForTransferTarget(bot.id)
+                sendInlineReply(
+                    text = "Please send the @username of the account that should receive ownership of @${bot.id}:",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "transfer_confirm" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val newOwner = parts.getOrNull(3).orEmpty().removePrefix("@")
+                if (newOwner.isNotBlank()) {
+                    bot.ownerUsername = "@$newOwner"
+                    states[chat.id] = BotFatherState.ManagingBot(bot.id)
+                    sendInlineReply(
+                        text = "Ownership of ${bot.name} (@${bot.id}) has been transferred to @$newOwner.",
+                        rows = listOf(listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))),
+                        chatId = chat.id,
+                        repository = repository,
+                        messageIdToEdit = messageIdToEdit
+                    )
+                }
+            }
+            "delete" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.ConfirmDeleteBot(bot.id)
+                sendDeleteConfirmation(bot, chat.id, repository, messageIdToEdit)
+            }
+            "delete_confirm" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val botTitle = bot.name
+                val botId = bot.id
+                BotRegistry.unregisterCustomBot(botId)
+                repository.deleteChat(botId)
+                states[chat.id] = BotFatherState.Idle
+                sendInlineReply(
+                    text = "Done! The bot $botTitle (@$botId) has been deleted.",
+                    rows = listOf(
+                        listOf(
+                            InlineKeyboardButton("My Bots", callbackData = "bf:mybots"),
+                            InlineKeyboardButton("New Bot", callbackData = "bf:newbot")
+                        )
+                    ),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "apps" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.ManagingApps(bot.id)
+                sendAppsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "app_new" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                startNewAppFlow(bot, chat.id, repository, messageIdToEdit)
+            }
+            "app_edit" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val shortName = parts.getOrNull(3).orEmpty()
+                states[chat.id] = BotFatherState.EditingApp(bot.id, shortName)
+                sendEditAppMenu(bot, shortName, chat.id, repository, messageIdToEdit)
+            }
+            "app_field" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val shortName = parts.getOrNull(3).orEmpty()
+                val field = parts.getOrNull(4).orEmpty()
+                states[chat.id] = BotFatherState.WaitingForEditAppField(bot.id, shortName, field)
+                sendInlineReply(
+                    text = "Send the new $field for Web App '$shortName':",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to App", callbackData = "bf:app_edit:${bot.id}:$shortName"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "app_del" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val shortName = parts.getOrNull(3).orEmpty()
+                bot.webApps.removeAll { it.shortName.equals(shortName, ignoreCase = true) }
+                if (bot.miniAppShortName.equals(shortName, ignoreCase = true)) {
+                    val fallback = bot.webApps.firstOrNull()
+                    bot.miniAppUrl = fallback?.url
+                    bot.miniAppTitle = fallback?.title
+                    bot.miniAppShortName = fallback?.shortName
+                }
+                states[chat.id] = BotFatherState.ManagingApps(bot.id)
+                sendAppsMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "games" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                states[chat.id] = BotFatherState.ManagingGames(bot.id)
+                sendGamesMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+            "game_new" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                startNewGameFlow(bot, chat.id, repository, messageIdToEdit)
+            }
+            "game_edit" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val shortName = parts.getOrNull(3).orEmpty()
+                states[chat.id] = BotFatherState.EditingGame(bot.id, shortName)
+                sendEditGameMenu(bot, shortName, chat.id, repository, messageIdToEdit)
+            }
+            "game_field" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val shortName = parts.getOrNull(3).orEmpty()
+                val field = parts.getOrNull(4).orEmpty()
+                states[chat.id] = BotFatherState.WaitingForEditGameField(bot.id, shortName, field)
+                sendInlineReply(
+                    text = "Send the new $field for game '$shortName':",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Game", callbackData = "bf:game_edit:${bot.id}:$shortName"))),
+                    chatId = chat.id,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "game_del" -> {
+                val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
+                val shortName = parts.getOrNull(3).orEmpty()
+                bot.games.removeAll { it.shortName.equals(shortName, ignoreCase = true) }
+                states[chat.id] = BotFatherState.ManagingGames(bot.id)
+                sendGamesMenu(bot, chat.id, repository, messageIdToEdit)
+            }
+        }
+    }
+
+    private suspend fun dispatchCommandForBot(
+        command: String,
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        when (command) {
+            "/setname" -> promptEditName(bot, chatId, repository, messageIdToEdit)
+            "/setdescription" -> promptEditDescription(bot, chatId, repository, messageIdToEdit)
+            "/setabouttext" -> promptEditAbout(bot, chatId, repository, messageIdToEdit)
+            "/setuserpic" -> promptEditBotpic(bot, chatId, repository, messageIdToEdit)
+            "/setdescriptionpic" -> promptEditDescriptionPicture(bot, chatId, repository, messageIdToEdit)
+            "/setcommands" -> promptEditCommands(bot, chatId, repository, messageIdToEdit)
+            "/setprivacypolicy" -> promptEditPrivacyPolicy(bot, chatId, repository, messageIdToEdit)
+            "/deletebot" -> {
+                states[chatId] = BotFatherState.ConfirmDeleteBot(bot.id)
+                sendDeleteConfirmation(bot, chatId, repository, messageIdToEdit)
+            }
+            "/token" -> {
+                states[chatId] = BotFatherState.ApiToken(bot.id)
+                sendApiTokenMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "/revoke" -> revokeTokenForBot(bot, chatId, repository, messageIdToEdit)
+            "/setinline" -> {
+                states[chatId] = BotFatherState.InlineSettings(bot.id)
+                sendInlineSettingsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "/setinlinegeo" -> {
+                bot.isInlineGeoEnabled = !bot.isInlineGeoEnabled
+                states[chatId] = BotFatherState.InlineSettings(bot.id)
+                sendInlineSettingsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "/setinlinefeedback" -> sendInlineFeedbackPicker(bot, chatId, repository, messageIdToEdit)
+            "/setjoingroups" -> {
+                states[chatId] = BotFatherState.GroupSettings(bot.id)
+                sendGroupSettingsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "/setprivacy" -> {
+                bot.privacyModeEnabled = !bot.privacyModeEnabled
+                states[chatId] = BotFatherState.BotSettings(bot.id)
+                sendBotSettingsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "/setdomain" -> promptDomain(bot, chatId, repository, messageIdToEdit)
+            "/setmenubutton" -> promptMenuButtonUrl(bot, chatId, repository, messageIdToEdit)
+            "/newapp" -> startNewAppFlow(bot, chatId, repository, messageIdToEdit)
+            "/myapps", "/listapps", "/editapp", "/deleteapp" -> {
+                states[chatId] = BotFatherState.ManagingApps(bot.id)
+                sendAppsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "/newgame" -> startNewGameFlow(bot, chatId, repository, messageIdToEdit)
+            "/mygames", "/listgames", "/editgame", "/deletegame" -> {
+                states[chatId] = BotFatherState.ManagingGames(bot.id)
+                sendGamesMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            else -> {
+                states[chatId] = BotFatherState.ManagingBot(bot.id)
+                sendBotManagementMenu(bot, chatId, repository, messageIdToEdit)
+            }
+        }
+    }
+
+    private suspend fun handlePlainTextBotManagement(
+        input: String,
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        when (input) {
+            "API Token" -> {
+                states[chatId] = BotFatherState.ApiToken(bot.id)
+                sendApiTokenMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "Edit Bot" -> {
+                states[chatId] = BotFatherState.EditingBot(bot.id)
+                sendEditBotMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "Bot Settings" -> {
+                states[chatId] = BotFatherState.BotSettings(bot.id)
+                sendBotSettingsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "Payments" -> {
+                states[chatId] = BotFatherState.Payments(bot.id)
+                sendPaymentsMenu(bot, chatId, repository, messageIdToEdit)
+            }
+            "Transfer Ownership" -> {
+                states[chatId] = BotFatherState.WaitingForTransferTarget(bot.id)
+                sendInlineReply(
+                    text = "To transfer ownership, please send the @username of the new owner:",
+                    rows = listOf(listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))),
+                    chatId = chatId,
+                    repository = repository,
+                    messageIdToEdit = messageIdToEdit
+                )
+            }
+            "Delete Bot" -> {
+                states[chatId] = BotFatherState.ConfirmDeleteBot(bot.id)
+                sendDeleteConfirmation(bot, chatId, repository, messageIdToEdit)
+            }
+            "« Back to Bot List" -> {
+                states[chatId] = BotFatherState.Idle
+                sendMyBotsMenu(chatId, repository, messageIdToEdit)
+            }
+            else -> sendBotManagementMenu(bot, chatId, repository, messageIdToEdit)
+        }
+    }
+
+    private suspend fun sendHelpMenu(
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val text = buildString {
+            appendLine("I can help you create and manage KuoteX & Telegram-compatible bots. If you're new to the Bot API, please see https://core.telegram.org/bots/api.")
+            appendLine()
+            appendLine("You can control me by sending these commands:")
+            appendLine()
+            appendLine("/newbot - create a new bot")
+            appendLine("/mybots - edit your bots")
+            appendLine()
+            appendLine("Edit Bots")
+            appendLine("/setname - change a bot's name")
+            appendLine("/setdescription - change bot description")
+            appendLine("/setabouttext - change bot about info")
+            appendLine("/setuserpic - change bot profile photo")
+            appendLine("/setcommands - change the list of commands")
+            appendLine("/setprivacypolicy - set privacy policy URL")
+            appendLine("/deletebot - delete a bot")
+            appendLine()
+            appendLine("Bot Settings")
+            appendLine("/token - generate authorization token")
+            appendLine("/revoke - revoke bot access token")
+            appendLine("/setinline - toggle inline mode")
+            appendLine("/setinlinegeo - toggle inline location requests")
+            appendLine("/setinlinefeedback - change inline feedback settings")
+            appendLine("/setjoingroups - can your bot be added to groups?")
+            appendLine("/setprivacy - toggle privacy mode in groups")
+            appendLine("/setdomain - link a website domain")
+            appendLine("/setmenubutton - configure bot menu button")
+            appendLine()
+            appendLine("Web Apps & Games")
+            appendLine("/myapps - edit your web apps")
+            appendLine("/newapp - create a new web app")
+            appendLine("/listapps - get a list of your web apps")
+            appendLine("/mygames - edit your games")
+            appendLine("/newgame - create a new game")
+            appendLine("/listgames - get a list of your games")
+            appendLine()
+            append("/cancel - cancel the current operation")
+        }
+        sendInlineReply(
+            text = text,
+            rows = listOf(
+                listOf(
+                    InlineKeyboardButton("New Bot", callbackData = "bf:newbot"),
+                    InlineKeyboardButton("My Bots", callbackData = "bf:mybots")
+                )
+            ),
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendMyBotsMenu(
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val customBots = getCustomBotsList()
+        if (customBots.isEmpty()) {
+            sendInlineReply(
+                text = "You currently have no bots. Create one with /newbot.",
+                rows = listOf(listOf(InlineKeyboardButton("Create a New Bot", callbackData = "bf:newbot"))),
+                chatId = chatId,
+                repository = repository,
+                messageIdToEdit = messageIdToEdit
+            )
+            return
+        }
+        val rows = customBots.map { bot ->
+            InlineKeyboardButton("@${bot.id}", callbackData = "bf:bot:${bot.id}")
+        }.chunked(2) + listOf(listOf(InlineKeyboardButton("+ New Bot", callbackData = "bf:newbot")))
+        sendInlineReply(
+            text = "Choose a bot from the list below:",
+            rows = rows,
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendBotSelector(
+        prompt: String,
+        command: String,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val rows = getCustomBotsList().map { bot ->
+            InlineKeyboardButton("@${bot.id}", callbackData = "bf:cmd:$command:${bot.id}")
+        }.chunked(2) + listOf(listOf(InlineKeyboardButton("Cancel", callbackData = "bf:cancel")))
+        sendInlineReply(prompt, rows, chatId, repository, messageIdToEdit)
     }
 
     private suspend fun sendBotManagementMenu(
         bot: CustomBot,
         chatId: String,
         repository: MessengerRepository,
-        messageIdToEdit: String? = null
+        messageIdToEdit: String?
     ) {
-        val menu = "Here it is: ${bot.name} @${bot.id}.\nWhat do you want to do with the bot?"
-        val buttons = listOf(
-            "API Token", "Edit Bot", "Bot Settings", "Payments", "Transfer Ownership", "Delete Bot", "« Back to Bot List"
+        val ownerLine = bot.ownerUsername?.let { "\nOwner: $it" }.orEmpty()
+        val menu = "Here it is: ${bot.name} (@${bot.id}).$ownerLine\nWhat do you want to do with the bot?"
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("API Token", callbackData = "bf:token:${bot.id}"),
+                InlineKeyboardButton("Edit Bot", callbackData = "bf:edit:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Bot Settings", callbackData = "bf:settings:${bot.id}"),
+                InlineKeyboardButton("Payments", callbackData = "bf:payments:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Web Apps (${bot.webApps.size})", callbackData = "bf:apps:${bot.id}"),
+                InlineKeyboardButton("Games (${bot.games.size})", callbackData = "bf:games:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Transfer Ownership", callbackData = "bf:transfer:${bot.id}"),
+                InlineKeyboardButton("Delete Bot", callbackData = "bf:delete:${bot.id}")
+            ),
+            listOf(InlineKeyboardButton("« Back to Bot List", callbackData = "bf:mybots"))
         )
-        sendReplyWithButtons(menu, buttons, chatId, repository, messageIdToEdit)
+        sendInlineReply(menu, rows, chatId, repository, messageIdToEdit)
     }
-    
+
     private suspend fun sendEditBotMenu(
         bot: CustomBot,
         chatId: String,
         repository: MessengerRepository,
-        messageIdToEdit: String? = null
+        messageIdToEdit: String?
     ) {
-        val msg = "Edit @${bot.id} info.\n\nName: ${bot.name}\nAbout: ${if(bot.about.isNullOrBlank()) "🚫" else bot.about}\nDescription: ${if(bot.description.isNullOrBlank()) "🚫" else bot.description}\nDescription picture: ${if(bot.descriptionPictureUri.isNullOrBlank()) "🚫 no description picture" else "✅"}\nBotpic: ${if(bot.botPicUri.isNullOrBlank()) "🚫 no botpic" else "✅"}\nCommands: ${if(bot.customCommands.isEmpty()) "no commands yet" else "✅"}\nPrivacy Policy: 🚫"
-        val btns = listOf("Edit Name", "Edit About", "Edit Description", "Edit Description Picture", "Edit Botpic", "Edit Commands", "Edit Privacy Policy", "« Back to Bot")
-        sendReplyWithButtons(msg, btns, chatId, repository, messageIdToEdit)
+        val msg = buildString {
+            appendLine("Edit @${bot.id} info.")
+            appendLine()
+            appendLine("Name: ${bot.name}")
+            appendLine("About: ${bot.about.ifBlank { "🚫" }}")
+            appendLine("Description: ${bot.description.ifBlank { "🚫" }}")
+            appendLine("Description picture: ${if (bot.descriptionPictureUri.isNullOrBlank()) "🚫" else "✅"}")
+            appendLine("Botpic: ${if (bot.botPicUri.isNullOrBlank()) "🚫" else "✅"}")
+            appendLine("Commands: ${if (bot.customCommands.isEmpty()) "🚫 no commands yet" else "✅ (${bot.customCommands.size})"}")
+            append("Privacy Policy: ${bot.privacyPolicyUrl ?: "🚫"}")
+        }
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("Edit Name", callbackData = "bf:edit_name:${bot.id}"),
+                InlineKeyboardButton("Edit About", callbackData = "bf:edit_about:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Edit Description", callbackData = "bf:edit_desc:${bot.id}"),
+                InlineKeyboardButton("Edit Desc Pic", callbackData = "bf:edit_descpic:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Edit Botpic", callbackData = "bf:edit_pic:${bot.id}"),
+                InlineKeyboardButton("Edit Commands", callbackData = "bf:edit_cmds:${bot.id}")
+            ),
+            listOf(InlineKeyboardButton("Edit Privacy Policy", callbackData = "bf:edit_privacy_policy:${bot.id}")),
+            listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+        )
+        sendInlineReply(msg, rows, chatId, repository, messageIdToEdit)
     }
 
-    private suspend fun sendReplyWithButtons(
+    private suspend fun sendBotSettingsMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val msg = buildString {
+            appendLine("Settings for ${bot.name} (@${bot.id}):")
+            appendLine()
+            appendLine("• Inline Mode: ${if (bot.isInlineEnabled) "Enabled" else "Disabled"}")
+            appendLine("• Allow Groups: ${if (bot.allowGroups) "Enabled" else "Disabled"}")
+            appendLine("• Group Privacy: ${if (bot.privacyModeEnabled) "Enabled" else "Disabled"}")
+            appendLine("• Business Mode: ${if (bot.businessModeEnabled) "Enabled" else "Disabled"}")
+            appendLine("• Domain: ${bot.domain ?: "not set"}")
+            appendLine("• Menu Button: ${bot.menuButtonText ?: "Default"} (${bot.menuButtonUrl ?: "Commands"})")
+            append("• Webhook: ${bot.webhookUrl ?: "not set"}")
+        }
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("Inline Mode", callbackData = "bf:inline:${bot.id}"),
+                InlineKeyboardButton("Allow Groups?", callbackData = "bf:groups:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Privacy: ${if (bot.privacyModeEnabled) "On" else "Off"}", callbackData = "bf:toggle_privacy:${bot.id}"),
+                InlineKeyboardButton("Business: ${if (bot.businessModeEnabled) "On" else "Off"}", callbackData = "bf:toggle_business:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Domain", callbackData = "bf:set_domain:${bot.id}"),
+                InlineKeyboardButton("Menu Button", callbackData = "bf:set_menu:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Webhook", callbackData = "bf:set_webhook:${bot.id}"),
+                InlineKeyboardButton("Configure Mini App", callbackData = "bf:apps:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton("Payments", callbackData = "bf:payments:${bot.id}"),
+                InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}")
+            )
+        )
+        sendInlineReply(msg, rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun sendInlineSettingsMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val status = if (bot.isInlineEnabled) "enabled" else "disabled"
+        val msg = buildString {
+            appendLine("Inline mode is currently $status for ${bot.name} (@${bot.id}).")
+            appendLine("Placeholder: ${bot.inlinePlaceholder ?: "Default"}")
+            appendLine("Inline Location (Geo): ${if (bot.isInlineGeoEnabled) "Enabled" else "Disabled"}")
+            append("Inline Feedback: ${bot.inlineFeedbackPercent}%")
+        }
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton(
+                    if (bot.isInlineEnabled) "Turn inline mode off" else "Turn inline mode on",
+                    callbackData = "bf:toggle_inline:${bot.id}"
+                ),
+                InlineKeyboardButton("Edit inline placeholder", callbackData = "bf:edit_inline_ph:${bot.id}")
+            ),
+            listOf(
+                InlineKeyboardButton(
+                    "Geo: ${if (bot.isInlineGeoEnabled) "On" else "Off"}",
+                    callbackData = "bf:toggle_inline_geo:${bot.id}"
+                ),
+                InlineKeyboardButton(
+                    "Feedback (${bot.inlineFeedbackPercent}%)",
+                    callbackData = "bf:inline_feedback:${bot.id}"
+                )
+            ),
+            listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))
+        )
+        sendInlineReply(msg, rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun sendInlineFeedbackPicker(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("0% (Disabled)", callbackData = "bf:inline_feedback:${bot.id}:0"),
+                InlineKeyboardButton("10%", callbackData = "bf:inline_feedback:${bot.id}:10"),
+                InlineKeyboardButton("50%", callbackData = "bf:inline_feedback:${bot.id}:50"),
+                InlineKeyboardButton("100%", callbackData = "bf:inline_feedback:${bot.id}:100")
+            ),
+            listOf(InlineKeyboardButton("« Back to Inline", callbackData = "bf:inline:${bot.id}"))
+        )
+        sendInlineReply(
+            text = "Choose inline feedback probability for @${bot.id} (current: ${bot.inlineFeedbackPercent}%):",
+            rows = rows,
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendGroupSettingsMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val status = if (bot.allowGroups) "can be added to groups" else "cannot be added to groups"
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton(
+                    if (bot.allowGroups) "Turn groups off" else "Turn groups on",
+                    callbackData = "bf:toggle_groups:${bot.id}"
+                )
+            ),
+            listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))
+        )
+        sendInlineReply(
+            text = "${bot.name} (@${bot.id}) currently $status.",
+            rows = rows,
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendApiTokenMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        if (bot.oauthToken.isNullOrBlank()) {
+            val numId = if (bot.numericId > 0L) bot.numericId else BotFatherProtocol.generateBotId().also { bot.numericId = it }
+            bot.oauthToken = BotFatherProtocol.generateTelegramToken(numId)
+        }
+        val msg = "Here is the token for bot ${bot.name} @${bot.id}:\n${bot.oauthToken}\n\nKeep your token secure and store it safely, it can be used by anyone to control your bot."
+        val rows = listOf(
+            listOf(InlineKeyboardButton("Revoke current token", callbackData = "bf:revoke:${bot.id}")),
+            listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+        )
+        sendInlineReply(msg, rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun revokeTokenForBot(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val numId = if (bot.numericId > 0L) bot.numericId else BotFatherProtocol.generateBotId().also { bot.numericId = it }
+        bot.oauthToken = BotFatherProtocol.generateTelegramToken(numId)
+        val rows = listOf(
+            listOf(InlineKeyboardButton("Revoke current token", callbackData = "bf:revoke:${bot.id}")),
+            listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+        )
+        sendInlineReply(
+            text = "Your token was replaced with a new one. You can use this token to access HTTP API:\n${bot.oauthToken}",
+            rows = rows,
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendPaymentsMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val connected = if (bot.paymentProviders.isEmpty()) "None" else bot.paymentProviders.keys.joinToString(", ")
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("YooKassa", callbackData = "bf:pay_provider:${bot.id}:YooKassa"),
+                InlineKeyboardButton("Stripe", callbackData = "bf:pay_provider:${bot.id}:Stripe")
+            ),
+            listOf(
+                InlineKeyboardButton("DonationAlerts", callbackData = "bf:pay_provider:${bot.id}:DonationAlerts"),
+                InlineKeyboardButton("Telegram Stars", callbackData = "bf:pay_provider:${bot.id}:Telegram Stars")
+            ),
+            listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+        )
+        sendInlineReply(
+            text = "Choose a payment provider for @${bot.id}.\nConnected: $connected",
+            rows = rows,
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendAppsMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val listText = if (bot.webApps.isEmpty()) {
+            "This bot has no Web Apps yet."
+        } else {
+            bot.webApps.joinToString("\n") { "• ${it.title} (/${it.shortName}) -> ${it.url}" }
+        }
+        val appButtons = bot.webApps.flatMap { app ->
+            listOf(
+                listOf(
+                    InlineKeyboardButton("Edit ${app.shortName}", callbackData = "bf:app_edit:${bot.id}:${app.shortName}"),
+                    InlineKeyboardButton("Delete ${app.shortName}", callbackData = "bf:app_del:${bot.id}:${app.shortName}")
+                )
+            )
+        }
+        val rows = appButtons + listOf(
+            listOf(InlineKeyboardButton("+ New Web App", callbackData = "bf:app_new:${bot.id}")),
+            listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+        )
+        sendInlineReply("Web Apps for @${bot.id}:\n\n$listText", rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun sendEditAppMenu(
+        bot: CustomBot,
+        shortName: String,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val app = bot.webApps.find { it.shortName.equals(shortName, ignoreCase = true) }
+        if (app == null) {
+            states[chatId] = BotFatherState.ManagingApps(bot.id)
+            sendAppsMenu(bot, chatId, repository, messageIdToEdit)
+            return
+        }
+        val msg = buildString {
+            appendLine("Web App: ${app.title} (${app.shortName})")
+            appendLine("Link: https://t.me/${bot.id}/${app.shortName}")
+            appendLine("URL: ${app.url}")
+            append("Description: ${app.description.ifBlank { "none" }}")
+        }
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("Edit URL", callbackData = "bf:app_field:${bot.id}:${app.shortName}:url"),
+                InlineKeyboardButton("Edit Title", callbackData = "bf:app_field:${bot.id}:${app.shortName}:title")
+            ),
+            listOf(
+                InlineKeyboardButton("Edit Desc", callbackData = "bf:app_field:${bot.id}:${app.shortName}:desc"),
+                InlineKeyboardButton("Edit Photo", callbackData = "bf:app_field:${bot.id}:${app.shortName}:photo")
+            ),
+            listOf(
+                InlineKeyboardButton("Delete App", callbackData = "bf:app_del:${bot.id}:${app.shortName}"),
+                InlineKeyboardButton("« Back to Web Apps", callbackData = "bf:apps:${bot.id}")
+            )
+        )
+        sendInlineReply(msg, rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun sendGamesMenu(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val listText = if (bot.games.isEmpty()) {
+            "This bot has no games yet."
+        } else {
+            bot.games.joinToString("\n") { "• ${it.title} (${it.shortName}) — https://t.me/${bot.id}?game=${it.shortName}" }
+        }
+        val gameButtons = bot.games.map { game ->
+            listOf(
+                InlineKeyboardButton("Edit ${game.shortName}", callbackData = "bf:game_edit:${bot.id}:${game.shortName}"),
+                InlineKeyboardButton("Delete ${game.shortName}", callbackData = "bf:game_del:${bot.id}:${game.shortName}")
+            )
+        }
+        val rows = gameButtons + listOf(
+            listOf(InlineKeyboardButton("+ New Game", callbackData = "bf:game_new:${bot.id}")),
+            listOf(InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:${bot.id}"))
+        )
+        sendInlineReply("Games for @${bot.id}:\n\n$listText", rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun sendEditGameMenu(
+        bot: CustomBot,
+        shortName: String,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        val game = bot.games.find { it.shortName.equals(shortName, ignoreCase = true) }
+        if (game == null) {
+            states[chatId] = BotFatherState.ManagingGames(bot.id)
+            sendGamesMenu(bot, chatId, repository, messageIdToEdit)
+            return
+        }
+        val msg = "Game: ${game.title} (${game.shortName})\nDescription: ${game.description.ifBlank { "none" }}"
+        val rows = listOf(
+            listOf(
+                InlineKeyboardButton("Edit Title", callbackData = "bf:game_field:${bot.id}:${game.shortName}:title"),
+                InlineKeyboardButton("Edit Desc", callbackData = "bf:game_field:${bot.id}:${game.shortName}:desc")
+            ),
+            listOf(
+                InlineKeyboardButton("Edit Photo", callbackData = "bf:game_field:${bot.id}:${game.shortName}:photo"),
+                InlineKeyboardButton("Delete Game", callbackData = "bf:game_del:${bot.id}:${game.shortName}")
+            ),
+            listOf(InlineKeyboardButton("« Back to Games", callbackData = "bf:games:${bot.id}"))
+        )
+        sendInlineReply(msg, rows, chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun startNewAppFlow(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        pendingAppDrafts.remove(chatId)
+        states[chatId] = BotFatherState.WaitingForAppUrl(bot.id)
+        sendInlineReply(
+            text = "OK. Please enter the URL for the new Web App (must start with https://):",
+            rows = listOf(listOf(InlineKeyboardButton("Cancel", callbackData = "bf:cancel"))),
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun startNewGameFlow(
+        bot: CustomBot,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        pendingGameDrafts.remove(chatId)
+        states[chatId] = BotFatherState.WaitingForGameTitle(bot.id)
+        sendInlineReply(
+            text = "Alright, a new game. Please send me the title for your game:",
+            rows = listOf(listOf(InlineKeyboardButton("Cancel", callbackData = "bf:cancel"))),
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun promptEditName(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditName(bot.id)
+        sendInlineReply("OK. Send me the new name for @${bot.id}.", emptyList(), chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun promptEditAbout(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditAbout(bot.id)
+        sendInlineReply("OK. Send me the new 'About' text (up to 120 chars), or /empty to clear.", emptyList(), chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun promptEditDescription(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditDescription(bot.id)
+        sendInlineReply("OK. Send me the new description for @${bot.id}, or /empty to clear.", emptyList(), chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun promptEditDescriptionPicture(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditDescriptionPicture(bot.id)
+        sendInlineReply("OK. Send me the new description picture URL/URI, or /empty to remove.", emptyList(), chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun promptEditBotpic(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditBotpic(bot.id)
+        sendInlineReply("OK. Send me the new profile photo URL/URI for @${bot.id}, or /empty to remove.", emptyList(), chatId, repository, messageIdToEdit)
+    }
+
+    private suspend fun promptEditCommands(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditCommands(bot.id)
+        sendInlineReply(
+            "OK. Send me a list of commands for @${bot.id} in the format:\n\ncommand1 - Description\ncommand2 - Another description\n\nSend /empty to clear.",
+            emptyList(),
+            chatId,
+            repository,
+            messageIdToEdit
+        )
+    }
+
+    private suspend fun promptEditPrivacyPolicy(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForEditPrivacyPolicy(bot.id)
+        sendInlineReply(
+            "OK. Send me the HTTPS URL of your bot's Privacy Policy (e.g. https://example.com/privacy), or /empty to clear:",
+            emptyList(),
+            chatId,
+            repository,
+            messageIdToEdit
+        )
+    }
+
+    private suspend fun promptDomain(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForDomain(bot.id)
+        sendInlineReply(
+            "Send me the domain name for @${bot.id} (e.g. example.com), or /empty to clear:",
+            listOf(listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))),
+            chatId,
+            repository,
+            messageIdToEdit
+        )
+    }
+
+    private suspend fun promptWebhookUrl(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForWebhookUrl(bot.id)
+        sendInlineReply(
+            "Send me the new HTTPS Webhook URL for @${bot.id}, or /empty to clear:",
+            listOf(listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))),
+            chatId,
+            repository,
+            messageIdToEdit
+        )
+    }
+
+    private suspend fun promptMenuButtonUrl(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        states[chatId] = BotFatherState.WaitingForMenuButtonUrl(bot.id)
+        sendInlineReply(
+            "Send me the HTTPS URL for @${bot.id}'s Menu Button, or press Reset to restore default Commands button:",
+            listOf(
+                listOf(InlineKeyboardButton("Reset to default", callbackData = "bf:menu_reset:${bot.id}")),
+                listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))
+            ),
+            chatId,
+            repository,
+            messageIdToEdit
+        )
+    }
+
+    private suspend fun sendDeleteConfirmation(bot: CustomBot, chatId: String, repository: MessengerRepository, messageIdToEdit: String?) {
+        sendInlineReply(
+            text = "Are you sure you want to delete ${bot.name} (@${bot.id})?\n\nThis will permanently invalidate its API token and remove the bot.",
+            rows = listOf(
+                listOf(InlineKeyboardButton("Yes, delete the bot", callbackData = "bf:delete_confirm:${bot.id}")),
+                listOf(InlineKeyboardButton("Nope, nevermind", callbackData = "bf:bot:${bot.id}"))
+            ),
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendBackToBotReply(
         text: String,
-        buttons: List<String>,
+        botId: String,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        sendInlineReply(
+            text = text,
+            rows = listOf(
+                listOf(
+                    InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:$botId"),
+                    InlineKeyboardButton("« Back to Bot List", callbackData = "bf:mybots")
+                )
+            ),
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private suspend fun sendBackToSettingsReply(
+        text: String,
+        botId: String,
+        chatId: String,
+        repository: MessengerRepository,
+        messageIdToEdit: String?
+    ) {
+        sendInlineReply(
+            text = text,
+            rows = listOf(
+                listOf(
+                    InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:$botId"),
+                    InlineKeyboardButton("« Back to Bot", callbackData = "bf:bot:$botId")
+                )
+            ),
+            chatId = chatId,
+            repository = repository,
+            messageIdToEdit = messageIdToEdit
+        )
+    }
+
+    private fun getCustomBotsList(): List<CustomBot> {
+        return BotRegistry.getCustomBots().filterIsInstance<CustomBot>().sortedBy { it.id.lowercase() }
+    }
+
+    private fun findCustomBot(rawIdentifier: String): CustomBot? {
+        val cleaned = rawIdentifier.removePrefix("@").trim()
+        return BotRegistry.getCustomBots()
+            .filterIsInstance<CustomBot>()
+            .find { it.id.equals(cleaned, ignoreCase = true) }
+    }
+
+    private fun syncBotProfileBackground(bot: CustomBot) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val token = bot.oauthToken ?: return@launch
+                BotApiClient.syncBotProfileWithBackoff(
+                    token = token,
+                    name = bot.name,
+                    description = bot.description,
+                    about = bot.about,
+                    botPicUrl = bot.botPicUri
+                )
+            } catch (e: Exception) {
+                Log.w("BotFather", "Profile background sync skipped: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun sendInlineReply(
+        text: String,
+        rows: List<List<InlineKeyboardButton>>,
         chatId: String,
         repository: MessengerRepository,
         messageIdToEdit: String? = null
     ) {
         val sanitizedText = MessageSanitizer.sanitize(text)
-        val buttonsData = if (buttons.isNotEmpty()) buttons.joinToString("||") else null
-        
+        val buttonsJson = if (rows.isNotEmpty()) {
+            BotApiMoshi.moshi
+                .adapter(InlineKeyboardMarkup::class.java)
+                .toJson(InlineKeyboardMarkup(rows))
+        } else {
+            null
+        }
+
         if (messageIdToEdit != null) {
-            val existingMsg = repository.getMessageById(messageIdToEdit)
+            val existingMsg = repository.getDecryptedMessageById(messageIdToEdit)
             if (existingMsg != null) {
-                repository.updateMessage(existingMsg.copy(text = sanitizedText, buttonsData = buttonsData))
+                repository.updateMessageEncrypted(
+                    existingMsg.copy(
+                        text = sanitizedText,
+                        buttonsData = buttonsJson
+                    )
+                )
                 return
             }
         }
@@ -610,138 +2138,9 @@ class BotFather : Bot {
             chatId = chatId,
             senderId = "bot_$id",
             text = sanitizedText,
-            buttonsData = buttonsData,
+            buttonsData = buttonsJson,
             timestamp = System.currentTimeMillis()
         )
         repository.insertMessageAndUpdateChat(replyMsg, sanitizedText, name)
     }
 }
-
-
-class CustomBot(
-    override var id: String,
-    override var name: String,
-    override var description: String,
-    override var category: String,
-    override var longDescription: String,
-    override var commands: List<BotCommand> = emptyList(),
-    var oauthToken: String? = null,
-    var webhookUrl: String? = null,
-    var rateLimit: Int = 100,
-    var code: String = "fun handleMessage(msg: String): String {\n    return \"Echo from \$name: \$msg\"\n}",
-    var snapshots: MutableList<CodeSnapshot> = mutableListOf(),
-    var collaborators: MutableList<Collaborator> = mutableListOf(),
-    var stats: BotStats = BotStats(),
-    val logs: MutableList<LogEntry> = mutableListOf(),
-    var about: String = "",
-    var botPicUri: String? = null,
-    var descriptionPictureUri: String? = null,
-    var keyboardLayoutConfig: String? = null,
-    var customCommands: List<BotCommand> = emptyList(),
-    var paymentProviderToken: String? = null, // Deprecated, use paymentProviders
-    val paymentProviders: MutableMap<String, String> = mutableMapOf(), // e.g. "Stripe" -> "token"
-    var paymentsEnabled: Boolean = true,
-    var domain: String? = null,
-    var miniAppUrl: String? = null,
-    var miniAppTitle: String? = null,
-    var miniAppShortName: String? = null
-) : Bot {
-    override suspend fun onCallbackQuery(
-        callbackData: String,
-        messageId: String,
-        chat: Chat,
-        repository: MessengerRepository
-    ) {
-        handleInput(callbackData, chat, repository, messageId)
-    }
-
-    override suspend fun onMessageReceived(
-        messageText: String,
-        chat: Chat,
-        repository: MessengerRepository
-    ) {
-        handleInput(messageText, chat, repository, null)
-    }
-
-    private suspend fun handleInput(
-        messageText: String,
-        chat: Chat,
-        repository: MessengerRepository,
-        messageIdToEdit: String?
-    ) {
-        stats.totalMessages++
-        stats.activeUsers = (stats.activeUsers + 1).coerceAtMost(100) // Simulated unique users
-        stats.interactionRate = if (stats.activeUsers > 0) stats.totalMessages.toFloat() / stats.activeUsers else 0f
-        
-        logs.add(LogEntry(message = "Received message from ${chat.id}: $messageText"))
-        
-        if (!webhookUrl.isNullOrBlank()) {
-            logs.add(LogEntry(message = "Dispatching to webhook: $webhookUrl"))
-            try {
-                val responseText = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val url = java.net.URL(webhookUrl)
-                    val conn = url.openConnection() as java.net.HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("Content-Type", "application/json")
-                    conn.doOutput = true
-                    
-                    val payload = "{ \"update_type\": \"message\", \"bot_id\": \"$id\", \"message\": { \"text\": \"$messageText\", \"chat_id\": \"${chat.id}\" } }"
-                    
-                    conn.outputStream.use { os ->
-                        val input = payload.toByteArray(Charsets.UTF_8)
-                        os.write(input, 0, input.size)
-                    }
-                    
-                    val responseCode = conn.responseCode
-                    if (responseCode in 200..299) {
-                        conn.inputStream.bufferedReader().readText()
-                    } else {
-                        null
-                    }
-                }
-                logs.add(LogEntry(message = "Webhook dispatched successfully."))
-                if (!responseText.isNullOrBlank()) {
-                    var reply = responseText
-                    if (responseText!!.contains("\"text\":")) {
-                        val textMatch = "\"text\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(responseText!!)
-                        if (textMatch != null) {
-                            reply = textMatch.groupValues[1]
-                        }
-                    }
-                    logs.add(LogEntry(message = "Webhook reply: $reply"))
-                    sendReply(reply, chat.id, repository)
-                }
-                return
-            } catch (e: Exception) {
-                logs.add(LogEntry(level = "ERROR", message = "Webhook failed: ${e.message}"))
-            }
-        }
-        // Simple echo for custom bots. In a real system, this would evaluate `code` or call `webhookUrl`.
-        val reply = "Echo from $name: $messageText"
-        logs.add(LogEntry(message = "Replied: $reply"))
-        sendReply(reply, chat.id, repository)
-    }
-}
-
-data class LogEntry(
-    val timestamp: Long = System.currentTimeMillis(),
-    val level: String = "INFO",
-    val message: String
-)
-
-data class BotStats(
-    var activeUsers: Int = 0,
-    var totalMessages: Int = 0,
-    var interactionRate: Float = 0f
-)
-
-data class CodeSnapshot(
-    val version: Int,
-    val code: String,
-    val timestamp: Long = System.currentTimeMillis()
-)
-
-data class Collaborator(
-    val username: String,
-    val role: String
-)

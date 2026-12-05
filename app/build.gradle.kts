@@ -4,7 +4,13 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.roborazzi)
   alias(libs.plugins.secrets)
-  id("com.google.gms.google-services")
+}
+
+if (file("google-services.json").exists() ||
+  file("src/debug/google-services.json").exists() ||
+  file("src/release/google-services.json").exists()
+) {
+  apply(plugin = "com.google.gms.google-services")
 }
 
 android {

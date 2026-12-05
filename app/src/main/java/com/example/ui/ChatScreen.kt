@@ -45,9 +45,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.example.ui.bot.BotChatDropdownMenu
+import com.example.ui.bot.BotCommandDispatchBus
+import com.example.ui.bot.BotFatherAvatar
+import com.example.ui.bot.BotFormattedMessageText
 import com.example.ui.bot.BotReportBottomSheet
 import com.example.ui.bot.BotPrivacyPolicyBottomSheet
 import com.example.ui.bot.BotDeleteAndBlockDialog
+import com.example.ui.bot.TelegramVerifiedBadge
 import com.example.ui.bot.createBotShortcut
 import com.example.ui.bot.shareBotLink
 import com.example.ui.bot.saveBotMediaToGallery
@@ -369,6 +373,21 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
     val isTyping = typingChats.contains(chatId)
     
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    val botsRegistryVersion by com.example.ui.botapi.BotRegistry.botsVersion.collectAsStateWithLifecycle()
+    val currentBotObj = remember(chatId, botsRegistryVersion) {
+        com.example.ui.botapi.BotRegistry.getBot(chatId)
+            ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
+    }
+    val currentCustomBot = currentBotObj as? com.example.ui.botapi.CustomBot
+    val pendingBotDispatch by BotCommandDispatchBus.pendingCommand.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingBotDispatch, chatId, activeAccount?.id) {
+        val dispatch = pendingBotDispatch
+        if (dispatch != null && dispatch.first.equals(chatId, ignoreCase = true)) {
+            viewModel.sendMessage(chatId, activeAccount?.id ?: "", dispatch.second, null, expiresIn)
+            BotCommandDispatchBus.clear()
+        }
+    }
 
     var selectedFileUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var selectedFileName by remember { mutableStateOf("") }
@@ -888,10 +907,27 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
+                        } else if (chatId.equals("botfather", ignoreCase = true)) {
+                            BotFatherAvatar(
+                                modifier = avatarModifier,
+                                size = 40.dp
+                            )
+                        } else if (chat.isBot && currentCustomBot?.botPicUri.isNullOrBlank()) {
+                            Box(
+                                modifier = avatarModifier.background(
+                                    Brush.linearGradient(listOf(Color(0xFF2AABEE), Color(0xFF1E6DE8)))
+                                ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = chat.title.take(1).uppercase().ifBlank { "B" },
+                                    color = Color.White,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                            }
                         } else {
-                            val botObjAvatar = com.example.ui.botapi.BotRegistry.getBot(chatId) ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
-                            val customBotAvatar = botObjAvatar as? com.example.ui.botapi.CustomBot
-                            val topBarAvatarUrl = customBotAvatar?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/400"
+                            val topBarAvatarUrl = currentCustomBot?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/400"
 
                             coil.compose.AsyncImage(
                                 model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
@@ -926,7 +962,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     softWrap = false
                                 )
-                                if (!channelCustomization.emojiStatus.isNullOrBlank()) {
+                                if (chatId.equals("botfather", ignoreCase = true)) {
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    TelegramVerifiedBadge(size = 16.dp)
+                                } else if (!channelCustomization.emojiStatus.isNullOrBlank()) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     AnimatedEmojiStatusBadge(
                                         emoji = channelCustomization.emojiStatus,
@@ -974,13 +1013,15 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         IconButton(onClick = { expanded = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Меню опций")
                         }
-                        if (chat.isBot) {
+                        if (chat.isBot || chatId.equals("botfather", ignoreCase = true)) {
+                            val resolvedBotUsername = if (chatId.equals("botfather", ignoreCase = true)) "@BotFather" else "@${chat.id}"
+                            val resolvedBotAvatarUrl = currentCustomBot?.botPicUri?.takeIf { it.isNotBlank() }
                             BotChatDropdownMenu(
                                 expanded = expanded,
                                 onDismissRequest = { expanded = false },
                                 botName = chat.title,
-                                botUsername = "@${chat.id}",
-                                botAvatarUrl = "https://picsum.photos/seed/${chat.id}/400",
+                                botUsername = resolvedBotUsername,
+                                botAvatarUrl = resolvedBotAvatarUrl,
                                 isMuted = chat.isMuted,
                                 isSoundMuted = isSoundMuted,
                                 currentAutoDeletePeriod = botAutoDeletePeriod,
@@ -1004,16 +1045,16 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                     showBotAutoDeleteDialog = true
                                 },
                                 onCreateShortcut = {
-                                    createBotShortcut(context, chat.id, chat.title, "@${chat.id}", null)
+                                    createBotShortcut(context, chat.id, chat.title, resolvedBotUsername, resolvedBotAvatarUrl)
                                 },
                                 onShare = {
-                                    shareBotLink(context, "@${chat.id}", chat.title)
+                                    shareBotLink(context, resolvedBotUsername, chat.title)
                                 },
                                 onPrivacyPolicy = {
                                     showBotPrivacyPolicyDialog = true
                                 },
                                 onSaveToGallery = {
-                                    saveBotMediaToGallery(context, coroutineScope, "https://picsum.photos/seed/${chat.id}/400", chat.title)
+                                    saveBotMediaToGallery(context, coroutineScope, resolvedBotAvatarUrl, chat.title)
                                 },
                                 onReport = {
                                     showBotReportDialog = true
@@ -1447,7 +1488,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         val actionCircleSize = if (isCompactWidth) 40.dp else 44.dp
 
                         var attachmentMenuExpanded by remember { mutableStateOf(false) }
-                        var botMenuExpanded by remember { mutableStateOf(false) }
 
                         val activeReplyAuthorName = replyingToMessage?.let { rMsg ->
                             replyAuthorOverride?.takeIf { it.isNotBlank() } ?: resolveMessageAuthorDisplayName(
@@ -1682,41 +1722,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                         }
                                     }
 
-                                    if (chat.isBot || chat.title.contains("BotFather", ignoreCase = true)) {
-                                        Box {
-                                            IconButton(
-                                                onClick = { botMenuExpanded = true },
-                                                modifier = Modifier.size(pillIconSize)
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Terminal,
-                                                    contentDescription = "Команды бота",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                            DropdownMenu(
-                                                expanded = botMenuExpanded,
-                                                onDismissRequest = { botMenuExpanded = false }
-                                            ) {
-                                                listOf(
-                                                    "/start" to "/start - старт/перезапуск бота",
-                                                    "/newbot" to "/newbot - создать нового бота",
-                                                    "/description" to "/description - описание бота",
-                                                    "/mybots" to "/mybots - список моих ботов"
-                                                ).forEach { (cmd, title) ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(title) },
-                                                        onClick = {
-                                                            botMenuExpanded = false
-                                                            viewModel.sendMessage(chatId, activeAccount?.id ?: "", cmd, null, expiresIn)
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
                                     if (isVoiceRecording || isVideoRecording) {
                                         com.example.ui.components.TelegramRecordingBar(
                                             mode = inputMode,
@@ -1878,33 +1883,106 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             )
                                         }
 
-                                        if (chat.isBot) {
+                                        if (chat.isBot || chatId.equals("botfather", ignoreCase = true)) {
                                             var showBotMenu by remember { mutableStateOf(false) }
-                                            IconButton(
-                                                onClick = { showBotMenu = true },
-                                                modifier = Modifier.size(pillIconSize)
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Menu,
-                                                    contentDescription = "Меню команд бота",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                                            val hasCustomWebAppMenu = currentCustomBot?.menuButtonUrl?.startsWith("https://") == true
+                                            val menuPillLabel = if (hasCustomWebAppMenu) {
+                                                currentCustomBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Открыть"
+                                            } else {
+                                                "Меню"
                                             }
-                                            if (showBotMenu) {
+                                            Surface(
+                                                onClick = {
+                                                    if (hasCustomWebAppMenu) {
+                                                        val targetUrl = currentCustomBot?.menuButtonUrl.orEmpty()
+                                                        navController.navigateSafe(AppDestinations.miniApp(chat.id, targetUrl))
+                                                    } else {
+                                                        showBotMenu = true
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(18.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                                modifier = Modifier
+                                                    .heightIn(min = 34.dp)
+                                                    .padding(end = 2.dp)
+                                                    .testTag("bot_menu_pill_button")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (hasCustomWebAppMenu) Icons.Filled.WebAsset else Icons.Filled.Menu,
+                                                        contentDescription = "Меню бота",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        text = menuPillLabel,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            if (showBotMenu && !hasCustomWebAppMenu) {
+                                                val menuCommands = remember(chatId, botsRegistryVersion) {
+                                                    if (chatId.equals("botfather", ignoreCase = true)) {
+                                                        listOf(
+                                                            com.example.ui.botapi.BotCommand("/newbot", "create a new bot"),
+                                                            com.example.ui.botapi.BotCommand("/mybots", "edit your bots"),
+                                                            com.example.ui.botapi.BotCommand("/myapps", "edit your web apps"),
+                                                            com.example.ui.botapi.BotCommand("/newapp", "create a new web app"),
+                                                            com.example.ui.botapi.BotCommand("/mygames", "edit your games"),
+                                                            com.example.ui.botapi.BotCommand("/newgame", "create a new game"),
+                                                            com.example.ui.botapi.BotCommand("/setcommands", "change bot commands"),
+                                                            com.example.ui.botapi.BotCommand("/setprivacypolicy", "set privacy policy"),
+                                                            com.example.ui.botapi.BotCommand("/setmenubutton", "configure menu button"),
+                                                            com.example.ui.botapi.BotCommand("/token", "generate auth token"),
+                                                            com.example.ui.botapi.BotCommand("/cancel", "cancel operation"),
+                                                            com.example.ui.botapi.BotCommand("/help", "show help")
+                                                        )
+                                                    } else {
+                                                        val baseCommands = currentBotObj?.commands ?: listOf(
+                                                            com.example.ui.botapi.BotCommand("/start", "Start bot"),
+                                                            com.example.ui.botapi.BotCommand("/help", "Help")
+                                                        )
+                                                        val customCmds = currentCustomBot?.customCommands.orEmpty()
+                                                        (baseCommands + customCmds).distinctBy {
+                                                            "/" + it.command.removePrefix("/").lowercase()
+                                                        }
+                                                    }
+                                                }
                                                 DropdownMenu(
                                                     expanded = showBotMenu,
                                                     onDismissRequest = { showBotMenu = false }
                                                 ) {
-                                                    val botConfig = com.example.ui.botapi.BotRegistry.getBot(chat.id)
-                                                    val baseCommands = botConfig?.commands ?: listOf(com.example.ui.botapi.BotCommand("/start", "Start bot"), com.example.ui.botapi.BotCommand("/help", "Help"))
-                                                    val customCommands = (botConfig as? com.example.ui.botapi.CustomBot)?.customCommands ?: emptyList()
-                                                    (baseCommands + customCommands).forEach { cmd ->
+                                                    menuCommands.forEach { cmd ->
+                                                        val formattedCmd = "/" + cmd.command.removePrefix("/")
                                                         DropdownMenuItem(
-                                                            text = { Text("${cmd.command} - ${cmd.description}") },
+                                                            text = {
+                                                                Column {
+                                                                    Text(
+                                                                        text = formattedCmd,
+                                                                        color = MaterialTheme.colorScheme.primary,
+                                                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                                        fontSize = 14.sp
+                                                                    )
+                                                                    Text(
+                                                                        text = cmd.description,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        fontSize = 12.sp,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                }
+                                                            },
                                                             onClick = {
-                                                                viewModel.sendMessage(chatId, activeAccount?.id ?: "", cmd.command, null, expiresIn)
                                                                 showBotMenu = false
+                                                                viewModel.sendMessage(chatId, activeAccount?.id ?: "", formattedCmd, null, expiresIn)
                                                             }
                                                         )
                                                     }
@@ -3423,40 +3501,89 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (chat.isBot && filteredMessages.isEmpty() && !isSearchMode) {
-                    val botObj = com.example.ui.botapi.BotRegistry.getBot(chatId) ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
-                    val customBot = botObj as? com.example.ui.botapi.CustomBot
-                    val description = customBot?.description?.takeIf { it.isNotBlank() } ?: "What can this bot do?"
-                    val descriptionPictureUri = customBot?.descriptionPictureUri
+                if ((chat.isBot || chatId.equals("botfather", ignoreCase = true)) && filteredMessages.isEmpty() && !isSearchMode) {
+                    val isBotFatherChat = chatId.equals("botfather", ignoreCase = true)
+                    val description = if (isBotFatherChat) {
+                        "BotFather — единый официальный бот для создания и управления ботами, Mini Apps и играми в KuoteX."
+                    } else {
+                        currentCustomBot?.description?.takeIf { it.isNotBlank() }
+                            ?: currentBotObj?.longDescription?.takeIf { it.isNotBlank() }
+                            ?: "Что умеет этот бот?"
+                    }
+                    val descriptionPictureUri = currentCustomBot?.descriptionPictureUri
 
                     Column(
-                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        if (descriptionPictureUri != null && descriptionPictureUri.isNotBlank()) {
-                            coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(context)
-                                    .data(descriptionPictureUri)
-                                    .size(720)
-                                    .crossfade(120)
-                                    .build(),
-                                contentDescription = "Bot description picture",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(200.dp)
-                                    .clip(RoundedCornerShape(12.dp)),
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.08f)),
+                            modifier = Modifier.widthIn(max = 340.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (isBotFatherChat) {
+                                    BotFatherAvatar(size = 76.dp)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "BotFather",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        TelegramVerifiedBadge(size = 18.dp)
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                } else if (!descriptionPictureUri.isNullOrBlank()) {
+                                    coil.compose.AsyncImage(
+                                        model = coil.request.ImageRequest.Builder(context)
+                                            .data(descriptionPictureUri)
+                                            .size(720)
+                                            .crossfade(120)
+                                            .build(),
+                                        contentDescription = "Bot description picture",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(180.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                }
+
+                                Text(
+                                    text = "Что умеет этот бот?",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = description,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Button(
+                                    onClick = {
+                                        viewModel.sendMessage(chatId, activeAccount?.id ?: "", "/start", null, expiresIn)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("bot_empty_start_button")
+                                ) {
+                                    Text("Запустить (/start)")
+                                }
+                            }
                         }
-                        
-                        Text(
-                            text = description,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
                     }
                 } else {
                 LazyColumn(
@@ -4088,6 +4215,33 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             lightboxInitialIndex = clickedIndex
                                             showLightboxViewer = true
                                         },
+                                        onCommandClick = { clickedCmd ->
+                                            viewModel.sendMessage(chatId, activeAccount?.id ?: "", clickedCmd, null, expiresIn)
+                                        },
+                                        onBotLinkClick = { clickedUrl ->
+                                            val tmePrefix = "https://t.me/"
+                                            if (clickedUrl.startsWith(tmePrefix, ignoreCase = true)) {
+                                                val slug = clickedUrl.substring(tmePrefix.length)
+                                                    .substringBefore("/")
+                                                    .substringBefore("?")
+                                                    .trim()
+                                                val targetBot = com.example.ui.botapi.BotRegistry.getBot(slug)
+                                                if (targetBot != null) {
+                                                    viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
+                                                    navController.navigateSafe(AppDestinations.chat(targetBot.id))
+                                                    return@MessageBubble
+                                                }
+                                            }
+                                            runCatching {
+                                                val intent = android.content.Intent(
+                                                    android.content.Intent.ACTION_VIEW,
+                                                    android.net.Uri.parse(clickedUrl)
+                                                )
+                                                context.startActivity(intent)
+                                            }.onFailure {
+                                                android.widget.Toast.makeText(context, "Не удалось открыть ссылку", android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
                                         onOpenVideoNote = {
                                             activeVideoNoteToView = message
                                         }
@@ -4681,7 +4835,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
         if (showBotPrivacyPolicyDialog) {
             BotPrivacyPolicyBottomSheet(
                 botName = chat.title,
-                botUsername = "@${chat.id}",
+                botUsername = if (chatId.equals("botfather", ignoreCase = true)) "@BotFather" else "@${chat.id}",
+                privacyPolicyUrl = currentCustomBot?.privacyPolicyUrl,
                 onDismissRequest = { showBotPrivacyPolicyDialog = false }
             )
         }
@@ -5673,6 +5828,8 @@ fun MessageBubble(
     onOpenInviteUrl: ((String) -> Unit)? = null,
     onButtonClick: ((String) -> Unit)? = null,
     onImageClick: ((LightboxMediaItem) -> Unit)? = null,
+    onCommandClick: ((String) -> Unit)? = null,
+    onBotLinkClick: ((String) -> Unit)? = null,
     onOpenVideoNote: (() -> Unit)? = null
 ) {
     val stickerPayload = remember(message) {
@@ -6324,6 +6481,15 @@ fun MessageBubble(
                                 text = message.text.trim(),
                                 fontSize = emojiSize,
                                 lineHeight = emojiSize * 1.15f
+                            )
+                        } else if ((isBot || message.senderId.equals("botfather", ignoreCase = true) || message.senderId.startsWith("bot_")) && onCommandClick != null && onBotLinkClick != null) {
+                            BotFormattedMessageText(
+                                text = message.text,
+                                textColor = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                linkColor = if (isMe) MaterialTheme.colorScheme.onPrimary else Color(0xFF64B5F6),
+                                isMe = isMe,
+                                onCommandClick = onCommandClick,
+                                onLinkClick = onBotLinkClick
                             )
                         } else {
                             Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)

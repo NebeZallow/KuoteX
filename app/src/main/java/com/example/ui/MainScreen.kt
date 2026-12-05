@@ -2600,11 +2600,16 @@ fun ChatListItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Avatar (cached lookup + GPU hardware bitmap at list thumbnail size)
-        val avatarUrl = remember(chat.id) {
+        val botsVersion by com.example.ui.botapi.BotRegistry.botsVersion.collectAsStateWithLifecycle()
+        val isBotFatherChat = remember(chat.id) { chat.id.equals("botfather", ignoreCase = true) }
+        val customBotForRow = remember(chat.id, botsVersion) {
             val botObj = com.example.ui.botapi.BotRegistry.getBot(chat.id)
-                ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chat.id }
-            val customBot = botObj as? com.example.ui.botapi.CustomBot
-            customBot?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/120"
+                ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id.equals(chat.id, ignoreCase = true) }
+            botObj as? com.example.ui.botapi.CustomBot
+        }
+        val avatarUrl = remember(chat.id, customBotForRow?.botPicUri) {
+            customBotForRow?.botPicUri?.takeIf { it.isNotBlank() }
+                ?: if (chat.isBot) null else "https://picsum.photos/seed/${chat.id}/120"
         }
 
         Box(
@@ -2623,20 +2628,42 @@ fun ChatListItem(
                 },
             contentAlignment = Alignment.Center
         ) {
-            val letter = remember(chat.title) { chat.title.take(1).uppercase() }
-            Text(letter, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.align(Alignment.Center))
-            AsyncImage(
-                model = remember(avatarUrl, context) {
-                    ImageRequest.Builder(context)
-                        .data(avatarUrl)
-                        .size(144)
-                        .crossfade(120)
-                        .build()
-                },
-                contentDescription = null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(CircleShape)
-            )
+            when {
+                isBotFatherChat -> {
+                    com.example.ui.bot.BotFatherAvatar(size = 54.dp)
+                }
+                avatarUrl != null -> {
+                    val letter = remember(chat.title) { chat.title.take(1).uppercase() }
+                    Text(letter, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.align(Alignment.Center))
+                    AsyncImage(
+                        model = remember(avatarUrl, context) {
+                            ImageRequest.Builder(context)
+                                .data(avatarUrl)
+                                .size(144)
+                                .crossfade(120)
+                                .build()
+                        },
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape)
+                    )
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.linearGradient(listOf(Color(0xFF2AABEE), Color(0xFF1E6DE8)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = chat.title.take(1).uppercase().ifBlank { "B" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
         }
         
         Spacer(modifier = Modifier.width(14.dp))
@@ -2652,7 +2679,7 @@ fun ChatListItem(
                 } else if (chat.isGroup) {
                     Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.secondary)
                     Spacer(Modifier.width(4.dp))
-                } else if (chat.isBot) {
+                } else if (chat.isBot && !isBotFatherChat) {
                     Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF00D4FF))
                     Spacer(Modifier.width(4.dp))
                 }
@@ -2665,6 +2692,10 @@ fun ChatListItem(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (isBotFatherChat) {
+                    Spacer(Modifier.width(5.dp))
+                    com.example.ui.bot.TelegramVerifiedBadge(size = 16.dp)
+                }
 
                 if (folderTags.isNotEmpty()) {
                     folderTags.take(2).forEach { tag ->

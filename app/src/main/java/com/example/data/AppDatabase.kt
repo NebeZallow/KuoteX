@@ -433,7 +433,7 @@ interface QueuedMessageDao {
         UserPrivacyRuleEntity::class,
         ChannelPostCommentEntity::class
     ],
-    version = 30,
+    version = 31,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
