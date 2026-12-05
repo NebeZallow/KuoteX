@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -192,7 +193,12 @@ object FirebaseAuthManager {
 
         val credentialContext: Context = context.findActivity() ?: context
         return try {
-            val result = credentialManager.getCredential(credentialContext, request)
+            val result = withTimeoutOrNull(2_000L) {
+                credentialManager.getCredential(credentialContext, request)
+            } ?: run {
+                Log.d(TAG, "Google Auto Sign-In timed out waiting for CredentialManager")
+                return null
+            }
             completeFirebaseGoogleSignIn(result.credential, method = "google_auto")
         } catch (e: CancellationException) {
             throw e

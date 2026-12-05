@@ -161,7 +161,7 @@ fun GiftMarketplaceScreen(
     val activeAccount = LocalActiveAccount.current
     val chats by viewModel.chats.collectAsState()
 
-    val resolvedActiveUserId = FirebaseAuth.getInstance().currentUser?.uid
+    val resolvedActiveUserId = com.example.data.safeCurrentFirebaseUser()?.uid
         ?.takeIf { it.isNotBlank() }
         ?: activeAccount?.id?.takeIf { it.isNotBlank() && it != "me" }
         ?: currentUser?.userId?.takeIf { it.isNotBlank() && it != "me" }

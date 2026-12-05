@@ -155,7 +155,8 @@ object FirebaseRemoteConfigManager {
     /**
      * Fetches the latest parameters from Firebase Remote Config and activates them.
      */
-    fun fetchAndActivate(remoteConfig: FirebaseRemoteConfig = FirebaseRemoteConfig.getInstance()) {
+    fun fetchAndActivate(remoteConfig: FirebaseRemoteConfig? = runCatching { FirebaseRemoteConfig.getInstance() }.getOrNull()) {
+        if (remoteConfig == null) return
         scope.launch {
             try {
                 val fetchSuccessful = remoteConfig.fetchAndActivate().await()

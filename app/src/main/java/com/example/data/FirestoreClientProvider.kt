@@ -102,6 +102,23 @@ fun handleFirestoreError(
     return jsonString
 }
 
+fun getFirebaseAuthOrNull(): FirebaseAuth? = try {
+    FirebaseAuth.getInstance()
+} catch (_: Throwable) {
+    null
+}
+
+fun safeCurrentFirebaseUser(): FirebaseUser? = try {
+    getFirebaseAuthOrNull()?.currentUser
+} catch (_: Throwable) {
+    null
+}
+
+fun safeAuthStateFlow(): Flow<FirebaseUser?> {
+    val auth = getFirebaseAuthOrNull() ?: return kotlinx.coroutines.flow.flowOf(null)
+    return auth.authStateFlow()
+}
+
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         trySend(firebaseAuth.currentUser)

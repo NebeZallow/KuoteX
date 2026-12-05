@@ -1061,7 +1061,7 @@ fun ProfileScreen(
             onDismiss = { selectedGiftDetail = null },
             onUpgradeClick = { g ->
                 scope.launch {
-                    val activeUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                    val activeUser = com.example.data.safeCurrentFirebaseUser()?.uid
                         ?.takeIf { it.isNotBlank() }
                         ?: ecosystemManager.currentUserState.value?.userId
                         ?: "me"
@@ -1101,7 +1101,7 @@ fun ProfileScreen(
             isOwner = true,
             isPinned = pinnedCollectible?.id == col.id,
             onPinToggle = { c ->
-                val activeUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                val activeUser = com.example.data.safeCurrentFirebaseUser()?.uid
                     ?.takeIf { it.isNotBlank() }
                     ?: ecosystemManager.currentUserState.value?.userId
                     ?: "me"

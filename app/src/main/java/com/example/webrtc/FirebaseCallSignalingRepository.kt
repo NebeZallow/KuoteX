@@ -41,7 +41,7 @@ class FirebaseCallSignalingRepository(
     }
 
     private fun requireUid(): String {
-        return FirebaseAuth.getInstance().currentUser?.uid
+        return com.example.data.safeCurrentFirebaseUser()?.uid
             ?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Authenticated user required for WebRTC call signaling")
     }

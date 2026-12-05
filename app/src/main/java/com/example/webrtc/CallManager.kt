@@ -132,7 +132,7 @@ class CallManager(
             cleanupSessionOnly()
         }
 
-        val currentUser = FirebaseAuth.getInstance().currentUser
+        val currentUser = com.example.data.safeCurrentFirebaseUser()
         if (currentUser == null) {
             _activeCallState.value = ActiveCallUiState(
                 chatId = chatId,
@@ -246,7 +246,7 @@ class CallManager(
             cleanupSessionOnly()
         }
 
-        val currentUser = FirebaseAuth.getInstance().currentUser ?: return
+        val currentUser = com.example.data.safeCurrentFirebaseUser() ?: return
         val uid = currentUser.uid
         val callId = callDoc.id
         if (callId.isBlank()) return

@@ -305,15 +305,16 @@ fun MainAppNavigation(
     val accounts by viewModel.accounts.collectAsState()
     val isAddingAccount by viewModel.isAddingAccount.collectAsState()
     val activeAccount = accounts.find { it.isActive }
-    val firebaseUser by remember { FirebaseAuth.getInstance().authStateFlow() }
-        .collectAsStateWithLifecycle(initialValue = FirebaseAuth.getInstance().currentUser)
+    val firebaseUser by remember { com.example.data.safeAuthStateFlow() }
+        .collectAsStateWithLifecycle(initialValue = com.example.data.safeCurrentFirebaseUser())
 
     LaunchedEffect(firebaseUser?.uid) {
         firebaseUser?.let { viewModel.ensureAccountForFirebaseUser(it, context) }
     }
 
+    val currentFirebaseUser = firebaseUser
     // Gate feature UI strictly behind authenticated Firebase Google session
-    val isAuthComplete = firebaseUser != null && activeAccount != null && requires2FA == null && !isAddingAccount
+    val isAuthComplete = currentFirebaseUser != null && activeAccount != null && requires2FA == null && !isAddingAccount
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var showCreateSecretChatDialog by remember { mutableStateOf(false) }
@@ -355,7 +356,7 @@ fun MainAppNavigation(
             // ParticleOverlay(theme)
 
 
-            if (!isAuthComplete) {
+            if (!isAuthComplete || currentFirebaseUser == null) {
                 AuthNavGraph(
                     accounts = accounts,
                     requires2FA = requires2FA,
@@ -367,8 +368,8 @@ fun MainAppNavigation(
                     }
                 )
             } else {
-                key(firebaseUser!!.uid) {
-                val activeUid = firebaseUser!!.uid
+                key(currentFirebaseUser.uid) {
+                val activeUid = currentFirebaseUser.uid
                 val callManager: com.example.webrtc.CallManager = org.koin.compose.koinInject()
                 val activeCallState by callManager.activeCallState.collectAsStateWithLifecycle()
                 val incomingCallDoc by callManager.incomingCall.collectAsStateWithLifecycle()

@@ -530,7 +530,7 @@ fun CallsListScreen(
 ) {
     val callManager: CallManager = koinInject()
     val history by callManager.callHistory.collectAsStateWithLifecycle()
-    val currentUid = FirebaseAuth.getInstance().currentUser?.uid.orEmpty()
+    val currentUid = com.example.data.safeCurrentFirebaseUser()?.uid.orEmpty()
     val timeFormatter = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
 
     Scaffold(

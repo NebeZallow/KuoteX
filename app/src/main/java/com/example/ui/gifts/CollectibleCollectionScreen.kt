@@ -204,7 +204,7 @@ fun CollectibleCollectionScreen(
     }
 
     val userBalance = currentUser?.balance ?: 1000L
-    val resolvedActiveUserId = FirebaseAuth.getInstance().currentUser?.uid
+    val resolvedActiveUserId = com.example.data.safeCurrentFirebaseUser()?.uid
         ?.takeIf { it.isNotBlank() }
         ?: activeAccount?.id?.takeIf { it.isNotBlank() && it != "me" }
         ?: currentUser?.userId?.takeIf { it.isNotBlank() && it != "me" }
