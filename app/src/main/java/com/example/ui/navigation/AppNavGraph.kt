@@ -88,6 +88,7 @@ object AppDestinations {
     const val BROADCAST = "broadcast"
     const val BROADCAST_STREAM = "broadcast/{streamId}"
     const val BOT_DASHBOARD = "dashboard/{botId}"
+    const val MINI_APP = "mini_app/{botId}?url={url}"
     const val MY_PROFILE = "my_profile"
     const val PROFILE = "profile/{chatId}"
     const val GIFTS_MARKETPLACE = "gifts_marketplace?userId={userId}&userName={userName}"
@@ -122,6 +123,7 @@ object AppDestinations {
     fun call(chatId: String, isVideo: Boolean = false) = "call/$chatId?isVideo=$isVideo"
     fun sandbox(botId: String) = "sandbox/$botId"
     fun dashboard(botId: String) = "dashboard/$botId"
+    fun miniApp(botId: String, url: String) = "mini_app/${android.net.Uri.encode(botId)}?url=${android.net.Uri.encode(url)}"
     fun broadcast(streamId: String? = null) = if (streamId != null) "broadcast/$streamId" else "broadcast"
     fun profile(chatId: String) = "profile/$chatId"
     fun giftsMarketplace(userId: String? = null, userName: String? = null): String {
@@ -705,6 +707,22 @@ fun MainAppNavGraph(
                 BotDashboardScreen(
                     botId = botId,
                     navController = navController
+                )
+            }
+        }
+        composable(
+            route = AppDestinations.MINI_APP,
+            arguments = listOf(
+                navArgument("botId") { type = NavType.StringType },
+                navArgument("url") { type = NavType.StringType }
+            )
+        ) { backStackEntry ->
+            val url = backStackEntry.arguments?.getString("url")
+            if (!url.isNullOrBlank()) {
+                WebAppScreen(
+                    url = url,
+                    initData = "bot_id=${backStackEntry.arguments?.getString("botId").orEmpty()}",
+                    onClose = { navController.popBackStack() }
                 )
             }
         }

@@ -482,7 +482,19 @@ class BotFather : Bot {
                     val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
                     sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
                 } else {
-                    bot.miniAppUrl = messageText
+                    val url = messageText.trim()
+                    val parsedUrl = runCatching { android.net.Uri.parse(url) }.getOrNull()
+                    if (parsedUrl?.scheme != "https" || parsedUrl.host.isNullOrBlank()) {
+                        sendReplyWithButtons(
+                            "Mini App URL must be a valid HTTPS address.",
+                            listOf("« Back to Settings"),
+                            chat.id,
+                            repository,
+                            messageIdToEdit
+                        )
+                        return
+                    }
+                    bot.miniAppUrl = url
                     states[chat.id] = BotFatherState.WaitingForMiniAppShortName(bot.id)
                     sendReplyWithButtons("URL saved. Now send me a short name for the Mini App (e.g. myapp):", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
                 }
@@ -495,7 +507,18 @@ class BotFather : Bot {
                     val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
                     sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
                 } else {
-                    bot.miniAppShortName = messageText
+                    val shortName = messageText.trim()
+                    if (!shortName.matches(Regex("[A-Za-z0-9_]{1,32}"))) {
+                        sendReplyWithButtons(
+                            "Short name may contain only Latin letters, numbers and underscores.",
+                            listOf("« Back to Settings"),
+                            chat.id,
+                            repository,
+                            messageIdToEdit
+                        )
+                        return
+                    }
+                    bot.miniAppShortName = shortName
                     states[chat.id] = BotFatherState.WaitingForMiniAppTitle(bot.id)
                     sendReplyWithButtons("Short name saved. Now send me a Title for the Mini App:", listOf("« Back to Settings"), chat.id, repository, messageIdToEdit)
                 }
@@ -508,7 +531,18 @@ class BotFather : Bot {
                     val btns = listOf("Inline Mode", "Webhook", "Payments", "Domain", "Menu Button", "Configure Mini App", "« Back to Bot")
                     sendReplyWithButtons(msg, btns, chat.id, repository, messageIdToEdit)
                 } else {
-                    bot.miniAppTitle = messageText
+                    val title = messageText.trim()
+                    if (title.isBlank() || title.length > 64) {
+                        sendReplyWithButtons(
+                            "Mini App title must contain between 1 and 64 characters.",
+                            listOf("« Back to Settings"),
+                            chat.id,
+                            repository,
+                            messageIdToEdit
+                        )
+                        return
+                    }
+                    bot.miniAppTitle = title
                     states[chat.id] = BotFatherState.BotSettings(bot.id)
                     sendReplyWithButtons("Mini App configured successfully! Link: https://t.me/${bot.id}/${bot.miniAppShortName}", listOf("« Back to Settings", "« Back to Bot"), chat.id, repository, messageIdToEdit)
                 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Brush
 import com.example.data.AvatarStorageManager
@@ -569,8 +570,14 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                         .padding(horizontal = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val miniAppUrl = customBot?.miniAppUrl
                     Button(
-                        onClick = { /* Open App */ },
+                        onClick = {
+                            miniAppUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                                navController.navigate("mini_app/${Uri.encode(chat.id)}?url=${Uri.encode(url)}")
+                            }
+                        },
+                        enabled = miniAppUrl?.startsWith("https://") == true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp),
