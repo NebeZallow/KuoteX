@@ -18,6 +18,7 @@ import com.example.analytics.FirebaseAnalyticsHelper
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
@@ -100,7 +101,15 @@ object FirebaseAuthManager {
         initFirebaseAuth()
     }
 
+    private fun isFirebaseInitialized(): Boolean {
+        return runCatching { FirebaseApp.getInstance() }.isSuccess
+    }
+
     private fun initFirebaseAuth() {
+        if (!isFirebaseInitialized()) {
+            Log.i(TAG, "FirebaseApp is not configured; skipping FirebaseAuth initialization.")
+            return
+        }
         try {
             val auth = FirebaseAuth.getInstance()
             firebaseAuthInstance = auth
@@ -136,10 +145,13 @@ object FirebaseAuthManager {
 
     fun getAuth(): FirebaseAuth? {
         if (firebaseAuthInstance == null) {
+            if (!isFirebaseInitialized()) {
+                return null
+            }
             try {
                 firebaseAuthInstance = FirebaseAuth.getInstance()
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to get FirebaseAuth instance", e)
+                Log.w(TAG, "FirebaseAuth unavailable: ${e.message}")
             }
         }
         return firebaseAuthInstance
@@ -171,6 +183,9 @@ object FirebaseAuthManager {
      * Uses a dedicated single-option GetCredentialRequest with GetGoogleIdOption.
      */
     suspend fun attemptAutoSignIn(context: Context): AuthResult<FirebaseUserInfo>? {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            return null
+        }
         val existingUser = getAuth()?.currentUser
         if (existingUser != null) {
             val info = mapFirebaseUser(existingUser)
@@ -219,6 +234,9 @@ object FirebaseAuthManager {
      * Uses a single-option GetCredentialRequest with GetSignInWithGoogleOption.
      */
     suspend fun signInWithGoogle(context: Context): AuthResult<FirebaseUserInfo> {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            return AuthResult.Error("Firebase не настроен в этом проекте.")
+        }
         val webClientId = resolveWebClientId(context)
             ?: return AuthResult.Error("Google Sign-In configuration missing: default_web_client_id not found")
 

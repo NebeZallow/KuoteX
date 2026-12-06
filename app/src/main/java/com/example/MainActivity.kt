@@ -91,6 +91,9 @@ class MainActivity : ComponentActivity() {
     private fun fetchFCMToken() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
+                if (com.google.firebase.FirebaseApp.getApps(applicationContext).isEmpty()) {
+                    return@launch
+                }
                 val messaging = FirebaseMessaging.getInstance()
                 messaging.isAutoInitEnabled = false
                 messaging.token.addOnCompleteListener { task ->
@@ -185,7 +188,9 @@ class MainActivity : ComponentActivity() {
                                 Log.w("MainActivity", "Koin IO prewarm notice: ${t.message}")
                             }
                             try {
-                                com.google.firebase.auth.FirebaseAuth.getInstance()
+                                if (com.google.firebase.FirebaseApp.getApps(appCtx).isNotEmpty()) {
+                                    com.google.firebase.auth.FirebaseAuth.getInstance()
+                                }
                             } catch (_: Throwable) {
                             }
                             try {
@@ -341,11 +346,13 @@ class MainActivity : ComponentActivity() {
                     cacheCleanupRequest
                 )
 
-                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { uid ->
-                        com.example.ui.PresenceManager.updatePresence(appCtx, uid, true)
-                    }
+                if (com.google.firebase.FirebaseApp.getApps(appCtx).isNotEmpty()) {
+                    com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { uid ->
+                            com.example.ui.PresenceManager.updatePresence(appCtx, uid, true)
+                        }
+                }
             } catch (e: Exception) {
                 Log.w("MainActivity", "Async DB/WorkManager init notice: ${e.message}")
             }

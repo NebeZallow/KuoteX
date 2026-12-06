@@ -53,7 +53,8 @@ data class CustomBotEntity(
     val ownerUsername: String? = null,
     val webApps: MutableList<BotWebApp> = mutableListOf(),
     val games: MutableList<BotGame> = mutableListOf(),
-    val monthlyActiveUsers: Int = 0
+    val monthlyActiveUsers: Int = 0,
+    val extendedConfigJson: String? = null
 ) {
     fun toCustomBot(): CustomBot {
         return CustomBot(
@@ -93,7 +94,8 @@ data class CustomBotEntity(
             menuButtonText = menuButtonText,
             menuButtonUrl = menuButtonUrl,
             ownerUsername = ownerUsername,
-            monthlyActiveUsers = monthlyActiveUsers
+            monthlyActiveUsers = monthlyActiveUsers,
+            extendedConfigJson = extendedConfigJson
         ).apply {
             this.logs.clear()
             this.logs.addAll(this@CustomBotEntity.logs)
@@ -149,7 +151,8 @@ data class CustomBotEntity(
                 ownerUsername = bot.ownerUsername,
                 webApps = bot.webApps.toMutableList(),
                 games = bot.games.toMutableList(),
-                monthlyActiveUsers = bot.monthlyActiveUsers
+                monthlyActiveUsers = bot.monthlyActiveUsers,
+                extendedConfigJson = bot.extendedConfigJson
             )
         }
     }

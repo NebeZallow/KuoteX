@@ -38,7 +38,8 @@ import com.example.botapi.InlineKeyboardMarkup
 @Composable
 fun InlineKeyboardRenderer(
     markup: InlineKeyboardMarkup,
-    onCallbackQuery: (String) -> Unit
+    onCallbackQuery: (String) -> Unit,
+    onOpenUrl: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -62,9 +63,14 @@ fun InlineKeyboardRenderer(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (hasUrl) {
-                                runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(button.url))
-                                    context.startActivity(intent)
+                                val targetUrl = button.url.orEmpty()
+                                if (onOpenUrl != null && (targetUrl.startsWith("internal://", ignoreCase = true) || targetUrl.contains("t.me/", ignoreCase = true))) {
+                                    onOpenUrl(targetUrl)
+                                } else {
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                                        context.startActivity(intent)
+                                    }
                                 }
                             } else if (!button.callbackData.isNullOrEmpty()) {
                                 onCallbackQuery(button.callbackData)

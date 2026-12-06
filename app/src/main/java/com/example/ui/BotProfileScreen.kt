@@ -211,7 +211,7 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
     }
     val registeredApps = remember(customBot, botsRegistryVersion) {
         val apps = customBot?.webApps?.toList().orEmpty()
-        val legacyUrl = customBot?.miniAppUrl?.takeIf { it.startsWith("https://") }
+        val legacyUrl = customBot?.miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
         if (apps.isEmpty() && legacyUrl != null) {
             listOf(
                 com.example.ui.botapi.BotWebApp(
@@ -819,8 +819,8 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                 }
 
                 // Launch primary Mini App button if configured
-                val primaryAppUrl = customBot?.menuButtonUrl?.takeIf { it.startsWith("https://") }
-                    ?: customBot?.miniAppUrl?.takeIf { it.startsWith("https://") }
+                val primaryAppUrl = customBot?.menuButtonUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
+                    ?: customBot?.miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
                 if (primaryAppUrl != null) {
                     item {
                         Column(
@@ -978,16 +978,19 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
     }
 
     if (showBotFatherStudio) {
-        BotFatherStudioSheet(
+        val activeAcc by viewModel.activeAccount.collectAsStateWithLifecycle()
+        val contactsList by viewModel.contacts.collectAsStateWithLifecycle()
+        com.example.ui.bot.BotFatherMiniAppSheet(
+            ownerUsername = activeAcc?.username,
+            contacts = contactsList,
             onDismiss = { showBotFatherStudio = false },
-            onExecuteCommand = { command ->
-                BotCommandDispatchBus.dispatch("botfather", command)
-                navController.navigate(AppDestinations.chat("botfather"))
-            },
+            onEnsureBotChat = { newBotChat -> viewModel.addBot(newBotChat) },
+            onDeleteBotChat = { deletedBotId -> viewModel.deleteChat(deletedBotId) },
             onOpenBotChat = { targetBotId ->
                 navController.navigate(AppDestinations.chat(targetBotId))
             },
-            onOpenMiniApp = { targetBotId, appUrl ->
+            onOpenBotProfile = { showBotFatherStudio = false },
+            onLaunchMiniApp = { targetBotId, appUrl ->
                 navController.navigate(AppDestinations.miniApp(targetBotId, appUrl))
             }
         )

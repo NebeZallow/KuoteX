@@ -349,6 +349,8 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
     var showBotDeleteAndBlockDialog by remember { mutableStateOf(false) }
     var showBotAutoDeleteDialog by remember { mutableStateOf(false) }
     var botAutoDeletePeriod by remember { mutableStateOf<String?>(null) }
+    var showBotFatherMiniApp by remember { mutableStateOf(false) }
+    val allContactsList by viewModel.contacts.collectAsStateWithLifecycle()
 
     // Custom notification settings states
     var notifShowText by remember { mutableStateOf(true) }
@@ -1502,9 +1504,64 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         val activeReplyIsFragment = replyingToMessage != null &&
                             (isFragmentQuote || (customQuoteText != null && customQuoteText != replyingToMessage?.text))
 
+                        val isBotFatherChat = chatId.equals("botfather", ignoreCase = true)
+                        val leftMiniAppUrl = currentCustomBot?.menuButtonUrl?.takeIf {
+                            it.startsWith("https://") || it.startsWith("internal://")
+                        } ?: currentCustomBot?.miniAppUrl?.takeIf {
+                            it.startsWith("https://") || it.startsWith("internal://")
+                        }
+                        val showLeftMiniAppButton = !isVoiceRecording && !isVideoRecording && (isBotFatherChat || leftMiniAppUrl != null)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            if (showLeftMiniAppButton) {
+                                Surface(
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        if (isBotFatherChat) {
+                                            showBotFatherMiniApp = true
+                                        } else if (leftMiniAppUrl != null) {
+                                            navController.navigateSafe(AppDestinations.miniApp(chat.id, leftMiniAppUrl))
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = Color(0xFF4387F4),
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("bot_left_miniapp_open_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        com.example.ui.bot.MiniAppSquareOutlineIcon(
+                                            tint = Color.White,
+                                            size = 18.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isBotFatherChat) {
+                                                "Open"
+                                            } else {
+                                                currentCustomBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Open"
+                                            },
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+
                         Surface(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .animateContentSize(
                                     animationSpec = spring(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1883,23 +1940,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             )
                                         }
 
-                                        if (chat.isBot || chatId.equals("botfather", ignoreCase = true)) {
+                                        if (chat.isBot && !chatId.equals("botfather", ignoreCase = true) && leftMiniAppUrl == null) {
                                             var showBotMenu by remember { mutableStateOf(false) }
-                                            val hasCustomWebAppMenu = currentCustomBot?.menuButtonUrl?.startsWith("https://") == true
-                                            val menuPillLabel = if (hasCustomWebAppMenu) {
-                                                currentCustomBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Открыть"
-                                            } else {
-                                                "Меню"
-                                            }
                                             Surface(
-                                                onClick = {
-                                                    if (hasCustomWebAppMenu) {
-                                                        val targetUrl = currentCustomBot?.menuButtonUrl.orEmpty()
-                                                        navController.navigateSafe(AppDestinations.miniApp(chat.id, targetUrl))
-                                                    } else {
-                                                        showBotMenu = true
-                                                    }
-                                                },
+                                                onClick = { showBotMenu = true },
                                                 shape = RoundedCornerShape(18.dp),
                                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                                                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
@@ -1913,14 +1957,14 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Icon(
-                                                        imageVector = if (hasCustomWebAppMenu) Icons.Filled.WebAsset else Icons.Filled.Menu,
+                                                        imageVector = Icons.Filled.Menu,
                                                         contentDescription = "Меню бота",
                                                         tint = MaterialTheme.colorScheme.primary,
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                     Spacer(Modifier.width(4.dp))
                                                     Text(
-                                                        text = menuPillLabel,
+                                                        text = "Меню",
                                                         color = MaterialTheme.colorScheme.primary,
                                                         fontSize = 12.sp,
                                                         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
@@ -1928,32 +1972,15 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                     )
                                                 }
                                             }
-                                            if (showBotMenu && !hasCustomWebAppMenu) {
+                                            if (showBotMenu) {
                                                 val menuCommands = remember(chatId, botsRegistryVersion) {
-                                                    if (chatId.equals("botfather", ignoreCase = true)) {
-                                                        listOf(
-                                                            com.example.ui.botapi.BotCommand("/newbot", "create a new bot"),
-                                                            com.example.ui.botapi.BotCommand("/mybots", "edit your bots"),
-                                                            com.example.ui.botapi.BotCommand("/myapps", "edit your web apps"),
-                                                            com.example.ui.botapi.BotCommand("/newapp", "create a new web app"),
-                                                            com.example.ui.botapi.BotCommand("/mygames", "edit your games"),
-                                                            com.example.ui.botapi.BotCommand("/newgame", "create a new game"),
-                                                            com.example.ui.botapi.BotCommand("/setcommands", "change bot commands"),
-                                                            com.example.ui.botapi.BotCommand("/setprivacypolicy", "set privacy policy"),
-                                                            com.example.ui.botapi.BotCommand("/setmenubutton", "configure menu button"),
-                                                            com.example.ui.botapi.BotCommand("/token", "generate auth token"),
-                                                            com.example.ui.botapi.BotCommand("/cancel", "cancel operation"),
-                                                            com.example.ui.botapi.BotCommand("/help", "show help")
-                                                        )
-                                                    } else {
-                                                        val baseCommands = currentBotObj?.commands ?: listOf(
-                                                            com.example.ui.botapi.BotCommand("/start", "Start bot"),
-                                                            com.example.ui.botapi.BotCommand("/help", "Help")
-                                                        )
-                                                        val customCmds = currentCustomBot?.customCommands.orEmpty()
-                                                        (baseCommands + customCmds).distinctBy {
-                                                            "/" + it.command.removePrefix("/").lowercase()
-                                                        }
+                                                    val baseCommands = currentBotObj?.commands ?: listOf(
+                                                        com.example.ui.botapi.BotCommand("/start", "Start bot"),
+                                                        com.example.ui.botapi.BotCommand("/help", "Help")
+                                                    )
+                                                    val customCmds = currentCustomBot?.customCommands.orEmpty()
+                                                    (baseCommands + customCmds).distinctBy {
+                                                        "/" + it.command.removePrefix("/").lowercase()
                                                     }
                                                 }
                                                 DropdownMenu(
@@ -2160,6 +2187,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -4219,14 +4247,27 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             viewModel.sendMessage(chatId, activeAccount?.id ?: "", clickedCmd, null, expiresIn)
                                         },
                                         onBotLinkClick = { clickedUrl ->
+                                            if (clickedUrl.startsWith("internal://", ignoreCase = true)) {
+                                                val targetBotId = clickedUrl.removePrefix("internal://").substringBefore("/").ifBlank { chat.id }
+                                                navController.navigateSafe(AppDestinations.miniApp(targetBotId, clickedUrl))
+                                                return@MessageBubble
+                                            }
                                             val tmePrefix = "https://t.me/"
                                             if (clickedUrl.startsWith(tmePrefix, ignoreCase = true)) {
-                                                val slug = clickedUrl.substring(tmePrefix.length)
-                                                    .substringBefore("/")
-                                                    .substringBefore("?")
-                                                    .trim()
+                                                val remainder = clickedUrl.substring(tmePrefix.length).substringBefore("?")
+                                                val slug = remainder.substringBefore("/").trim()
+                                                val appShortName = remainder.substringAfter("/", "").trim()
                                                 val targetBot = com.example.ui.botapi.BotRegistry.getBot(slug)
                                                 if (targetBot != null) {
+                                                    if (appShortName.isNotBlank() && targetBot is com.example.ui.botapi.CustomBot) {
+                                                        val matchedApp = targetBot.webApps.firstOrNull {
+                                                            it.shortName.equals(appShortName, ignoreCase = true)
+                                                        }
+                                                        if (matchedApp != null) {
+                                                            navController.navigateSafe(AppDestinations.miniApp(targetBot.id, matchedApp.url))
+                                                            return@MessageBubble
+                                                        }
+                                                    }
                                                     viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
                                                     navController.navigateSafe(AppDestinations.chat(targetBot.id))
                                                     return@MessageBubble
@@ -4866,6 +4907,25 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         if (period != null) "Автоудаление установлено: $period" else "Автоудаление выключено",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
+                }
+            )
+        }
+
+        if (showBotFatherMiniApp) {
+            com.example.ui.bot.BotFatherMiniAppSheet(
+                ownerUsername = activeAccount?.username,
+                contacts = allContactsList,
+                onDismiss = { showBotFatherMiniApp = false },
+                onEnsureBotChat = { newBotChat -> viewModel.addBot(newBotChat) },
+                onDeleteBotChat = { deletedBotId -> viewModel.deleteChat(deletedBotId) },
+                onOpenBotChat = { targetBotId ->
+                    navController.navigateSafe(AppDestinations.chat(targetBotId))
+                },
+                onOpenBotProfile = {
+                    navController.navigateSafe(AppDestinations.profile("botfather"))
+                },
+                onLaunchMiniApp = { targetBotId, appUrl ->
+                    navController.navigateSafe(AppDestinations.miniApp(targetBotId, appUrl))
                 }
             )
         }
@@ -6624,7 +6684,8 @@ fun MessageBubble(
                 if (markup != null) {
                     com.example.ui.botapi.InlineKeyboardRenderer(
                         markup = markup,
-                        onCallbackQuery = { onButtonClick?.invoke(it) }
+                        onCallbackQuery = { onButtonClick?.invoke(it) },
+                        onOpenUrl = onBotLinkClick
                     )
                 }
             } else {

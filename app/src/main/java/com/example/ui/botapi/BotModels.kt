@@ -20,8 +20,93 @@ data class BotWebApp(
     val description: String = "",
     val url: String,
     val photoUrl: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val isInternal: Boolean = false,
+    val templateId: String = "custom",
+    val internalHtml: String = "",
+    val launchMode: String = "COMPACT",
+    val accentColorHex: String = "#2AABEE",
+    val lightBgColorHex: String = "#FFFFFF",
+    val lightHeaderColorHex: String = "#FFFFFF",
+    val darkBgColorHex: String = "#17212B",
+    val darkHeaderColorHex: String = "#17212B",
+    val splashIconId: String = "sparkles",
+    val itemsConfig: String = "",
+    val ctaText: String = "Отправить"
 )
+
+data class BotCommandConfig(
+    val command: String,
+    val description: String,
+    val scopeDirect: Boolean = true,
+    val scopeGroups: Boolean = true,
+    val scopeGroupAdmins: Boolean = false,
+    val ephemeral: Boolean = false
+)
+
+data class BotLocalization(
+    val languageCode: String,
+    val languageName: String,
+    val name: String = "",
+    val about: String = "",
+    val description: String = ""
+)
+
+data class BotLaunchScreenConfig(
+    val lightBgColorHex: String = "#FFFFFF",
+    val lightHeaderColorHex: String = "#FFFFFF",
+    val darkBgColorHex: String = "#17212B",
+    val darkHeaderColorHex: String = "#17212B",
+    val splashIconId: String = "sparkles"
+)
+
+data class BotOidcConfig(
+    val enabled: Boolean = false,
+    val clientId: String = "",
+    val clientSecret: String = "",
+    val redirectUris: List<String> = emptyList(),
+    val trustedOrigins: List<String> = emptyList(),
+    val androidPackage: String = "",
+    val iosBundleId: String = "",
+    val signingAlgorithm: String = "RS256"
+)
+
+data class BotExtendedConfig(
+    val mainAppMode: String = "COMPACT",
+    val mainAppUrl: String? = null,
+    val sameOriginRestriction: Boolean = false,
+    val launchScreen: BotLaunchScreenConfig = BotLaunchScreenConfig(),
+    val localizations: List<BotLocalization> = emptyList(),
+    val commandConfigs: List<BotCommandConfig> = emptyList(),
+    val botManagementMode: Boolean = false,
+    val guestChatMode: Boolean = false,
+    val guardMode: Boolean = false,
+    val secretaryMode: Boolean = false,
+    val botToBotMode: Boolean = false,
+    val inlineStyleCallbacks: String = "OFF",
+    val threadedMode: Boolean = false,
+    val disallowUserThreads: Boolean = false,
+    val sidebarMode: Boolean = false,
+    val groupAdminRights: List<String> = listOf("Change Info", "Delete Messages", "Ban Users", "Invite Users via Link", "Pin Messages"),
+    val channelAdminRights: List<String> = listOf("Post Messages", "Edit Messages of Others", "Delete Messages of Others"),
+    val restrictBotUsage: Boolean = false,
+    val allowedUserIds: List<String> = emptyList(),
+    val oidcConfig: BotOidcConfig = BotOidcConfig(),
+    val serverlessEnabled: Boolean = false,
+    val serverlessWebhookLog: String = "",
+    val starsBalance: Long = 0L
+) {
+    fun toJson(): String = BotApiMoshi.moshi.adapter(BotExtendedConfig::class.java).toJson(this)
+
+    companion object {
+        fun fromJson(raw: String?): BotExtendedConfig {
+            if (raw.isNullOrBlank()) return BotExtendedConfig()
+            return runCatching {
+                BotApiMoshi.moshi.adapter(BotExtendedConfig::class.java).fromJson(raw)
+            }.getOrNull() ?: BotExtendedConfig()
+        }
+    }
+}
 
 data class BotGame(
     val shortName: String,
@@ -71,6 +156,16 @@ object BotFatherProtocol {
         val cleaned = raw.trim().removePrefix("@").replace(" ", "")
         if (cleaned.length < 5 || cleaned.length > 32) return false to null
         if (!cleaned.lowercase().endsWith("bot")) return false to null
+        if (!usernameRegex.matches(cleaned)) return false to null
+        return true to cleaned
+    }
+
+    fun validateBotUsernameForMiniApp(raw: String): Pair<Boolean, String?> {
+        val cleaned = raw.trim().removePrefix("@").replace(" ", "")
+        if (cleaned.length < 5 || cleaned.length > 32) return false to null
+        val lower = cleaned.lowercase()
+        val hasAllowedSuffix = listOf("bot", "agent", "ai", "app", "game").any { lower.endsWith(it) }
+        if (!hasAllowedSuffix) return false to null
         if (!usernameRegex.matches(cleaned)) return false to null
         return true to cleaned
     }
@@ -183,8 +278,14 @@ class CustomBot(
     var ownerUsername: String? = null,
     val webApps: MutableList<BotWebApp> = mutableListOf(),
     val games: MutableList<BotGame> = mutableListOf(),
-    var monthlyActiveUsers: Int = 0
+    var monthlyActiveUsers: Int = 0,
+    var extendedConfigJson: String? = null
 ) : Bot {
+    fun readExtendedConfig(): BotExtendedConfig = BotExtendedConfig.fromJson(extendedConfigJson)
+
+    fun writeExtendedConfig(config: BotExtendedConfig) {
+        extendedConfigJson = config.toJson()
+    }
     override suspend fun onCallbackQuery(
         callbackData: String,
         messageId: String,
@@ -284,8 +385,8 @@ class CustomBot(
                 } else {
                     ""
                 }
-                val appUrl = menuButtonUrl?.takeIf { it.startsWith("https://") }
-                    ?: miniAppUrl?.takeIf { it.startsWith("https://") }
+                val appUrl = menuButtonUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
+                    ?: miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
                 val buttonsJson = if (appUrl != null) {
                     val label = menuButtonText?.takeIf { it.isNotBlank() }
                         ?: miniAppTitle?.takeIf { it.isNotBlank() }

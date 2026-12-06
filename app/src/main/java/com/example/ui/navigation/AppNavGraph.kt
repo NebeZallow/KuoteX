@@ -717,11 +717,24 @@ fun MainAppNavGraph(
                 navArgument("url") { type = NavType.StringType }
             )
         ) { backStackEntry ->
+            val botId = backStackEntry.arguments?.getString("botId").orEmpty()
             val url = backStackEntry.arguments?.getString("url")
             if (!url.isNullOrBlank()) {
+                val activeAccount = viewModel.activeAccount.collectAsState().value
                 WebAppScreen(
                     url = url,
-                    initData = "bot_id=${backStackEntry.arguments?.getString("botId").orEmpty()}",
+                    initData = "bot_id=$botId",
+                    botId = botId,
+                    onSendData = { payload ->
+                        if (botId.isNotBlank()) {
+                            viewModel.sendMessage(botId, activeAccount?.id ?: "", payload, null, null)
+                        }
+                    },
+                    onOpenBotProfile = {
+                        if (botId.isNotBlank()) {
+                            navController.navigateSafe(AppDestinations.profile(botId))
+                        }
+                    },
                     onClose = { navController.popBackStack() }
                 )
             }
