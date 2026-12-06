@@ -182,17 +182,7 @@ object FirebaseAuthManager {
 
     private fun resolveWebClientId(context: Context): String? {
         return try {
-            val resId = context.resources.getIdentifier(
-                "default_web_client_id",
-                "string",
-                context.packageName
-            )
-            if (resId != 0) {
-                context.getString(resId).takeIf { it.isNotBlank() }
-            } else {
-                Log.w(TAG, "Google Sign-In configuration missing: default_web_client_id not found")
-                null
-            }
+            context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found", e)
             null
