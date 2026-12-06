@@ -105,6 +105,21 @@ object FirebaseAuthManager {
         return runCatching { FirebaseApp.getInstance() }.isSuccess
     }
 
+    private fun ensureFirebaseInitialized(context: Context): Boolean {
+        if (isFirebaseInitialized()) return true
+        return try {
+            val app = FirebaseApp.initializeApp(context.applicationContext)
+            val ready = app != null || isFirebaseInitialized()
+            if (ready && firebaseAuthInstance == null) {
+                initFirebaseAuth()
+            }
+            ready
+        } catch (e: Exception) {
+            Log.w(TAG, "FirebaseApp.initializeApp failed: ${e.message}")
+            false
+        }
+    }
+
     private fun initFirebaseAuth() {
         if (!isFirebaseInitialized()) {
             Log.i(TAG, "FirebaseApp is not configured; skipping FirebaseAuth initialization.")
@@ -124,20 +139,22 @@ object FirebaseAuthManager {
                 _authState.value = AuthState.Unauthenticated
             }
 
-            authStateListener = FirebaseAuth.AuthStateListener { fbAuth ->
-                val user = fbAuth.currentUser
-                if (user != null) {
-                    val info = mapFirebaseUser(user)
-                    _currentUser.value = info
-                    _authState.value = AuthState.Authenticated(info)
-                    Log.d(TAG, "FirebaseAuth state changed: Authenticated (${info.email ?: info.uid})")
-                } else {
-                    _currentUser.value = null
-                    _authState.value = AuthState.Unauthenticated
-                    Log.d(TAG, "FirebaseAuth state changed: Unauthenticated")
+            if (authStateListener == null) {
+                authStateListener = FirebaseAuth.AuthStateListener { fbAuth ->
+                    val user = fbAuth.currentUser
+                    if (user != null) {
+                        val info = mapFirebaseUser(user)
+                        _currentUser.value = info
+                        _authState.value = AuthState.Authenticated(info)
+                        Log.d(TAG, "FirebaseAuth state changed: Authenticated (${info.email ?: info.uid})")
+                    } else {
+                        _currentUser.value = null
+                        _authState.value = AuthState.Unauthenticated
+                        Log.d(TAG, "FirebaseAuth state changed: Unauthenticated")
+                    }
                 }
+                auth.addAuthStateListener(authStateListener!!)
             }
-            auth.addAuthStateListener(authStateListener!!)
         } catch (e: Exception) {
             Log.w(TAG, "FirebaseAuth initialization warning: ${e.message}")
         }
@@ -165,13 +182,7 @@ object FirebaseAuthManager {
 
     private fun resolveWebClientId(context: Context): String? {
         return try {
-            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-            if (resId == 0) {
-                Log.w(TAG, "Google Sign-In configuration missing: default_web_client_id not found")
-                null
-            } else {
-                context.getString(resId).takeIf { it.isNotBlank() }
-            }
+            context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found", e)
             null
@@ -183,7 +194,7 @@ object FirebaseAuthManager {
      * Uses a dedicated single-option GetCredentialRequest with GetGoogleIdOption.
      */
     suspend fun attemptAutoSignIn(context: Context): AuthResult<FirebaseUserInfo>? {
-        if (FirebaseApp.getApps(context).isEmpty()) {
+        if (!ensureFirebaseInitialized(context)) {
             return null
         }
         val existingUser = getAuth()?.currentUser
@@ -234,7 +245,7 @@ object FirebaseAuthManager {
      * Uses a single-option GetCredentialRequest with GetSignInWithGoogleOption.
      */
     suspend fun signInWithGoogle(context: Context): AuthResult<FirebaseUserInfo> {
-        if (FirebaseApp.getApps(context).isEmpty()) {
+        if (!ensureFirebaseInitialized(context)) {
             return AuthResult.Error("Firebase не настроен в этом проекте.")
         }
         val webClientId = resolveWebClientId(context)
