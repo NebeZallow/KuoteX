@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,7 +61,15 @@ fun BotFatherMiniAppSheet(
     var showTerms by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
 
+    val editInfoDrafts = remember { mutableStateMapOf<String, BfEditInfoDraft>() }
+
     fun navigateTo(route: BfRoute) {
+        if (route is BfRoute.EditInfo) {
+            val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+            if (bot != null) {
+                editInfoDrafts[bot.id.lowercase()] = BfEditInfoDraft.fromBot(bot)
+            }
+        }
         backStack.add(route)
     }
 
@@ -75,6 +84,9 @@ fun BotFatherMiniAppSheet(
     val selectedBotId = when (currentRoute) {
         is BfRoute.BotDashboard -> currentRoute.botId
         is BfRoute.EditInfo -> currentRoute.botId
+        is BfRoute.ChooseLanguage -> currentRoute.botId
+        is BfRoute.EditUsername -> currentRoute.botId
+        is BfRoute.AddPremiumUsername -> currentRoute.botId
         is BfRoute.Commands -> currentRoute.botId
         is BfRoute.EditCommand -> currentRoute.botId
         is BfRoute.MiniApps -> currentRoute.botId
@@ -198,12 +210,56 @@ fun BotFatherMiniAppSheet(
                                 is BfRoute.EditInfo -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
                                     if (bot != null) {
+                                        val draftKey = bot.id.lowercase()
+                                        val draft = editInfoDrafts[draftKey] ?: BfEditInfoDraft.fromBot(bot).also {
+                                            editInfoDrafts[draftKey] = it
+                                        }
                                         BfEditInfoScreen(
                                             bot = bot,
+                                            draft = draft,
+                                            onDraftChange = { editInfoDrafts[draftKey] = it },
+                                            onOpenChooseLanguage = { navigateTo(BfRoute.ChooseLanguage(bot.id)) },
+                                            onOpenUsername = { navigateTo(BfRoute.EditUsername(bot.id)) },
                                             onUpdated = {
+                                                editInfoDrafts.remove(draftKey)
                                                 onEnsureBotChat(Chat(id = bot.id, title = bot.name, isBot = true, lastMessage = bot.description))
                                                 popRoute()
                                             }
+                                        )
+                                    }
+                                }
+
+                                is BfRoute.ChooseLanguage -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        val draftKey = bot.id.lowercase()
+                                        val draft = editInfoDrafts[draftKey] ?: BfEditInfoDraft.fromBot(bot)
+                                        BfChooseLanguageScreen(
+                                            addedLanguageCodes = draft.localizations.map { it.languageCode }.toSet(),
+                                            onLanguageSelected = { code, englishName ->
+                                                editInfoDrafts[draftKey] = draft.withAddedOrSelectedLanguage(code, englishName)
+                                                popRoute()
+                                            }
+                                        )
+                                    }
+                                }
+
+                                is BfRoute.EditUsername -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        BfUsernameScreen(
+                                            bot = bot,
+                                            onAddPremiumUsername = { navigateTo(BfRoute.AddPremiumUsername(bot.id)) }
+                                        )
+                                    }
+                                }
+
+                                is BfRoute.AddPremiumUsername -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        BfAddPremiumUsernameScreen(
+                                            bot = bot,
+                                            onAdded = { popRoute() }
                                         )
                                     }
                                 }

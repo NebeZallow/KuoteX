@@ -3773,7 +3773,16 @@ class AppViewModel(
         }
     }
     fun checkAutoTheme() {}
-    fun addBot(chat: Chat) { viewModelScope.launch { repository.insertChat(chat) } }
+    fun addBot(chat: Chat) {
+        viewModelScope.launch {
+            val existing = chats.value.find { it.id.equals(chat.id, ignoreCase = true) }
+            if (existing == null) {
+                repository.insertChat(chat)
+            } else if (chat.title.isNotBlank() && existing.title != chat.title) {
+                repository.updateChatTitle(existing.id, chat.title)
+            }
+        }
+    }
 
     fun updatePasscode(accountId: String, newPasscode: String?) {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {

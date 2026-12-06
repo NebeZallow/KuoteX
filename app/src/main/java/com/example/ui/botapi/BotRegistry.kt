@@ -131,8 +131,33 @@ object BotRegistry {
     fun getBot(id: String): Bot? {
         bots[id]?.let { return it }
         val cleaned = id.removePrefix("@").trim()
+        if (cleaned.isBlank()) return null
         bots[cleaned]?.let { return it }
-        return bots.entries.firstOrNull { it.key.equals(cleaned, ignoreCase = true) }?.value
+        bots.entries.firstOrNull { it.key.equals(cleaned, ignoreCase = true) }?.value?.let { return it }
+        return customBots.values
+            .filterIsInstance<CustomBot>()
+            .firstOrNull { bot ->
+                bot.readExtendedConfig().additionalUsernames.any {
+                    it.isActive && it.username.equals(cleaned, ignoreCase = true)
+                }
+            }
+    }
+
+    fun isUsernameTaken(username: String, excludingBotId: String? = null): Boolean {
+        val cleaned = username.removePrefix("@").trim()
+        if (cleaned.isBlank()) return false
+        val baseConflict = bots.keys.any {
+            it.equals(cleaned, ignoreCase = true) &&
+                (excludingBotId == null || !it.equals(excludingBotId, ignoreCase = true))
+        }
+        if (baseConflict) return true
+        return customBots.values.filterIsInstance<CustomBot>().any { bot ->
+            val cfg = bot.readExtendedConfig()
+            cfg.additionalUsernames.any { extra ->
+                extra.username.equals(cleaned, ignoreCase = true) &&
+                    (excludingBotId == null || !bot.id.equals(excludingBotId, ignoreCase = true))
+            }
+        }
     }
 
     fun getAllBots(): List<Bot> {

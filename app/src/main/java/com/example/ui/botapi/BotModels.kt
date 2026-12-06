@@ -71,12 +71,20 @@ data class BotOidcConfig(
     val signingAlgorithm: String = "RS256"
 )
 
+data class BotAdditionalUsername(
+    val username: String,
+    val isPremium: Boolean = true,
+    val isActive: Boolean = true
+)
+
 data class BotExtendedConfig(
     val mainAppMode: String = "COMPACT",
     val mainAppUrl: String? = null,
     val sameOriginRestriction: Boolean = false,
     val launchScreen: BotLaunchScreenConfig = BotLaunchScreenConfig(),
     val localizations: List<BotLocalization> = emptyList(),
+    val additionalUsernames: List<BotAdditionalUsername> = emptyList(),
+    val usernameOrder: List<String> = emptyList(),
     val commandConfigs: List<BotCommandConfig> = emptyList(),
     val botManagementMode: Boolean = false,
     val guestChatMode: Boolean = false,
@@ -165,6 +173,16 @@ object BotFatherProtocol {
         if (cleaned.length < 5 || cleaned.length > 32) return false to null
         val lower = cleaned.lowercase()
         val hasAllowedSuffix = listOf("bot", "agent", "ai", "app", "game").any { lower.endsWith(it) }
+        if (!hasAllowedSuffix) return false to null
+        if (!usernameRegex.matches(cleaned)) return false to null
+        return true to cleaned
+    }
+
+    fun validatePremiumBotUsername(raw: String): Pair<Boolean, String?> {
+        val cleaned = raw.trim().removePrefix("@").replace(" ", "")
+        if (cleaned.length < 5 || cleaned.length > 32) return false to null
+        val lower = cleaned.lowercase()
+        val hasAllowedSuffix = listOf("app", "agent", "ai", "game").any { lower.endsWith(it) }
         if (!hasAllowedSuffix) return false to null
         if (!usernameRegex.matches(cleaned)) return false to null
         return true to cleaned
@@ -286,6 +304,49 @@ class CustomBot(
     fun writeExtendedConfig(config: BotExtendedConfig) {
         extendedConfigJson = config.toJson()
     }
+
+    fun getOrderedUsernames(): List<BotAdditionalUsername> {
+        val cfg = readExtendedConfig()
+        val baseItem = BotAdditionalUsername(username = id, isPremium = false, isActive = true)
+        val byLower = linkedMapOf<String, BotAdditionalUsername>()
+        byLower[id.lowercase()] = baseItem
+        cfg.additionalUsernames.forEach { extra ->
+            if (!extra.username.equals(id, ignoreCase = true) && extra.username.isNotBlank()) {
+                byLower[extra.username.lowercase()] = extra
+            }
+        }
+        val ordered = mutableListOf<BotAdditionalUsername>()
+        cfg.usernameOrder.forEach { key ->
+            byLower.remove(key.lowercase())?.let { ordered.add(it) }
+        }
+        ordered.addAll(byLower.values)
+        return ordered
+    }
+
+    fun getPrimaryUsername(): String {
+        return getOrderedUsernames().firstOrNull { it.isActive }?.username ?: id
+    }
+
+    fun localizedName(langCode: String = java.util.Locale.getDefault().language): String {
+        val loc = readExtendedConfig().localizations.firstOrNull {
+            it.languageCode.equals(langCode, ignoreCase = true)
+        }
+        return loc?.name?.takeIf { it.isNotBlank() } ?: name
+    }
+
+    fun localizedAbout(langCode: String = java.util.Locale.getDefault().language): String {
+        val loc = readExtendedConfig().localizations.firstOrNull {
+            it.languageCode.equals(langCode, ignoreCase = true)
+        }
+        return loc?.about?.takeIf { it.isNotBlank() } ?: about
+    }
+
+    fun localizedDescription(langCode: String = java.util.Locale.getDefault().language): String {
+        val loc = readExtendedConfig().localizations.firstOrNull {
+            it.languageCode.equals(langCode, ignoreCase = true)
+        }
+        return loc?.description?.takeIf { it.isNotBlank() } ?: description
+    }
     override suspend fun onCallbackQuery(
         callbackData: String,
         messageId: String,
@@ -374,10 +435,11 @@ class CustomBot(
 
         when {
             normalizedCmd == "/start" -> {
-                val intro = description.takeIf { it.isNotBlank() }
+                val locName = localizedName()
+                val intro = localizedDescription().takeIf { it.isNotBlank() }
                     ?: longDescription.takeIf { it.isNotBlank() }
-                    ?: about.takeIf { it.isNotBlank() }
-                    ?: "Привет! Я $name (@$id)."
+                    ?: localizedAbout().takeIf { it.isNotBlank() }
+                    ?: "Привет! Я $locName (@${getPrimaryUsername()})."
                 val cmdListText = if (allCmds.isNotEmpty()) {
                     "\n\nДоступные команды:\n" + allCmds.joinToString("\n") {
                         "/${it.command.removePrefix("/")} — ${it.description}"

@@ -40,7 +40,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -340,22 +343,30 @@ fun BfCreateBotScreen(
     ownerUsername: String?,
     onBotCreated: (CustomBot) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var botName by remember { mutableStateOf("") }
     var aboutText by remember { mutableStateOf("") }
     var rawUsername by remember { mutableStateOf("") }
     var picUri by remember { mutableStateOf<String?>(null) }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) picUri = uri.toString()
-    }
-
     val (formatValid, cleanedUsername) = remember(rawUsername) {
         BotFatherProtocol.validateBotUsernameForMiniApp(rawUsername)
     }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val targetId = cleanedUsername ?: "newbot"
+                picUri = copyPickedImageToBotStorage(context, uri, targetId, "avatar") ?: uri.toString()
+            }
+        }
+    }
+
     val alreadyTaken = remember(cleanedUsername) {
-        cleanedUsername != null && BotRegistry.getBot(cleanedUsername) != null
+        cleanedUsername != null && BotRegistry.isUsernameTaken(cleanedUsername)
     }
     val isNameValid = botName.trim().length in 1..64
     val canCreate = isNameValid && formatValid && cleanedUsername != null && !alreadyTaken

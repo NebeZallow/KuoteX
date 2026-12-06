@@ -69,6 +69,9 @@ sealed interface BfRoute {
     data object CreateBot : BfRoute
     data class BotDashboard(val botId: String) : BfRoute
     data class EditInfo(val botId: String) : BfRoute
+    data class ChooseLanguage(val botId: String) : BfRoute
+    data class EditUsername(val botId: String) : BfRoute
+    data class AddPremiumUsername(val botId: String) : BfRoute
     data class Commands(val botId: String) : BfRoute
     data class EditCommand(val botId: String, val commandName: String? = null) : BfRoute
     data class MiniApps(val botId: String) : BfRoute

@@ -181,12 +181,18 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
         }
     }
 
-    val botUsername = if (isBotFather) "@BotFather" else "@" + (customBot?.id ?: chat.id)
+    val primaryHandle = customBot?.getPrimaryUsername() ?: customBot?.id ?: chat.id
+    val botUsername = if (isBotFather) "@BotFather" else "@$primaryHandle"
     val botHandle = botUsername.removePrefix("@")
+    val extraUsernames = remember(customBot, botsRegistryVersion) {
+        customBot?.getOrderedUsernames()
+            ?.filter { it.isActive && !it.username.equals(botHandle, ignoreCase = true) }
+            .orEmpty()
+    }
     val botAboutText = when {
         isBotFather -> "BotFather — единый официальный бот для создания и управления ботами, Mini Apps и HTML5-играми в KuoteX."
-        !customBot?.about.isNullOrBlank() -> customBot?.about.orEmpty()
-        !customBot?.description.isNullOrBlank() -> customBot?.description.orEmpty()
+        !customBot?.localizedAbout().isNullOrBlank() -> customBot?.localizedAbout().orEmpty()
+        !customBot?.localizedDescription().isNullOrBlank() -> customBot?.localizedDescription().orEmpty()
         !botObj?.longDescription.isNullOrBlank() -> botObj?.longDescription.orEmpty()
         else -> botObj?.description?.takeIf { it.isNotBlank() } ?: "Бот платформы KuoteX"
     }
@@ -422,8 +428,13 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                     Column(
                         horizontalAlignment = if (expandFraction > 0.5f) Alignment.Start else Alignment.CenterHorizontally
                     ) {
+                        val displayedBotName = if (isBotFather) {
+                            "BotFather"
+                        } else {
+                            customBot?.localizedName()?.takeIf { it.isNotBlank() } ?: chat.title
+                        }
                         LiquidGlassNameBubble(
-                            name = if (isBotFather) "BotFather" else chat.title,
+                            name = displayedBotName,
                             textModifier = titleModifier,
                             accentColor = Color(0xFF2AABEE),
                             isCompact = isCompactTopBar,
@@ -559,6 +570,14 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    if (extraUsernames.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "Также: " + extraUsernames.joinToString(", ") { "@${it.username}" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = "Имя пользователя",

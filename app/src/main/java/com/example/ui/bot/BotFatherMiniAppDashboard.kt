@@ -1,14 +1,9 @@
 package com.example.ui.bot
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -31,8 +25,6 @@ import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
@@ -44,12 +36,9 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,23 +49,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.example.ui.botapi.BotCommand
 import com.example.ui.botapi.BotCommandConfig
 import com.example.ui.botapi.BotFatherProtocol
-import com.example.ui.botapi.BotLocalization
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
 
@@ -258,6 +242,13 @@ fun BfBotDashboardScreen(
                         onClick = { onNavigate(BfRoute.Stars(bot.id)) }
                     )
                 }
+                Text(
+                    text = "Telegram Stars are designed for digital content and in-app items. If you want to sell physical goods, use Payments instead.",
+                    color = BfPalette.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
         }
 
@@ -341,282 +332,6 @@ fun BfBotDashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteStep = 0 }) { Text("Cancel", color = BfPalette.TextSecondary) }
-            }
-        )
-    }
-}
-
-@Composable
-fun BfEditInfoScreen(
-    bot: CustomBot,
-    onUpdated: () -> Unit
-) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    var selectedLang by remember { mutableStateOf("default") }
-    var showLangMenu by remember { mutableStateOf(false) }
-    var showAddLangDialog by remember { mutableStateOf(false) }
-
-    val activeLoc = ext.localizations.find { it.languageCode == selectedLang }
-    var nameInput by remember(selectedLang, bot.id) { mutableStateOf(activeLoc?.name ?: bot.name) }
-    var aboutInput by remember(selectedLang, bot.id) { mutableStateOf(activeLoc?.about ?: bot.about) }
-    var descInput by remember(selectedLang, bot.id) { mutableStateOf(activeLoc?.description ?: bot.description) }
-    var picUri by remember(bot.id) { mutableStateOf(bot.botPicUri) }
-    var welcomePicUri by remember(bot.id) { mutableStateOf(bot.descriptionPictureUri) }
-
-    val botPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) picUri = uri.toString()
-    }
-    val welcomePhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) welcomePicUri = uri.toString()
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(92.dp)
-                            .clip(CircleShape)
-                            .background(BfPalette.Card)
-                            .clickable {
-                                botPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!picUri.isNullOrBlank()) {
-                            AsyncImage(model = picUri, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        } else {
-                            BfBotAvatarBadge(bot = bot, size = 92.dp)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Set New Photo",
-                        color = BfPalette.BlueLight,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp,
-                        modifier = Modifier.clickable {
-                            botPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }
-                    )
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BfSectionHeader("Info")
-                    Box {
-                        val langTitle = if (selectedLang == "default") "Default" else activeLoc?.languageName ?: selectedLang
-                        Text(
-                            text = "Localization: $langTitle ▾",
-                            color = BfPalette.BlueLight,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clickable { showLangMenu = true }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                        )
-                        DropdownMenu(expanded = showLangMenu, onDismissRequest = { showLangMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Default") },
-                                onClick = { selectedLang = "default"; showLangMenu = false }
-                            )
-                            ext.localizations.forEach { loc ->
-                                DropdownMenuItem(
-                                    text = { Text(loc.languageName) },
-                                    onClick = { selectedLang = loc.languageCode; showLangMenu = false }
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("+ Add Localization", color = BfPalette.BlueLight) },
-                                onClick = { showLangMenu = false; showAddLangDialog = true }
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                BfOutlinedField(
-                    value = nameInput,
-                    onValueChange = { if (it.length <= 64) nameInput = it },
-                    label = "Name"
-                )
-            }
-
-            item {
-                BfOutlinedField(
-                    value = aboutInput,
-                    onValueChange = { if (it.length <= 120) aboutInput = it },
-                    label = "About",
-                    singleLine = false,
-                    minLines = 2
-                )
-            }
-
-            item {
-                BfCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                clipboard.setText(AnnotatedString("https://t.me/${bot.id}"))
-                                Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Username", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                            Text("t.me/${bot.id}", color = BfPalette.BlueLight, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        }
-                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy username", tint = BfPalette.TextSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BfSectionHeader("Welcome message")
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color(0xFF1F2B3B),
-                        border = BorderStroke(0.75.dp, BfPalette.Border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            if (!welcomePicUri.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = welcomePicUri,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(140.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                )
-                                Spacer(Modifier.height(10.dp))
-                            }
-                            Text("What can this bot do?", color = BfPalette.BlueLight, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = descInput.ifBlank { "Добавьте описание, которое пользователь увидит до запуска бота." },
-                                color = BfPalette.TextPrimary,
-                                fontSize = 14.sp
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            welcomePhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Set Welcome Picture")
-                    }
-
-                    BfOutlinedField(
-                        value = descInput,
-                        onValueChange = { if (it.length <= 512) descInput = it },
-                        label = "Description",
-                        singleLine = false,
-                        minLines = 3
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = {
-                BotRegistry.updateCustomBot(bot.id) { target ->
-                    target.botPicUri = picUri
-                    target.descriptionPictureUri = welcomePicUri
-                    if (selectedLang == "default") {
-                        if (nameInput.isNotBlank()) target.name = nameInput.trim()
-                        target.about = aboutInput.trim()
-                        target.description = descInput.trim()
-                        target.longDescription = descInput.trim()
-                    } else {
-                        val currentCfg = target.readExtendedConfig()
-                        val updatedList = currentCfg.localizations.filterNot { it.languageCode == selectedLang } +
-                            BotLocalization(
-                                languageCode = selectedLang,
-                                languageName = activeLoc?.languageName ?: selectedLang,
-                                name = nameInput.trim(),
-                                about = aboutInput.trim(),
-                                description = descInput.trim()
-                            )
-                        target.writeExtendedConfig(currentCfg.copy(localizations = updatedList))
-                    }
-                }
-                Toast.makeText(context, "Информация обновлена", Toast.LENGTH_SHORT).show()
-                onUpdated()
-            },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-        ) {
-            Text("Update", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-        }
-    }
-
-    if (showAddLangDialog) {
-        val languages = listOf("ru" to "Русский", "en" to "English", "es" to "Español", "de" to "Deutsch", "fr" to "Français", "uk" to "Українська")
-        AlertDialog(
-            onDismissRequest = { showAddLangDialog = false },
-            containerColor = BfPalette.Card,
-            title = { Text("Add Localization", color = BfPalette.TextPrimary) },
-            text = {
-                Column {
-                    languages.forEach { (code, label) ->
-                        Text(
-                            text = "$label ($code)",
-                            color = BfPalette.BlueLight,
-                            fontSize = 15.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val cfg = bot.readExtendedConfig()
-                                    if (cfg.localizations.none { it.languageCode == code }) {
-                                        BotRegistry.updateCustomBot(bot.id) {
-                                            it.writeExtendedConfig(
-                                                cfg.copy(localizations = cfg.localizations + BotLocalization(code, label, bot.name, bot.about, bot.description))
-                                            )
-                                        }
-                                    }
-                                    selectedLang = code
-                                    showAddLangDialog = false
-                                }
-                                .padding(vertical = 10.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAddLangDialog = false }) { Text("Закрыть") }
             }
         )
     }

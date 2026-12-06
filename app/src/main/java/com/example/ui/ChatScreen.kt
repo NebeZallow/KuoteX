@@ -957,8 +957,13 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             }
                             
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                val topBarTitle = if (chat.isBot && !chatId.equals("botfather", ignoreCase = true) && currentCustomBot != null) {
+                                    currentCustomBot.localizedName().takeIf { it.isNotBlank() } ?: chat.title
+                                } else {
+                                    chat.title
+                                }
                                 Text(
-                                    chat.title,
+                                    topBarTitle,
                                     modifier = titleModifier,
                                     maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -3536,8 +3541,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     val description = if (isBotFatherChat) {
                         "BotFather — единый официальный бот для создания и управления ботами, Mini Apps и играми в KuoteX."
                     } else {
-                        currentCustomBot?.description?.takeIf { it.isNotBlank() }
+                        currentCustomBot?.localizedDescription()?.takeIf { it.isNotBlank() }
                             ?: currentBotObj?.longDescription?.takeIf { it.isNotBlank() }
+                            ?: currentCustomBot?.localizedAbout()?.takeIf { it.isNotBlank() }
                             ?: "Что умеет этот бот?"
                     }
                     val descriptionPictureUri = currentCustomBot?.descriptionPictureUri
@@ -3580,7 +3586,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                         contentDescription = "Bot description picture",
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(180.dp)
+                                            .aspectRatio(16f / 9f)
                                             .clip(RoundedCornerShape(12.dp)),
                                         contentScale = androidx.compose.ui.layout.ContentScale.Crop
                                     )
