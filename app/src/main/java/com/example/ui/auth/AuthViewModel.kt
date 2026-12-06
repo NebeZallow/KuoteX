@@ -10,10 +10,13 @@ import com.example.auth.FirebaseUserInfo
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.UserDataRepository
 import com.example.ui.UserAccount
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * UI State representation for Authentication flows.
@@ -46,6 +49,7 @@ class AuthViewModel(
     }
 
     fun attemptAutoSignIn(context: Context) {
+        if (_uiState.value is AuthUiState.Loading) return
         viewModelScope.launch {
             val result = authRepository.attemptAutoSignIn(context)
             if (result is AuthResult.Success) {
@@ -58,54 +62,72 @@ class AuthViewModel(
     }
 
     fun signInWithGoogle(context: Context) {
+        if (_uiState.value is AuthUiState.Loading) return
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading("Connecting to Google...")
-            AnalyticsTracker.logButtonClick("google_signin_attempt", "auth", "login_screen")
-            when (val result = authRepository.signInWithGoogle(context)) {
-                is AuthResult.Success -> {
-                    val user = result.data
-                    upsertUserAccount(user)
-                    _uiState.value = AuthUiState.Success(user, user.uid)
-                    AnalyticsTracker.logButtonClick("google_signin_success", "auth", "login_screen")
-                }
-                is AuthResult.Error -> {
-                    if (result.code == "CANCELLED") {
-                        _uiState.value = AuthUiState.Idle
-                    } else {
-                        _uiState.value = AuthUiState.Error(result.message, result.code)
+            try {
+                AnalyticsTracker.logButtonClick("google_signin_attempt", "auth", "login_screen")
+                when (val result = authRepository.signInWithGoogle(context)) {
+                    is AuthResult.Success -> {
+                        val user = result.data
+                        upsertUserAccount(user)
+                        _uiState.value = AuthUiState.Success(user, user.uid)
+                        AnalyticsTracker.logButtonClick("google_signin_success", "auth", "login_screen")
                     }
-                    AnalyticsTracker.logButtonClick("google_signin_failure", "auth", "login_screen")
+                    is AuthResult.Error -> {
+                        if (result.code == "CANCELLED") {
+                            _uiState.value = AuthUiState.Idle
+                        } else {
+                            _uiState.value = AuthUiState.Error(result.message, result.code)
+                        }
+                        AnalyticsTracker.logButtonClick("google_signin_failure", "auth", "login_screen")
+                    }
                 }
+            } catch (e: CancellationException) {
+                _uiState.value = AuthUiState.Idle
+                throw e
             }
         }
     }
 
     fun signInWithEmail(email: String, password: String) {
+        if (_uiState.value is AuthUiState.Loading) return
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading("Signing in...")
-            when (val result = authRepository.signInWithEmail(email, password)) {
-                is AuthResult.Success -> {
-                    upsertUserAccount(result.data)
-                    _uiState.value = AuthUiState.Success(result.data, result.data.uid)
+            try {
+                when (val result = authRepository.signInWithEmail(email, password)) {
+                    is AuthResult.Success -> {
+                        upsertUserAccount(result.data)
+                        _uiState.value = AuthUiState.Success(result.data, result.data.uid)
+                    }
+                    is AuthResult.Error -> {
+                        _uiState.value = AuthUiState.Error(result.message, result.code)
+                    }
                 }
-                is AuthResult.Error -> {
-                    _uiState.value = AuthUiState.Error(result.message, result.code)
-                }
+            } catch (e: CancellationException) {
+                _uiState.value = AuthUiState.Idle
+                throw e
             }
         }
     }
 
     fun registerWithEmail(email: String, password: String, displayName: String? = null) {
+        if (_uiState.value is AuthUiState.Loading) return
         viewModelScope.launch {
             _uiState.value = AuthUiState.Loading("Creating account...")
-            when (val result = authRepository.registerWithEmail(email, password, displayName)) {
-                is AuthResult.Success -> {
-                    upsertUserAccount(result.data)
-                    _uiState.value = AuthUiState.Success(result.data, result.data.uid)
+            try {
+                when (val result = authRepository.registerWithEmail(email, password, displayName)) {
+                    is AuthResult.Success -> {
+                        upsertUserAccount(result.data)
+                        _uiState.value = AuthUiState.Success(result.data, result.data.uid)
+                    }
+                    is AuthResult.Error -> {
+                        _uiState.value = AuthUiState.Error(result.message, result.code)
+                    }
                 }
-                is AuthResult.Error -> {
-                    _uiState.value = AuthUiState.Error(result.message, result.code)
-                }
+            } catch (e: CancellationException) {
+                _uiState.value = AuthUiState.Idle
+                throw e
             }
         }
     }
@@ -117,7 +139,7 @@ class AuthViewModel(
         }
     }
 
-    private suspend fun upsertUserAccount(user: FirebaseUserInfo) {
+    private suspend fun upsertUserAccount(user: FirebaseUserInfo) = withContext(Dispatchers.IO) {
         val phoneSlug = user.phoneNumber?.filter { it.isDigit() }?.takeLast(6)?.let { "user_$it" }
         val cleanHandle = (
             user.email?.substringBefore("@")

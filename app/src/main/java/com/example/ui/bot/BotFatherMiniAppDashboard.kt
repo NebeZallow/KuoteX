@@ -58,8 +58,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.botapi.BotCommand
-import com.example.ui.botapi.BotCommandConfig
 import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
@@ -191,7 +189,7 @@ fun BfBotDashboardScreen(
                         Icons.Filled.Terminal,
                         BfPalette.Green,
                         "Commands",
-                        trailingText = "${(bot.commands + bot.customCommands).size}",
+                        trailingText = "${bot.countConfiguredCommands()}",
                         onClick = { onNavigate(BfRoute.Commands(bot.id)) }
                     )
                     BfDivider()
@@ -334,191 +332,5 @@ fun BfBotDashboardScreen(
                 TextButton(onClick = { deleteStep = 0 }) { Text("Cancel", color = BfPalette.TextSecondary) }
             }
         )
-    }
-}
-
-@Composable
-fun BfCommandsScreen(
-    bot: CustomBot,
-    onEditCommand: (String?) -> Unit
-) {
-    val ext = bot.readExtendedConfig()
-    val allCommands = remember(bot.commands, bot.customCommands, ext.commandConfigs) {
-        val map = linkedMapOf<String, BotCommandConfig>()
-        (bot.commands + bot.customCommands).forEach { cmd ->
-            val key = cmd.command.removePrefix("/").lowercase()
-            map[key] = BotCommandConfig(command = "/$key", description = cmd.description)
-        }
-        ext.commandConfigs.forEach { cfg ->
-            val key = cfg.command.removePrefix("/").lowercase()
-            map[key] = cfg.copy(command = "/$key")
-        }
-        map.values.toList()
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item { BfSectionHeader("Commands") }
-        item {
-            BfCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onEditCommand(null) }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = BfPalette.BlueLight, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Add a Command", color = BfPalette.BlueLight, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                }
-
-                allCommands.forEach { cmd ->
-                    BfDivider()
-                    val scopeTags = buildList {
-                        if (cmd.scopeDirect) add("DM")
-                        if (cmd.scopeGroups) add("Groups")
-                        if (cmd.scopeGroupAdmins) add("Admins")
-                        if (cmd.ephemeral) add("Ephemeral")
-                    }.joinToString(" • ")
-                    BfNavigationRow(
-                        title = cmd.command,
-                        subtitle = "${cmd.description} ($scopeTags)",
-                        onClick = { onEditCommand(cmd.command.removePrefix("/")) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun BfEditCommandScreen(
-    bot: CustomBot,
-    existingCommandName: String?,
-    onDone: () -> Unit
-) {
-    val ext = bot.readExtendedConfig()
-    val existing = ext.commandConfigs.find { it.command.removePrefix("/").equals(existingCommandName, ignoreCase = true) }
-        ?: bot.customCommands.find { it.command.removePrefix("/").equals(existingCommandName, ignoreCase = true) }
-            ?.let { BotCommandConfig(it.command, it.description) }
-
-    var cmdName by remember { mutableStateOf(existing?.command?.removePrefix("/") ?: "") }
-    var cmdDesc by remember { mutableStateOf(existing?.description ?: "") }
-    var scopeDirect by remember { mutableStateOf(existing?.scopeDirect ?: true) }
-    var scopeGroups by remember { mutableStateOf(existing?.scopeGroups ?: true) }
-    var scopeAdmins by remember { mutableStateOf(existing?.scopeGroupAdmins ?: false) }
-    var ephemeral by remember { mutableStateOf(existing?.ephemeral ?: false) }
-
-    val cleanCmd = cmdName.trim().removePrefix("/").lowercase().replace(" ", "_")
-    val isValid = Regex("^[a-z0-9_]{1,32}$").matches(cleanCmd) && cmdDesc.trim().length in 2..256
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-    ) {
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item { BfSectionHeader(if (existingCommandName == null) "New command" else "Edit command") }
-            item {
-                BfOutlinedField(
-                    value = cmdName,
-                    onValueChange = { cmdName = it },
-                    label = "Command",
-                    placeholder = "start",
-                    prefix = { Text("/", color = BfPalette.BlueLight, fontWeight = FontWeight.Bold) }
-                )
-            }
-            item {
-                BfOutlinedField(
-                    value = cmdDesc,
-                    onValueChange = { if (it.length <= 256) cmdDesc = it },
-                    label = "Description",
-                    placeholder = "Описание команды",
-                    singleLine = false,
-                    minLines = 2
-                )
-            }
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BfSectionHeader("Scope")
-                    BfCard {
-                        BfToggleRow("Direct Messages", checked = scopeDirect, onCheckedChange = { scopeDirect = it })
-                        BfDivider()
-                        BfToggleRow("Group Chats", checked = scopeGroups, onCheckedChange = { scopeGroups = it })
-                        BfDivider()
-                        BfToggleRow("Group Administrators", checked = scopeAdmins, onCheckedChange = { scopeAdmins = it })
-                        BfDivider()
-                        BfToggleRow(
-                            title = "Ephemeral Command",
-                            subtitle = "Показывать подсказку только в текущем диалоге",
-                            checked = ephemeral,
-                            onCheckedChange = { ephemeral = it }
-                        )
-                    }
-                }
-            }
-            if (existingCommandName != null) {
-                item {
-                    OutlinedButton(
-                        onClick = {
-                            BotRegistry.updateCustomBot(bot.id) { target ->
-                                target.customCommands = target.customCommands.filterNot {
-                                    it.command.removePrefix("/").equals(existingCommandName, ignoreCase = true)
-                                }
-                                val cfg = target.readExtendedConfig()
-                                target.writeExtendedConfig(
-                                    cfg.copy(
-                                        commandConfigs = cfg.commandConfigs.filterNot {
-                                            it.command.removePrefix("/").equals(existingCommandName, ignoreCase = true)
-                                        }
-                                    )
-                                )
-                            }
-                            onDone()
-                        },
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, BfPalette.Red.copy(alpha = 0.5f))
-                    ) {
-                        Text("Delete Command", color = BfPalette.Red)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = {
-                val formatted = "/$cleanCmd"
-                val desc = cmdDesc.trim()
-                BotRegistry.updateCustomBot(bot.id) { target ->
-                    val nextCmds = target.customCommands.filterNot {
-                        it.command.removePrefix("/").equals(cleanCmd, ignoreCase = true) ||
-                            (existingCommandName != null && it.command.removePrefix("/").equals(existingCommandName, ignoreCase = true))
-                    } + BotCommand(formatted, desc)
-                    target.customCommands = nextCmds
-
-                    val cfg = target.readExtendedConfig()
-                    val nextConfigs = cfg.commandConfigs.filterNot {
-                        it.command.removePrefix("/").equals(cleanCmd, ignoreCase = true) ||
-                            (existingCommandName != null && it.command.removePrefix("/").equals(existingCommandName, ignoreCase = true))
-                    } + BotCommandConfig(formatted, desc, scopeDirect, scopeGroups, scopeAdmins, ephemeral)
-                    target.writeExtendedConfig(cfg.copy(commandConfigs = nextConfigs))
-                }
-                onDone()
-            },
-            enabled = isValid,
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-        ) {
-            Text(if (existingCommandName == null) "Add" else "Save", color = Color.White, fontWeight = FontWeight.SemiBold)
-        }
     }
 }

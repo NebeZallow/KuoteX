@@ -1483,6 +1483,82 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         }
                     }
 
+                    // Inline "/" Bot Command Autocomplete Popup
+                    val slashMenuCommands = remember(chatId, chat.isBot, chat.isGroup, isChannelOrGroupAdmin, botsRegistryVersion, inputText) {
+                        val trimmed = inputText
+                        if (!chat.isBot || !trimmed.startsWith("/") || trimmed.contains(" ")) {
+                            emptyList()
+                        } else {
+                            val prefix = trimmed.removePrefix("/").lowercase()
+                            val source = if (currentCustomBot != null) {
+                                currentCustomBot.getEffectiveCommandsForChat(
+                                    isGroup = chat.isGroup,
+                                    isAdmin = isChannelOrGroupAdmin
+                                ).map { com.example.ui.botapi.BotCommand(it.command, it.description) }
+                            } else {
+                                currentBotObj?.commands.orEmpty()
+                            }
+                            source.filter { cmd ->
+                                prefix.isEmpty() || cmd.command.removePrefix("/").lowercase().startsWith(prefix)
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = inlineSoundsQuery == null && slashMenuCommands.isNotEmpty() && !isVoiceRecording && !isVideoRecording
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("slash_commands_popup"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF1A202C).copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
+                                slashMenuCommands.take(6).forEachIndexed { idx, cmd ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f), thickness = 0.75.dp)
+                                    }
+                                    val formattedCmd = "/" + cmd.command.removePrefix("/")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                inputText = ""
+                                                viewModel.sendMessage(
+                                                    chatId = chatId,
+                                                    senderId = activeAccount?.id ?: "",
+                                                    text = formattedCmd,
+                                                    audioPath = null,
+                                                    expiresIn = expiresIn
+                                                )
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = formattedCmd,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = cmd.description,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Unified Telegram Single-Capsule Composer (Reply/Quote/Forward strip + Input row + Send/Mic inside ONE capsule)
                     BoxWithConstraints(
                         modifier = Modifier
@@ -1981,13 +2057,19 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                 }
                                             }
                                             if (showBotMenu) {
-                                                val menuCommands = remember(chatId, botsRegistryVersion) {
-                                                    val baseCommands = currentBotObj?.commands ?: listOf(
-                                                        com.example.ui.botapi.BotCommand("/start", "Start bot"),
-                                                        com.example.ui.botapi.BotCommand("/help", "Help")
-                                                    )
-                                                    val customCmds = currentCustomBot?.customCommands.orEmpty()
-                                                    (baseCommands + customCmds).distinctBy {
+                                                val menuCommands = remember(chatId, chat.isGroup, isChannelOrGroupAdmin, botsRegistryVersion) {
+                                                    val configured = currentCustomBot?.getEffectiveCommandsForChat(
+                                                        isGroup = chat.isGroup,
+                                                        isAdmin = isChannelOrGroupAdmin
+                                                    )?.map { com.example.ui.botapi.BotCommand(it.command, it.description) }
+                                                    when {
+                                                        !configured.isNullOrEmpty() -> configured
+                                                        !currentBotObj?.commands.isNullOrEmpty() -> currentBotObj!!.commands
+                                                        else -> listOf(
+                                                            com.example.ui.botapi.BotCommand("/start", "Start bot"),
+                                                            com.example.ui.botapi.BotCommand("/help", "Help")
+                                                        )
+                                                    }.distinctBy {
                                                         "/" + it.command.removePrefix("/").lowercase()
                                                     }
                                                 }

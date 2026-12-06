@@ -192,7 +192,6 @@ object AppDestinations {
 @Composable
 fun AuthNavGraph(
     rootNavController: NavHostController = rememberNavController(),
-    authViewModel: AuthViewModel = koinViewModel(),
     appViewModel: AppViewModel = koinViewModel(),
     accounts: List<UserAccount>,
     requires2FA: String?,

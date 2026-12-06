@@ -62,6 +62,7 @@ fun BotFatherMiniAppSheet(
     var showReport by remember { mutableStateOf(false) }
 
     val editInfoDrafts = remember { mutableStateMapOf<String, BfEditInfoDraft>() }
+    val selectedCommandLangs = remember { mutableStateMapOf<String, String>() }
 
     fun navigateTo(route: BfRoute) {
         if (route is BfRoute.EditInfo) {
@@ -88,6 +89,7 @@ fun BotFatherMiniAppSheet(
         is BfRoute.EditUsername -> currentRoute.botId
         is BfRoute.AddPremiumUsername -> currentRoute.botId
         is BfRoute.Commands -> currentRoute.botId
+        is BfRoute.ChooseCommandLanguage -> currentRoute.botId
         is BfRoute.EditCommand -> currentRoute.botId
         is BfRoute.MiniApps -> currentRoute.botId
         is BfRoute.InternalAppBuilder -> currentRoute.botId
@@ -267,9 +269,48 @@ fun BotFatherMiniAppSheet(
                                 is BfRoute.Commands -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
                                     if (bot != null) {
+                                        val langKey = bot.id.lowercase()
+                                        val activeLang = selectedCommandLangs[langKey] ?: ""
                                         BfCommandsScreen(
                                             bot = bot,
-                                            onEditCommand = { cmdName -> navigateTo(BfRoute.EditCommand(bot.id, cmdName)) }
+                                            selectedLanguageCode = activeLang,
+                                            onSelectLanguage = { code -> selectedCommandLangs[langKey] = code },
+                                            onOpenChooseLanguage = { navigateTo(BfRoute.ChooseCommandLanguage(bot.id)) },
+                                            onEditCommand = { cmdName ->
+                                                navigateTo(
+                                                    BfRoute.EditCommand(
+                                                        botId = bot.id,
+                                                        commandName = cmdName,
+                                                        languageCode = activeLang
+                                                    )
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+
+                                is BfRoute.ChooseCommandLanguage -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        val extCfg = bot.readExtendedConfig()
+                                        val existingCodes = (
+                                            extCfg.commandLanguages.keys +
+                                                extCfg.commandConfigs.mapNotNull { it.languageCode.takeIf { code -> code.isNotBlank() } }
+                                            ).map { it.lowercase() }.toSet()
+                                        BfChooseLanguageScreen(
+                                            addedLanguageCodes = existingCodes,
+                                            onLanguageSelected = { code, englishName ->
+                                                val norm = code.trim().lowercase()
+                                                BotRegistry.updateCustomBot(bot.id) { target ->
+                                                    val cfg = target.readExtendedConfig()
+                                                    val updatedMap = cfg.commandLanguages.toMutableMap().apply {
+                                                        put(norm, englishName)
+                                                    }
+                                                    target.writeExtendedConfig(cfg.copy(commandLanguages = updatedMap))
+                                                }
+                                                selectedCommandLangs[bot.id.lowercase()] = norm
+                                                popRoute()
+                                            }
                                         )
                                     }
                                 }
@@ -280,6 +321,7 @@ fun BotFatherMiniAppSheet(
                                         BfEditCommandScreen(
                                             bot = bot,
                                             existingCommandName = route.commandName,
+                                            languageCode = route.languageCode,
                                             onDone = { popRoute() }
                                         )
                                     }

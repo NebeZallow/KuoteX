@@ -170,11 +170,7 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.withFrameNanos { }
                     try {
                         withContext(Dispatchers.IO) {
-                            try {
-                                com.example.data.CryptoManager.init(appCtx)
-                                System.loadLibrary("sqlcipher")
-                            } catch (_: Throwable) {
-                            }
+                            (application as? KuoteXApplication)?.backgroundPrewarmDone?.await()
                             try {
                                 val koin = org.koin.core.context.GlobalContext.get()
                                 koin.get<UserPreferencesRepository>()
@@ -187,18 +183,7 @@ class MainActivity : ComponentActivity() {
                             } catch (t: Throwable) {
                                 Log.w("MainActivity", "Koin IO prewarm notice: ${t.message}")
                             }
-                            try {
-                                if (com.google.firebase.FirebaseApp.getApps(appCtx).isNotEmpty()) {
-                                    com.google.firebase.auth.FirebaseAuth.getInstance()
-                                }
-                            } catch (_: Throwable) {
-                            }
-                            try {
-                                com.example.ui.media.MediaExpressionManager.init(appCtx)
-                                com.example.ui.channel.ChannelCustomizationManager.init(appCtx)
-                                com.example.ui.privacy.PrivacySettingsManager.init(appCtx)
-                            } catch (_: Throwable) {
-                            }
+                            com.example.auth.FirebaseAuthManager.getAuth()
                         }
                     } finally {
                         if (!startupPrewarmDeferred.isCompleted) {
@@ -208,10 +193,14 @@ class MainActivity : ComponentActivity() {
                     isStartupWarm = true
                 }
 
-                LaunchedEffect(isStartupWarm) {
-                    if (isStartupWarm) {
-                        kotlinx.coroutines.delay(500)
-                        if (!isFinishing && !isDestroyed) {
+                LaunchedEffect(isStartupWarm, splashState) {
+                    if (isStartupWarm && splashState == com.example.ui.SplashTransitionState.DISMISSED) {
+                        // Wait until any Credential Manager sign-in sheet finishes so permission dialog never cancels Google Sign-In
+                        while (com.example.auth.FirebaseAuthManager.isCredentialFlowActive.value) {
+                            kotlinx.coroutines.delay(250)
+                        }
+                        kotlinx.coroutines.delay(350)
+                        if (!isFinishing && !isDestroyed && !com.example.auth.FirebaseAuthManager.isCredentialFlowActive.value) {
                             askNotificationPermission()
                         }
                     }
@@ -317,7 +306,6 @@ class MainActivity : ComponentActivity() {
                     FirebaseApp.initializeApp(appCtx)
                 }
                 com.example.analytics.AnalyticsTracker.init(appCtx)
-                com.example.config.FirebaseRemoteConfigManager.init(appCtx)
             } catch (e: Exception) {
                 Log.w("Firebase", "Async Firebase init: ${e.message}")
             }

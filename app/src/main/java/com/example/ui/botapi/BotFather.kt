@@ -393,7 +393,8 @@ class BotFather : Bot {
             is BotFatherState.WaitingForEditCommands -> {
                 val bot = findCustomBot(currentState.botId) ?: return
                 if (normalizedLower == "/empty") {
-                    bot.customCommands = emptyList()
+                    bot.replaceCommandsForLanguage("", emptyList())
+                    BotRegistry.saveCustomBots()
                     states[chat.id] = BotFatherState.EditingBot(bot.id)
                     sendBackToBotReply("Success! Command list cleared.", bot.id, chat.id, repository, messageIdToEdit)
                     return
@@ -409,7 +410,17 @@ class BotFather : Bot {
                     )
                     return
                 }
-                bot.customCommands = parsedCommands
+                val existingByCmd = bot.getCommandsForLanguage("").associateBy {
+                    it.command.removePrefix("/").lowercase()
+                }
+                val nextConfigs = parsedCommands.map { cmd ->
+                    val key = cmd.command.removePrefix("/").lowercase()
+                    val prev = existingByCmd[key]
+                    prev?.copy(command = "/$key", description = cmd.description)
+                        ?: BotCommandConfig(command = "/$key", description = cmd.description)
+                }
+                bot.replaceCommandsForLanguage("", nextConfigs)
+                BotRegistry.saveCustomBots()
                 states[chat.id] = BotFatherState.EditingBot(bot.id)
                 sendBackToBotReply("Success! Command list updated (${parsedCommands.size} commands).", bot.id, chat.id, repository, messageIdToEdit)
             }

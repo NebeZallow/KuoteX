@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 class KuoteXApplication : Application(), ImageLoaderFactory {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val backgroundPrewarmDone = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     override fun onCreate() {
         super.onCreate()
@@ -55,54 +56,65 @@ class KuoteXApplication : Application(), ImageLoaderFactory {
         val appContext = applicationContext
         applicationScope.launch {
             try {
-                com.example.data.CryptoManager.init(appContext)
-                System.loadLibrary("sqlcipher")
-            } catch (e: Throwable) {
-                Log.w("KuoteXApplication", "Security subsystems init: ${e.message}")
-            }
+                try {
+                    com.example.data.CryptoManager.init(appContext)
+                    System.loadLibrary("sqlcipher")
+                } catch (e: Throwable) {
+                    Log.w("KuoteXApplication", "Security subsystems init: ${e.message}")
+                }
 
-            try {
-                com.example.ui.channel.ChannelDiscussionFirestoreSync.init(appContext)
-                com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.init(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "Firestore managers init: ${e.message}")
-            }
+                try {
+                    com.example.ui.channel.ChannelDiscussionFirestoreSync.init(appContext)
+                    com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "Firestore managers init: ${e.message}")
+                }
 
-            try {
-                com.example.config.FirebaseRemoteConfigManager.init(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "FirebaseRemoteConfigManager init: ${e.message}")
-            }
-            try {
-                FirebaseAnalyticsHelper.init(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "FirebaseAnalyticsHelper init: ${e.message}")
-            }
-            try {
-                com.example.data.FirestoreUserRoleManager.init(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "FirestoreUserRoleManager init: ${e.message}")
-            }
-            try {
-                com.example.ui.media.MediaExpressionManager.init(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "MediaExpressionManager init: ${e.message}")
-            }
-            try {
-                com.example.ui.channel.ChannelCustomizationManager.init(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "ChannelCustomizationManager init: ${e.message}")
-            }
-            try {
-                // Pre-parse SharedPreferences XML off the main thread before AppViewModel construction
-                appContext.getSharedPreferences("neon_messenger_prefs", android.content.Context.MODE_PRIVATE)
-                    .getString("theme", null)
-            } catch (_: Exception) {
-            }
-            try {
-                com.example.data.sync.FirestoreBackgroundSyncWorker.schedulePeriodicSync(appContext)
-            } catch (e: Exception) {
-                Log.w("KuoteXApplication", "FirestoreBackgroundSyncWorker schedule: ${e.message}")
+                try {
+                    com.example.config.FirebaseRemoteConfigManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "FirebaseRemoteConfigManager init: ${e.message}")
+                }
+                try {
+                    FirebaseAnalyticsHelper.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "FirebaseAnalyticsHelper init: ${e.message}")
+                }
+                try {
+                    com.example.data.FirestoreUserRoleManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "FirestoreUserRoleManager init: ${e.message}")
+                }
+                try {
+                    com.example.ui.media.MediaExpressionManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "MediaExpressionManager init: ${e.message}")
+                }
+                try {
+                    com.example.ui.channel.ChannelCustomizationManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "ChannelCustomizationManager init: ${e.message}")
+                }
+                try {
+                    com.example.ui.privacy.PrivacySettingsManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "PrivacySettingsManager init: ${e.message}")
+                }
+                try {
+                    // Pre-parse SharedPreferences XML off the main thread before AppViewModel construction
+                    appContext.getSharedPreferences("neon_messenger_prefs", android.content.Context.MODE_PRIVATE)
+                        .getString("theme", null)
+                } catch (_: Exception) {
+                }
+                try {
+                    com.example.data.sync.FirestoreBackgroundSyncWorker.schedulePeriodicSync(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "FirestoreBackgroundSyncWorker schedule: ${e.message}")
+                }
+            } finally {
+                if (!backgroundPrewarmDone.isCompleted) {
+                    backgroundPrewarmDone.complete(Unit)
+                }
             }
         }
     }

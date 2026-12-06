@@ -40,8 +40,14 @@ data class BotCommandConfig(
     val description: String,
     val scopeDirect: Boolean = true,
     val scopeGroups: Boolean = true,
-    val scopeGroupAdmins: Boolean = false,
-    val ephemeral: Boolean = false
+    val scopeGroupAdmins: Boolean = true,
+    val ephemeral: Boolean = false,
+    val languageCode: String = "",
+    val customReply: String = "",
+    val actionButtonText: String = "",
+    val actionButtonUrl: String = "",
+    val manualScopeType: String = "",
+    val manualChatId: String = ""
 )
 
 data class BotLocalization(
@@ -86,6 +92,7 @@ data class BotExtendedConfig(
     val additionalUsernames: List<BotAdditionalUsername> = emptyList(),
     val usernameOrder: List<String> = emptyList(),
     val commandConfigs: List<BotCommandConfig> = emptyList(),
+    val commandLanguages: Map<String, String> = emptyMap(),
     val botManagementMode: Boolean = false,
     val guestChatMode: Boolean = false,
     val guardMode: Boolean = false,
@@ -347,6 +354,88 @@ class CustomBot(
         }
         return loc?.description?.takeIf { it.isNotBlank() } ?: description
     }
+
+    fun getCommandsForLanguage(languageCode: String = ""): List<BotCommandConfig> {
+        val cfg = readExtendedConfig()
+        val normalizedLang = languageCode.trim().lowercase()
+        val configuredForLang = cfg.commandConfigs
+            .filter { it.languageCode.trim().lowercase() == normalizedLang }
+            .map { it.copy(command = "/" + it.command.removePrefix("/").lowercase()) }
+        if (normalizedLang.isNotEmpty()) {
+            return configuredForLang.distinctBy { it.command.lowercase() }
+        }
+        val byKey = linkedMapOf<String, BotCommandConfig>()
+        configuredForLang.forEach { item ->
+            byKey[item.command.lowercase()] = item
+        }
+        (commands + customCommands).forEach { cmd ->
+            val normalized = "/" + cmd.command.removePrefix("/").lowercase()
+            if (!byKey.containsKey(normalized)) {
+                byKey[normalized] = BotCommandConfig(
+                    command = normalized,
+                    description = cmd.description,
+                    scopeDirect = true,
+                    scopeGroups = true,
+                    scopeGroupAdmins = true,
+                    ephemeral = false,
+                    languageCode = ""
+                )
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    fun replaceCommandsForLanguage(languageCode: String, nextList: List<BotCommandConfig>) {
+        val normalizedLang = languageCode.trim().lowercase()
+        val cleaned = nextList
+            .map {
+                val cleanName = it.command.trim().removePrefix("/").lowercase().replace(" ", "_")
+                it.copy(
+                    command = "/$cleanName",
+                    description = it.description.trim(),
+                    languageCode = normalizedLang
+                )
+            }
+            .distinctBy { it.command.lowercase() }
+        val cfg = readExtendedConfig()
+        val preservedOtherLangs = cfg.commandConfigs.filter {
+            it.languageCode.trim().lowercase() != normalizedLang
+        }
+        val merged = preservedOtherLangs + cleaned
+        if (normalizedLang.isEmpty()) {
+            customCommands = cleaned.map { BotCommand(it.command, it.description) }
+        }
+        writeExtendedConfig(cfg.copy(commandConfigs = merged))
+    }
+
+    fun getEffectiveCommandsForChat(
+        isGroup: Boolean,
+        isAdmin: Boolean = true,
+        languageCode: String = java.util.Locale.getDefault().language
+    ): List<BotCommandConfig> {
+        val localized = if (languageCode.isNotBlank()) getCommandsForLanguage(languageCode) else emptyList()
+        val base = localized.ifEmpty { getCommandsForLanguage("") }
+        return base.filter { cmd ->
+            when (cmd.manualScopeType) {
+                "all_private_chats" -> !isGroup
+                "all_group_chats" -> isGroup
+                "all_chat_administrators", "chat_administrators" -> isGroup && isAdmin
+                else -> if (!isGroup) cmd.scopeDirect else (cmd.scopeGroups || (isAdmin && cmd.scopeGroupAdmins))
+            }
+        }
+    }
+
+    fun countConfiguredCommands(): Int {
+        val cfg = readExtendedConfig()
+        val keys = linkedSetOf<String>()
+        (commands + customCommands).forEach {
+            keys.add(it.command.removePrefix("/").lowercase())
+        }
+        cfg.commandConfigs.forEach {
+            keys.add(it.command.removePrefix("/").lowercase())
+        }
+        return keys.size
+    }
     override suspend fun onCallbackQuery(
         callbackData: String,
         messageId: String,
@@ -430,58 +519,119 @@ class CustomBot(
         }
 
         val trimmed = messageText.trim()
-        val normalizedCmd = "/" + trimmed.removePrefix("/").substringBefore(" ").substringBefore("@").lowercase()
-        val allCmds = (commands + customCommands).distinctBy { "/" + it.command.removePrefix("/").lowercase() }
+        val firstToken = trimmed.substringBefore(" ")
+        val normalizedCmd = "/" + firstToken.removePrefix("/").substringBefore("@").lowercase()
+        val commandArgs = if (trimmed.contains(" ")) trimmed.substringAfter(" ").trim() else ""
+        val effectiveCmds = getEffectiveCommandsForChat(
+            isGroup = chat.isGroup,
+            isAdmin = true
+        )
+        val allCmds = (effectiveCmds.map { BotCommand(it.command, it.description) } + commands + customCommands)
+            .distinctBy { "/" + it.command.removePrefix("/").lowercase() }
+        val matchedConfig = effectiveCmds.find {
+            "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
+        } ?: getCommandsForLanguage("").find {
+            "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
+        }
+
+        fun formatTemplate(template: String): String {
+            return template
+                .replace("{bot}", name)
+                .replace("{username}", "@${getPrimaryUsername()}")
+                .replace("{chat}", chat.title)
+                .replace("{args}", commandArgs)
+        }
+
+        fun buildActionMarkup(cfg: BotCommandConfig?): String? {
+            val btnText = cfg?.actionButtonText?.trim().orEmpty()
+            if (btnText.isBlank()) return null
+            val btnUrl = cfg?.actionButtonUrl?.trim().orEmpty()
+            val button = if (btnUrl.startsWith("https://", ignoreCase = true) || btnUrl.startsWith("internal://", ignoreCase = true)) {
+                InlineKeyboardButton(text = btnText, url = btnUrl)
+            } else {
+                InlineKeyboardButton(text = btnText, callbackData = btnUrl.ifBlank { cfg?.command ?: normalizedCmd })
+            }
+            return BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java)
+                .toJson(InlineKeyboardMarkup(listOf(listOf(button))))
+        }
+
+        val ephemeralPrefix = if (matchedConfig?.ephemeral == true && chat.isGroup) {
+            "👁 Только для вас:\n"
+        } else {
+            ""
+        }
 
         when {
             normalizedCmd == "/start" -> {
-                val locName = localizedName()
-                val intro = localizedDescription().takeIf { it.isNotBlank() }
-                    ?: longDescription.takeIf { it.isNotBlank() }
-                    ?: localizedAbout().takeIf { it.isNotBlank() }
-                    ?: "Привет! Я $locName (@${getPrimaryUsername()})."
-                val cmdListText = if (allCmds.isNotEmpty()) {
-                    "\n\nДоступные команды:\n" + allCmds.joinToString("\n") {
-                        "/${it.command.removePrefix("/")} — ${it.description}"
+                if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
+                    val textBody = ephemeralPrefix + formatTemplate(matchedConfig.customReply)
+                    sendCustomReply(textBody, chat.id, repository, buildActionMarkup(matchedConfig))
+                } else {
+                    val locName = localizedName()
+                    val intro = localizedDescription().takeIf { it.isNotBlank() }
+                        ?: longDescription.takeIf { it.isNotBlank() }
+                        ?: localizedAbout().takeIf { it.isNotBlank() }
+                        ?: "Привет! Я $locName (@${getPrimaryUsername()})."
+                    val cmdListText = if (allCmds.isNotEmpty()) {
+                        "\n\nДоступные команды:\n" + allCmds.joinToString("\n") {
+                            "/${it.command.removePrefix("/")} — ${it.description}"
+                        }
+                    } else {
+                        ""
                     }
-                } else {
-                    ""
+                    val customBtnMarkup = buildActionMarkup(matchedConfig)
+                    val appUrl = menuButtonUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
+                        ?: miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
+                    val buttonsJson = customBtnMarkup ?: if (appUrl != null) {
+                        val label = menuButtonText?.takeIf { it.isNotBlank() }
+                            ?: miniAppTitle?.takeIf { it.isNotBlank() }
+                            ?: "Открыть приложение"
+                        val markup = InlineKeyboardMarkup(
+                            listOf(listOf(InlineKeyboardButton(text = label, url = appUrl)))
+                        )
+                        BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java).toJson(markup)
+                    } else {
+                        null
+                    }
+                    sendCustomReply("$ephemeralPrefix$intro$cmdListText", chat.id, repository, buttonsJson)
                 }
-                val appUrl = menuButtonUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
-                    ?: miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
-                val buttonsJson = if (appUrl != null) {
-                    val label = menuButtonText?.takeIf { it.isNotBlank() }
-                        ?: miniAppTitle?.takeIf { it.isNotBlank() }
-                        ?: "Открыть приложение"
-                    val markup = InlineKeyboardMarkup(
-                        listOf(listOf(InlineKeyboardButton(text = label, url = appUrl)))
-                    )
-                    BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java).toJson(markup)
-                } else {
-                    null
-                }
-                sendCustomReply("$intro$cmdListText", chat.id, repository, buttonsJson)
             }
             normalizedCmd == "/help" -> {
-                val helpBody = if (allCmds.isNotEmpty()) {
-                    "Команды бота $name:\n" + allCmds.joinToString("\n") {
-                        "/${it.command.removePrefix("/")} — ${it.description}"
-                    }
+                if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
+                    sendCustomReply(
+                        ephemeralPrefix + formatTemplate(matchedConfig.customReply),
+                        chat.id,
+                        repository,
+                        buildActionMarkup(matchedConfig)
+                    )
                 } else {
-                    "Бот $name (@$id) готов к работе. Отправьте сообщение или настройте команды через @BotFather."
+                    val helpBody = if (allCmds.isNotEmpty()) {
+                        "Команды бота $name:\n" + allCmds.joinToString("\n") {
+                            "/${it.command.removePrefix("/")} — ${it.description}"
+                        }
+                    } else {
+                        "Бот $name (@$id) готов к работе. Отправьте сообщение или настройте команды через @BotFather."
+                    }
+                    sendCustomReply("$ephemeralPrefix$helpBody", chat.id, repository, buildActionMarkup(matchedConfig))
                 }
-                sendCustomReply(helpBody, chat.id, repository, null)
             }
             trimmed.startsWith("/") -> {
                 val matched = allCmds.find {
                     "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
                 }
-                if (matched != null) {
+                if (matchedConfig != null || matched != null) {
+                    val body = if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
+                        formatTemplate(matchedConfig.customReply)
+                    } else {
+                        val cmdDisplay = (matchedConfig?.command ?: matched?.command ?: normalizedCmd).removePrefix("/")
+                        val descDisplay = matchedConfig?.description ?: matched?.description.orEmpty()
+                        "Выполнена команда /$cmdDisplay: $descDisplay"
+                    }
                     sendCustomReply(
-                        "Выполнена команда /${matched.command.removePrefix("/")}: ${matched.description}",
+                        "$ephemeralPrefix$body",
                         chat.id,
                         repository,
-                        null
+                        buildActionMarkup(matchedConfig)
                     )
                 } else {
                     sendCustomReply("Неизвестная команда $normalizedCmd. Используйте /help.", chat.id, repository, null)

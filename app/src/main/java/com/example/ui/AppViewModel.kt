@@ -35,6 +35,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class AppTheme {
     DEFAULT,
@@ -3595,6 +3598,7 @@ class AppViewModel(
         setCustomSecondaryColor(null)
         setAutoThemeEnabled(false)
     }
+    private val authActivationMutex = Mutex()
     val firebaseUser: StateFlow<FirebaseUserInfo?> = FirebaseAuthManager.currentUser
     val firebaseAuthState: StateFlow<AuthState> = FirebaseAuthManager.authState
 
@@ -3714,62 +3718,68 @@ class AppViewModel(
         preferredUsername: String? = null,
         preferredPhotoUri: String? = null
     ) {
-        val phoneSlug = user.phoneNumber?.filter { it.isDigit() }?.takeLast(6)?.let { "user_$it" }
-        val customHandle = preferredUsername?.trim()?.removePrefix("@")
-            ?.filter { it.isLetterOrDigit() || it == '_' }
-            ?.lowercase()
-            ?.takeIf { it.length >= 3 }
-        val rawHandle = (
-            customHandle
-                ?: user.email?.substringBefore("@")
-                ?: user.displayName?.takeIf { it.isNotBlank() }
-                ?: phoneSlug
-                ?: "user_${user.uid.take(6)}"
-            )
-            .replace(" ", "")
-            .lowercase()
-        val handle = if (rawHandle.startsWith("@")) rawHandle else "@$rawHandle"
-        val displayName = user.displayName?.takeIf { it.isNotBlank() }
-            ?: user.phoneNumber?.takeIf { it.isNotBlank() }
-            ?: handle.removePrefix("@")
-        val resolvedPhoto = preferredPhotoUri?.takeIf { it.isNotBlank() } ?: user.photoUrl ?: ""
+        authActivationMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val phoneSlug = user.phoneNumber?.filter { it.isDigit() }?.takeLast(6)?.let { "user_$it" }
+                val customHandle = preferredUsername?.trim()?.removePrefix("@")
+                    ?.filter { it.isLetterOrDigit() || it == '_' }
+                    ?.lowercase()
+                    ?.takeIf { it.length >= 3 }
+                val rawHandle = (
+                    customHandle
+                        ?: user.email?.substringBefore("@")
+                        ?: user.displayName?.takeIf { it.isNotBlank() }
+                        ?: phoneSlug
+                        ?: "user_${user.uid.take(6)}"
+                    )
+                    .replace(" ", "")
+                    .lowercase()
+                val handle = if (rawHandle.startsWith("@")) rawHandle else "@$rawHandle"
+                val displayName = user.displayName?.takeIf { it.isNotBlank() }
+                    ?: user.phoneNumber?.takeIf { it.isNotBlank() }
+                    ?: handle.removePrefix("@")
+                val resolvedPhoto = preferredPhotoUri?.takeIf { it.isNotBlank() } ?: user.photoUrl ?: ""
 
-        val allExisting = repository.allAccounts.firstOrNull().orEmpty()
-        val existingByUid = allExisting.find { it.id == user.uid }
-        val activeAccount = existingByUid?.copy(
-            username = customHandle?.let { "@$it" } ?: existingByUid.username,
-            displayName = existingByUid.displayName.ifBlank { displayName },
-            profilePicUrl = resolvedPhoto.ifBlank { existingByUid.profilePicUrl },
-            phoneNumber = existingByUid.phoneNumber.ifBlank { user.phoneNumber ?: "" },
-            isActive = true
-        ) ?: UserAccount(
-            id = user.uid,
-            username = handle,
-            displayName = displayName,
-            profilePicUrl = resolvedPhoto,
-            phoneNumber = user.phoneNumber ?: "",
-            isActive = true,
-            customStatus = "Verified KuoteX User"
-        )
+                val allExisting = repository.allAccounts.firstOrNull().orEmpty()
+                val existingByUid = allExisting.find { it.id == user.uid }
+                val activeAccount = existingByUid?.copy(
+                    username = customHandle?.let { "@$it" } ?: existingByUid.username,
+                    displayName = existingByUid.displayName.ifBlank { displayName },
+                    profilePicUrl = resolvedPhoto.ifBlank { existingByUid.profilePicUrl },
+                    phoneNumber = existingByUid.phoneNumber.ifBlank { user.phoneNumber ?: "" },
+                    isActive = true
+                ) ?: UserAccount(
+                    id = user.uid,
+                    username = handle,
+                    displayName = displayName,
+                    profilePicUrl = resolvedPhoto,
+                    phoneNumber = user.phoneNumber ?: "",
+                    isActive = true,
+                    customStatus = "Verified KuoteX User"
+                )
 
-        val currentActive = allExisting.find { it.isActive }
-        if (currentActive?.id != activeAccount.id || existingByUid == null || customHandle != null || !preferredPhotoUri.isNullOrBlank()) {
-            repository.logoutAll()
-            repository.insertAccount(activeAccount)
+                val currentActive = allExisting.find { it.isActive }
+                if (currentActive?.id != activeAccount.id || existingByUid == null || customHandle != null || !preferredPhotoUri.isNullOrBlank()) {
+                    repository.logoutAll()
+                    repository.insertAccount(activeAccount)
+                }
+
+                com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(
+                    userId = user.uid,
+                    username = activeAccount.username,
+                    displayName = activeAccount.displayName
+                )
+                com.example.ui.PresenceManager.updatePresence(context.applicationContext, user.uid, true)
+            }
         }
-
-        com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(
-            userId = user.uid,
-            username = activeAccount.username,
-            displayName = activeAccount.displayName
-        )
-        com.example.ui.PresenceManager.updatePresence(context, user.uid, true)
     }
 
     fun logout(context: Context? = null) {
         viewModelScope.launch {
             FirebaseAuthManager.signOut(context)
-            repository.logoutAll()
+            withContext(Dispatchers.IO) {
+                repository.logoutAll()
+            }
         }
     }
     fun checkAutoTheme() {}

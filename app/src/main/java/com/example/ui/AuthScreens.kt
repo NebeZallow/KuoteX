@@ -108,8 +108,10 @@ import com.example.ui.theme.AuthTextPrimary
 import com.example.ui.theme.AuthTextSecondary
 import com.example.utils.CountryPhoneHelper
 import com.google.firebase.auth.PhoneAuthProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 val languages = listOf(
     Triple("en", "English", "🇺🇸"),
@@ -335,9 +337,11 @@ private suspend fun checkAndCompleteAuth(
     onBlocked: (com.example.data.RegisteredUserRole) -> Unit,
     onSuccess: (String) -> Unit
 ) {
-    val blockInfo = com.example.data.FirestoreUserRoleManager.getUserBlockInfo(user.uid)
-        ?: user.email?.let { com.example.data.FirestoreUserRoleManager.getUserBlockInfo(it) }
-        ?: user.phoneNumber?.let { com.example.data.FirestoreUserRoleManager.getUserBlockInfo(it) }
+    val blockInfo = withContext(Dispatchers.IO) {
+        com.example.data.FirestoreUserRoleManager.getUserBlockInfo(user.uid)
+            ?: user.email?.let { com.example.data.FirestoreUserRoleManager.getUserBlockInfo(it) }
+            ?: user.phoneNumber?.let { com.example.data.FirestoreUserRoleManager.getUserBlockInfo(it) }
+    }
     if (blockInfo != null && blockInfo.isBlocked) {
         FirebaseAuthManager.signOut(context)
         onBlocked(blockInfo)
@@ -399,20 +403,34 @@ fun LoginScreen(
 
     LaunchedEffect(forceManualLogin) {
         if (!forceManualLogin) {
-            isAutoChecking = true
-            val result = if (viewModel != null) {
-                viewModel.attemptAutoSignIn(context)
-            } else {
-                FirebaseAuthManager.attemptAutoSignIn(context)
-            }
-            isAutoChecking = false
-            if (result is AuthResult.Success) {
+            val alreadySignedIn = FirebaseAuthManager.currentUser.value
+            if (alreadySignedIn != null) {
+                isAutoChecking = false
                 checkAndCompleteAuth(
                     context = context,
-                    user = result.data,
+                    user = alreadySignedIn,
                     onBlocked = { blockedUserRecord = it },
                     onSuccess = onLoginSuccess
                 )
+                return@LaunchedEffect
+            }
+            isAutoChecking = true
+            try {
+                val result = if (viewModel != null) {
+                    viewModel.attemptAutoSignIn(context)
+                } else {
+                    FirebaseAuthManager.attemptAutoSignIn(context)
+                }
+                if (result is AuthResult.Success) {
+                    checkAndCompleteAuth(
+                        context = context,
+                        user = result.data,
+                        onBlocked = { blockedUserRecord = it },
+                        onSuccess = onLoginSuccess
+                    )
+                }
+            } finally {
+                isAutoChecking = false
             }
         } else {
             isAutoChecking = false
@@ -473,6 +491,7 @@ fun LoginScreen(
     }
 
     fun submitEmailLogin() {
+        if (isLoading) return
         emailTouched = true
         if (!isValidEmailFormat(email)) {
             statusMessage = copy.invalidEmailError to true
@@ -485,24 +504,28 @@ fun LoginScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            val result = if (viewModel != null) {
-                viewModel.signInWithEmail(email, password, context)
-            } else {
-                FirebaseAuthManager.signInWithEmail(email, password)
-            }
-            isLoading = false
-            when (result) {
-                is AuthResult.Success -> {
-                    checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
+            try {
+                val result = if (viewModel != null) {
+                    viewModel.signInWithEmail(email, password, context)
+                } else {
+                    FirebaseAuthManager.signInWithEmail(email, password)
                 }
-                is AuthResult.Error -> {
-                    statusMessage = result.message to true
+                when (result) {
+                    is AuthResult.Success -> {
+                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
+                    }
+                    is AuthResult.Error -> {
+                        statusMessage = result.message to true
+                    }
                 }
+            } finally {
+                isLoading = false
             }
         }
     }
 
     fun sendSmsCode(isResend: Boolean = false) {
+        if (isLoading) return
         val cleanDigits = phoneDigits.filter { it.isDigit() }
         if (cleanDigits.length < 7) {
             phoneError = true
@@ -514,36 +537,39 @@ fun LoginScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            val result = if (viewModel != null) {
-                viewModel.sendPhoneVerificationCode(
-                    context = context,
-                    phoneNumberE164 = fullPhone,
-                    resendToken = if (isResend) resendToken else null
-                )
-            } else {
-                FirebaseAuthManager.sendPhoneVerificationCode(
-                    context = context,
-                    phoneNumberE164 = fullPhone,
-                    resendToken = if (isResend) resendToken else null
-                )
-            }
-            isLoading = false
-            when (result) {
-                is PhoneVerificationResult.CodeSent -> {
-                    verificationId = result.verificationId
-                    resendToken = result.resendToken
-                    smsCode = ""
-                    resendTrigger++
-                    if (isResend) {
-                        statusMessage = copy.newCodeSentToast(fullPhone) to false
+            try {
+                val result = if (viewModel != null) {
+                    viewModel.sendPhoneVerificationCode(
+                        context = context,
+                        phoneNumberE164 = fullPhone,
+                        resendToken = if (isResend) resendToken else null
+                    )
+                } else {
+                    FirebaseAuthManager.sendPhoneVerificationCode(
+                        context = context,
+                        phoneNumberE164 = fullPhone,
+                        resendToken = if (isResend) resendToken else null
+                    )
+                }
+                when (result) {
+                    is PhoneVerificationResult.CodeSent -> {
+                        verificationId = result.verificationId
+                        resendToken = result.resendToken
+                        smsCode = ""
+                        resendTrigger++
+                        if (isResend) {
+                            statusMessage = copy.newCodeSentToast(fullPhone) to false
+                        }
+                    }
+                    is PhoneVerificationResult.InstantVerified -> {
+                        checkAndCompleteAuth(context, result.user, { blockedUserRecord = it }, onLoginSuccess)
+                    }
+                    is PhoneVerificationResult.Error -> {
+                        statusMessage = result.message to true
                     }
                 }
-                is PhoneVerificationResult.InstantVerified -> {
-                    checkAndCompleteAuth(context, result.user, { blockedUserRecord = it }, onLoginSuccess)
-                }
-                is PhoneVerificationResult.Error -> {
-                    statusMessage = result.message to true
-                }
+            } finally {
+                isLoading = false
             }
         }
     }
@@ -554,19 +580,22 @@ fun LoginScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            val result = if (viewModel != null) {
-                viewModel.verifyPhoneCode(currentVerificationId, smsCode, displayName = null, context = context)
-            } else {
-                FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode)
-            }
-            isLoading = false
-            when (result) {
-                is AuthResult.Success -> {
-                    checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
+            try {
+                val result = if (viewModel != null) {
+                    viewModel.verifyPhoneCode(currentVerificationId, smsCode, displayName = null, context = context)
+                } else {
+                    FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode)
                 }
-                is AuthResult.Error -> {
-                    statusMessage = result.message to true
+                when (result) {
+                    is AuthResult.Success -> {
+                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
+                    }
+                    is AuthResult.Error -> {
+                        statusMessage = result.message to true
+                    }
                 }
+            } finally {
+                isLoading = false
             }
         }
     }
@@ -890,24 +919,28 @@ fun LoginScreen(
                         orLabel = copy.orLabel,
                         buttonText = copy.continueWithGoogle,
                         onClick = {
+                            if (isLoading) return@AuthGoogleSecondaryButton
                             scope.launch {
                                 isLoading = true
                                 statusMessage = null
-                                val result = if (viewModel != null) {
-                                    viewModel.signInWithGoogle(context)
-                                } else {
-                                    FirebaseAuthManager.signInWithGoogle(context)
-                                }
-                                isLoading = false
-                                when (result) {
-                                    is AuthResult.Success -> {
-                                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
+                                try {
+                                    val result = if (viewModel != null) {
+                                        viewModel.signInWithGoogle(context)
+                                    } else {
+                                        FirebaseAuthManager.signInWithGoogle(context)
                                     }
-                                    is AuthResult.Error -> {
-                                        if (result.code != "CANCELLED") {
-                                            statusMessage = result.message to true
+                                    when (result) {
+                                        is AuthResult.Success -> {
+                                            checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
+                                        }
+                                        is AuthResult.Error -> {
+                                            if (result.code != "CANCELLED") {
+                                                statusMessage = result.message to true
+                                            }
                                         }
                                     }
+                                } finally {
+                                    isLoading = false
                                 }
                             }
                         }
@@ -1059,6 +1092,7 @@ fun RegistrationScreen(
     }
 
     fun submitEmailRegistration() {
+        if (isLoading) return
         if (!validateCommonFields()) return
         if (!isValidEmailFormat(email)) {
             statusMessage = copy.invalidEmailError to true
@@ -1075,32 +1109,36 @@ fun RegistrationScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            val preferredHandle = cleanUsername.takeIf { it.isNotEmpty() }
-            val result = if (viewModel != null) {
-                viewModel.registerWithEmail(
-                    email = email,
-                    password = password,
-                    displayName = displayName.trim(),
-                    context = context,
-                    preferredUsername = preferredHandle,
-                    preferredPhotoUri = avatarUri
-                )
-            } else {
-                FirebaseAuthManager.registerWithEmail(email, password, displayName.trim())
-            }
-            isLoading = false
-            when (result) {
-                is AuthResult.Success -> {
-                    checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
+            try {
+                val preferredHandle = cleanUsername.takeIf { it.isNotEmpty() }
+                val result = if (viewModel != null) {
+                    viewModel.registerWithEmail(
+                        email = email,
+                        password = password,
+                        displayName = displayName.trim(),
+                        context = context,
+                        preferredUsername = preferredHandle,
+                        preferredPhotoUri = avatarUri
+                    )
+                } else {
+                    FirebaseAuthManager.registerWithEmail(email, password, displayName.trim())
                 }
-                is AuthResult.Error -> {
-                    statusMessage = result.message to true
+                when (result) {
+                    is AuthResult.Success -> {
+                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
+                    }
+                    is AuthResult.Error -> {
+                        statusMessage = result.message to true
+                    }
                 }
+            } finally {
+                isLoading = false
             }
         }
     }
 
     fun sendPhoneCode(isResend: Boolean = false) {
+        if (isLoading) return
         if (!validateCommonFields()) return
         val cleanDigits = phoneDigits.filter { it.isDigit() }
         if (cleanDigits.length < 7) {
@@ -1114,40 +1152,43 @@ fun RegistrationScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            val result = if (viewModel != null) {
-                viewModel.sendPhoneVerificationCode(
-                    context = context,
-                    phoneNumberE164 = fullPhone,
-                    displayName = displayName.trim(),
-                    resendToken = if (isResend) resendToken else null,
-                    preferredUsername = preferredHandle,
-                    preferredPhotoUri = avatarUri
-                )
-            } else {
-                FirebaseAuthManager.sendPhoneVerificationCode(
-                    context = context,
-                    phoneNumberE164 = fullPhone,
-                    displayName = displayName.trim(),
-                    resendToken = if (isResend) resendToken else null
-                )
-            }
-            isLoading = false
-            when (result) {
-                is PhoneVerificationResult.CodeSent -> {
-                    verificationId = result.verificationId
-                    resendToken = result.resendToken
-                    smsCode = ""
-                    resendTrigger++
-                    if (isResend) {
-                        statusMessage = copy.newCodeSentToast(fullPhone) to false
+            try {
+                val result = if (viewModel != null) {
+                    viewModel.sendPhoneVerificationCode(
+                        context = context,
+                        phoneNumberE164 = fullPhone,
+                        displayName = displayName.trim(),
+                        resendToken = if (isResend) resendToken else null,
+                        preferredUsername = preferredHandle,
+                        preferredPhotoUri = avatarUri
+                    )
+                } else {
+                    FirebaseAuthManager.sendPhoneVerificationCode(
+                        context = context,
+                        phoneNumberE164 = fullPhone,
+                        displayName = displayName.trim(),
+                        resendToken = if (isResend) resendToken else null
+                    )
+                }
+                when (result) {
+                    is PhoneVerificationResult.CodeSent -> {
+                        verificationId = result.verificationId
+                        resendToken = result.resendToken
+                        smsCode = ""
+                        resendTrigger++
+                        if (isResend) {
+                            statusMessage = copy.newCodeSentToast(fullPhone) to false
+                        }
+                    }
+                    is PhoneVerificationResult.InstantVerified -> {
+                        checkAndCompleteAuth(context, result.user, { blockedUserRecord = it }, onRegisterSuccess)
+                    }
+                    is PhoneVerificationResult.Error -> {
+                        statusMessage = result.message to true
                     }
                 }
-                is PhoneVerificationResult.InstantVerified -> {
-                    checkAndCompleteAuth(context, result.user, { blockedUserRecord = it }, onRegisterSuccess)
-                }
-                is PhoneVerificationResult.Error -> {
-                    statusMessage = result.message to true
-                }
+            } finally {
+                isLoading = false
             }
         }
     }
@@ -1159,26 +1200,29 @@ fun RegistrationScreen(
         scope.launch {
             isLoading = true
             statusMessage = null
-            val result = if (viewModel != null) {
-                viewModel.verifyPhoneCode(
-                    verificationId = currentVerificationId,
-                    smsCode = smsCode,
-                    displayName = displayName.trim(),
-                    context = context,
-                    preferredUsername = preferredHandle,
-                    preferredPhotoUri = avatarUri
-                )
-            } else {
-                FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode, displayName.trim())
-            }
-            isLoading = false
-            when (result) {
-                is AuthResult.Success -> {
-                    checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
+            try {
+                val result = if (viewModel != null) {
+                    viewModel.verifyPhoneCode(
+                        verificationId = currentVerificationId,
+                        smsCode = smsCode,
+                        displayName = displayName.trim(),
+                        context = context,
+                        preferredUsername = preferredHandle,
+                        preferredPhotoUri = avatarUri
+                    )
+                } else {
+                    FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode, displayName.trim())
                 }
-                is AuthResult.Error -> {
-                    statusMessage = result.message to true
+                when (result) {
+                    is AuthResult.Success -> {
+                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
+                    }
+                    is AuthResult.Error -> {
+                        statusMessage = result.message to true
+                    }
                 }
+            } finally {
+                isLoading = false
             }
         }
     }
@@ -1545,24 +1589,28 @@ fun RegistrationScreen(
                     orLabel = copy.orLabel,
                     buttonText = copy.continueWithGoogle,
                     onClick = {
+                        if (isLoading) return@AuthGoogleSecondaryButton
                         scope.launch {
                             isLoading = true
                             statusMessage = null
-                            val result = if (viewModel != null) {
-                                viewModel.signInWithGoogle(context)
-                            } else {
-                                FirebaseAuthManager.signInWithGoogle(context)
-                            }
-                            isLoading = false
-                            when (result) {
-                                is AuthResult.Success -> {
-                                    checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
+                            try {
+                                val result = if (viewModel != null) {
+                                    viewModel.signInWithGoogle(context)
+                                } else {
+                                    FirebaseAuthManager.signInWithGoogle(context)
                                 }
-                                is AuthResult.Error -> {
-                                    if (result.code != "CANCELLED") {
-                                        statusMessage = result.message to true
+                                when (result) {
+                                    is AuthResult.Success -> {
+                                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
+                                    }
+                                    is AuthResult.Error -> {
+                                        if (result.code != "CANCELLED") {
+                                            statusMessage = result.message to true
+                                        }
                                     }
                                 }
+                            } finally {
+                                isLoading = false
                             }
                         }
                     }

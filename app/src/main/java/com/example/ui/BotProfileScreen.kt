@@ -926,9 +926,14 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                             )
                         )
                     } else {
-                        val cmds = (botObj?.commands.orEmpty() + customBot?.customCommands.orEmpty())
-                            .distinctBy { "/" + it.command.removePrefix("/").lowercase() }
-                            .map { ("/" + it.command.removePrefix("/")) to it.description }
+                        val cmds = if (customBot != null) {
+                            customBot.getEffectiveCommandsForChat(isGroup = false, isAdmin = true)
+                                .map { ("/" + it.command.removePrefix("/")) to it.description }
+                        } else {
+                            botObj?.commands.orEmpty()
+                                .distinctBy { "/" + it.command.removePrefix("/").lowercase() }
+                                .map { ("/" + it.command.removePrefix("/")) to it.description }
+                        }
                         if (cmds.isEmpty()) emptyList() else listOf("Команды бота" to cmds)
                     }
 
