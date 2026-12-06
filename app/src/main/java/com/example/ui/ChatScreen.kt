@@ -1512,56 +1512,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         }
                         val showLeftMiniAppButton = !isVoiceRecording && !isVideoRecording && (isBotFatherChat || leftMiniAppUrl != null)
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            if (showLeftMiniAppButton) {
-                                Surface(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        if (isBotFatherChat) {
-                                            showBotFatherMiniApp = true
-                                        } else if (leftMiniAppUrl != null) {
-                                            navController.navigateSafe(AppDestinations.miniApp(chat.id, leftMiniAppUrl))
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = Color(0xFF4387F4),
-                                    shadowElevation = 2.dp,
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("bot_left_miniapp_open_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        com.example.ui.bot.MiniAppSquareOutlineIcon(
-                                            tint = Color.White,
-                                            size = 18.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isBotFatherChat) {
-                                                "Open"
-                                            } else {
-                                                currentCustomBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Open"
-                                            },
-                                            color = Color.White,
-                                            fontSize = 15.sp,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                            }
-
                         Surface(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .animateContentSize(
                                     animationSpec = spring(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1755,7 +1708,12 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .padding(horizontal = if (isCompactWidth) 6.dp else 8.dp, vertical = 4.dp),
+                                        .padding(
+                                            start = if (showLeftMiniAppButton) 4.dp else if (isCompactWidth) 6.dp else 8.dp,
+                                            end = if (isCompactWidth) 6.dp else 8.dp,
+                                            top = 4.dp,
+                                            bottom = 4.dp
+                                        ),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if ((chat.isChannel || chat.isGroup) && availableSendAsIdentities.isNotEmpty() && activeSendAsIdentity != null) {
@@ -1791,6 +1749,51 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
+                                        if (showLeftMiniAppButton) {
+                                            Surface(
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                    if (isBotFatherChat) {
+                                                        showBotFatherMiniApp = true
+                                                    } else if (leftMiniAppUrl != null) {
+                                                        navController.navigateSafe(AppDestinations.miniApp(chat.id, leftMiniAppUrl))
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(actionCircleSize / 2),
+                                                color = Color(0xFF3E88F7),
+                                                modifier = Modifier
+                                                    .height(actionCircleSize)
+                                                    .testTag("bot_left_miniapp_open_button")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(
+                                                        horizontal = if (isCompactWidth) 11.dp else 13.dp
+                                                    ),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    com.example.ui.bot.MiniAppSquareOutlineIcon(
+                                                        tint = Color.White,
+                                                        size = if (isCompactWidth) 16.dp else 17.dp
+                                                    )
+                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Text(
+                                                        text = if (isBotFatherChat) {
+                                                            "Open"
+                                                        } else {
+                                                            currentCustomBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Open"
+                                                        },
+                                                        color = Color.White,
+                                                        fontSize = if (isCompactWidth) 13.5.sp else 14.sp,
+                                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(2.dp))
+                                        }
+
                                         // Keyboard / Media Panel Toggle
                                         IconButton(
                                             onClick = {
@@ -2187,7 +2190,6 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                     }
                                 }
                             }
-                        }
                         }
                     }
 
