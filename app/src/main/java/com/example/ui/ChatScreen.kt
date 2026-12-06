@@ -4256,7 +4256,9 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             }
                                             val tmePrefix = "https://t.me/"
                                             if (clickedUrl.startsWith(tmePrefix, ignoreCase = true)) {
-                                                val remainder = clickedUrl.substring(tmePrefix.length).substringBefore("?")
+                                                val fullTail = clickedUrl.substring(tmePrefix.length)
+                                                val remainder = fullTail.substringBefore("?")
+                                                val querySuffix = fullTail.substringAfter("?", "").let { if (it.isNotBlank()) "?$it" else "" }
                                                 val slug = remainder.substringBefore("/").trim()
                                                 val appShortName = remainder.substringAfter("/", "").trim()
                                                 val targetBot = com.example.ui.botapi.BotRegistry.getBot(slug)
@@ -4266,7 +4268,14 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                             it.shortName.equals(appShortName, ignoreCase = true)
                                                         }
                                                         if (matchedApp != null) {
-                                                            navController.navigateSafe(AppDestinations.miniApp(targetBot.id, matchedApp.url))
+                                                            navController.navigateSafe(AppDestinations.miniApp(targetBot.id, matchedApp.url + querySuffix))
+                                                            return@MessageBubble
+                                                        }
+                                                    }
+                                                    if (querySuffix.contains("startapp=", ignoreCase = true) && targetBot is com.example.ui.botapi.CustomBot) {
+                                                        val primaryUrl = targetBot.webApps.firstOrNull()?.url ?: targetBot.menuButtonUrl
+                                                        if (!primaryUrl.isNullOrBlank()) {
+                                                            navController.navigateSafe(AppDestinations.miniApp(targetBot.id, primaryUrl + querySuffix))
                                                             return@MessageBubble
                                                         }
                                                     }

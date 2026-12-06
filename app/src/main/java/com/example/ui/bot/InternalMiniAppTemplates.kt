@@ -145,7 +145,23 @@ object InternalMiniAppTemplates {
                 </div>
                 <script>
                   const items = $cardsJson;
-                  const counts = {};
+                  let counts = {};
+                  function syncCartCloud() {
+                    try {
+                      const tg = window.Telegram && window.Telegram.WebApp;
+                      if (tg && tg.CloudStorage) {
+                        tg.CloudStorage.setItem('cart', JSON.stringify(counts));
+                      }
+                      const total = Object.values(counts).reduce((a,b)=>a+b,0);
+                      if (tg && tg.MainButton) {
+                        if (total > 0) {
+                          tg.MainButton.setParams({ text: '$safeCta (' + total + ')', is_visible: true, is_active: true });
+                        } else {
+                          tg.MainButton.hide();
+                        }
+                      }
+                    } catch (e) {}
+                  }
                   function render() {
                     const root = document.getElementById('catalog');
                     root.innerHTML = items.map(it => {
@@ -160,16 +176,32 @@ object InternalMiniAppTemplates {
                     }).join('');
                     const total = Object.values(counts).reduce((a,b)=>a+b,0);
                     document.getElementById('cartCount').innerText = total;
+                    syncCartCloud();
                   }
                   function upd(id, delta) {
+                    haptic('light');
                     counts[id] = Math.max(0, (counts[id] || 0) + delta);
                     render();
                   }
                   function checkout() {
                     const picked = items.filter(i => (counts[i.id]||0) > 0).map(i => i.name + ' x' + counts[i.id]);
-                    if (!picked.length) { notify('Добавьте хотя бы один товар'); return; }
-                    sendBack('Заказ (' + escapeHtml('$safeTitle') + '): ' + picked.join(', '));
+                    if (!picked.length) { hapticNotify('warning'); notify('Добавьте хотя бы один товар'); return; }
+                    hapticNotify('success');
+                    sendBack('Заказ ($safeTitle): ' + picked.join(', '));
                   }
+                  document.addEventListener('DOMContentLoaded', function() {
+                    try {
+                      const tg = window.Telegram && window.Telegram.WebApp;
+                      if (tg && tg.MainButton) tg.MainButton.onClick(checkout);
+                      if (tg && tg.CloudStorage) {
+                        tg.CloudStorage.getItem('cart', function(err, val) {
+                          if (!err && val) {
+                            try { counts = JSON.parse(val) || {}; render(); } catch (e) {}
+                          }
+                        });
+                      }
+                    } catch (e) {}
+                  });
                   render();
                 </script>
                 """.trimIndent()
@@ -199,6 +231,7 @@ object InternalMiniAppTemplates {
                 <script>
                   let selectedSlot = '10:00';
                   function pickSlot(btn, val) {
+                    haptic('light');
                     selectedSlot = val;
                     document.querySelectorAll('.slot').forEach(b => b.classList.remove('active'));
                     btn.classList.add('active');
@@ -206,6 +239,7 @@ object InternalMiniAppTemplates {
                   function submitBooking() {
                     const srv = document.getElementById('serviceSelect').value;
                     const note = document.getElementById('noteInput').value.trim();
+                    hapticNotify('success');
                     sendBack('Запись: ' + srv + ' на ' + selectedSlot + (note ? ' (' + note + ')' : ''));
                   }
                 </script>
@@ -229,7 +263,7 @@ object InternalMiniAppTemplates {
                     <span style="height:42%"></span><span style="height:68%"></span><span style="height:55%"></span>
                     <span style="height:82%"></span><span style="height:74%"></span><span style="height:94%"></span><span style="height:88%"></span>
                   </div>
-                  <button class="btn-primary full" onclick="sendBack('Запрос отчёта: $safeTitle')">$safeCta</button>
+                  <button class="btn-primary full" onclick="haptic('medium');sendBack('Запрос отчёта: $safeTitle')">$safeCta</button>
                 </div>
                 """.trimIndent()
             }
@@ -243,7 +277,7 @@ object InternalMiniAppTemplates {
                 <button class="btn-primary full" onclick="submitQuiz()">$safeCta</button>
                 <script>
                   const qs = $qJson;
-                  const ans = {};
+                  let ans = {};
                   function renderQuiz() {
                     document.getElementById('quizRoot').innerHTML = qs.map((q, idx) =>
                       '<div class="card"><div class="title">' + (idx+1) + '. ' + escapeHtml(q) + '</div>' +
@@ -254,11 +288,32 @@ object InternalMiniAppTemplates {
                       '</div></div>'
                     ).join('');
                   }
-                  function setAns(idx, val) { ans[idx] = val; renderQuiz(); }
+                  function setAns(idx, val) {
+                    haptic('light');
+                    ans[idx] = val;
+                    try {
+                      const tg = window.Telegram && window.Telegram.WebApp;
+                      if (tg && tg.CloudStorage) tg.CloudStorage.setItem('quiz_ans', JSON.stringify(ans));
+                    } catch (e) {}
+                    renderQuiz();
+                  }
                   function submitQuiz() {
+                    hapticNotify('success');
                     const summary = qs.map((q,i) => (i+1) + ': ' + (ans[i] || 'Пропущено')).join('; ');
                     sendBack('Результаты квиза: ' + summary);
                   }
+                  document.addEventListener('DOMContentLoaded', function() {
+                    try {
+                      const tg = window.Telegram && window.Telegram.WebApp;
+                      if (tg && tg.CloudStorage) {
+                        tg.CloudStorage.getItem('quiz_ans', function(err, val) {
+                          if (!err && val) {
+                            try { ans = JSON.parse(val) || {}; renderQuiz(); } catch (e) {}
+                          }
+                        });
+                      }
+                    } catch (e) {}
+                  });
                   renderQuiz();
                 </script>
                 """.trimIndent()
@@ -279,7 +334,8 @@ object InternalMiniAppTemplates {
                     const n = document.getElementById('fName').value.trim() || 'Аноним';
                     const t = document.getElementById('fTopic').value.trim() || 'Заявка';
                     const m = document.getElementById('fMsg').value.trim();
-                    if (!m) { notify('Введите сообщение'); return; }
+                    if (!m) { hapticNotify('warning'); notify('Введите сообщение'); return; }
+                    hapticNotify('success');
                     sendBack('Заявка [' + t + '] от ' + n + ': ' + m);
                   }
                 </script>
@@ -291,7 +347,7 @@ object InternalMiniAppTemplates {
                     <div class="card">
                       <div class="title">$safeTitle</div>
                       <p class="muted">$safeSubtitle</p>
-                      <button class="btn-primary full" onclick="sendBack('Запуск $safeTitle')">$safeCta</button>
+                      <button class="btn-primary full" onclick="haptic('medium');sendBack('Запуск $safeTitle')">$safeCta</button>
                     </div>
                     """.trimIndent()
                 }
@@ -306,12 +362,28 @@ object InternalMiniAppTemplates {
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
           <title>$safeTitle</title>
+          <script src="https://telegram.org/js/telegram-web-app.js"></script>
           <style>
-            :root { --accent: $safeAccent; --bg: #141c26; --card: #1d2734; --text: #f3f6fa; --muted: #8ea1b8; --border: rgba(255,255,255,0.08); }
+            :root {
+              --accent: var(--tg-theme-button-color, $safeAccent);
+              --bg: var(--tg-theme-bg-color, #17212b);
+              --card: var(--tg-theme-section-bg-color, #1e2a38);
+              --input-bg: var(--tg-theme-secondary-bg-color, #0e1621);
+              --text: var(--tg-theme-text-color, #f3f6fa);
+              --muted: var(--tg-theme-hint-color, #8ea1b8);
+              --btn-text: var(--tg-theme-button-text-color, #ffffff);
+              --border: rgba(128,150,180,0.14);
+            }
             * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-            body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
-            .hero { padding: 14px 16px; border-radius: 18px; background: linear-gradient(135deg, rgba(42,171,238,0.20), rgba(124,92,255,0.14)); border: 1px solid var(--border); margin-bottom: 14px; }
+            body {
+              margin: 0;
+              padding: calc(16px + var(--tg-safe-area-inset-top, 0px)) 16px calc(24px + var(--tg-safe-area-inset-bottom, 0px));
+              background: var(--bg);
+              color: var(--text);
+            }
+            .hero { padding: 14px 16px; border-radius: 18px; background: linear-gradient(135deg, rgba(42,171,238,0.18), rgba(124,92,255,0.12)); border: 1px solid var(--border); margin-bottom: 14px; }
             .hero h1 { margin: 0 0 4px; font-size: 20px; }
+            .user-pill { display: inline-block; margin-top: 8px; padding: 3px 9px; border-radius: 999px; background: var(--input-bg); color: var(--accent); font-size: 11px; font-weight: 600; }
             .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
             .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
             .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
@@ -321,29 +393,60 @@ object InternalMiniAppTemplates {
             .big { font-size: 20px; font-weight: 700; margin-top: 4px; }
             .accent-text { color: var(--accent); }
             .label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 6px; }
-            .input { width: 100%; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); background: #121922; color: var(--text); font-size: 14px; outline: none; }
+            .input { width: 100%; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-size: 14px; outline: none; }
             .slots { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-            .slot { padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border); background: #121922; color: var(--text); font-weight: 500; }
-            .slot.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+            .slot { padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-weight: 500; }
+            .slot.active { background: var(--accent); color: var(--btn-text); border-color: var(--accent); }
             .qty { display: flex; align-items: center; gap: 10px; }
-            .chip-btn { width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--border); background: #121922; color: var(--text); font-size: 16px; font-weight: 700; }
-            .chip-btn.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
-            .btn-primary { padding: 12px 18px; border-radius: 12px; border: none; background: var(--accent); color: #fff; font-weight: 600; font-size: 15px; }
+            .chip-btn { width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg); color: var(--text); font-size: 16px; font-weight: 700; }
+            .chip-btn.accent { background: var(--accent); border-color: var(--accent); color: var(--btn-text); }
+            .btn-primary { padding: 12px 18px; border-radius: 12px; border: none; background: var(--accent); color: var(--btn-text); font-weight: 600; font-size: 15px; }
             .btn-primary.full { width: 100%; margin-top: 12px; }
             .summary-bar { display: flex; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 12px 14px; margin-top: 8px; }
             .bars { display: flex; align-items: flex-end; gap: 8px; height: 90px; margin-top: 12px; }
             .bars span { flex: 1; border-radius: 6px 6px 2px 2px; background: var(--accent); opacity: 0.85; }
-            #toast { position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 12px 16px; border-radius: 12px; background: rgba(15,23,34,0.95); border: 1px solid var(--accent); color: #fff; font-size: 13px; display: none; text-align: center; }
+            #toast { position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 12px 16px; border-radius: 12px; background: rgba(15,23,34,0.95); border: 1px solid var(--accent); color: #fff; font-size: 13px; display: none; text-align: center; z-index: 99; }
           </style>
         </head>
         <body>
           <div class="hero">
             <h1>$safeTitle</h1>
             <div class="muted">$safeSubtitle</div>
+            <div id="userGreeting" class="user-pill" style="display:none"></div>
           </div>
           $bodyContent
           <div id="toast"></div>
           <script>
+            (function initTelegramSdk() {
+              try {
+                const tg = window.Telegram && window.Telegram.WebApp;
+                if (tg) {
+                  tg.ready();
+                  tg.expand();
+                  const u = tg.initDataUnsafe && tg.initDataUnsafe.user;
+                  const sp = tg.initDataUnsafe && tg.initDataUnsafe.start_param;
+                  const pill = document.getElementById('userGreeting');
+                  if (pill && (u || sp)) {
+                    const namePart = u && u.first_name ? u.first_name : '';
+                    const paramPart = sp ? (' • #' + sp) : '';
+                    pill.innerText = (namePart || 'KuoteX') + paramPart;
+                    pill.style.display = 'inline-block';
+                  }
+                }
+              } catch (e) {}
+            })();
+            function haptic(style) {
+              try {
+                const tg = window.Telegram && window.Telegram.WebApp;
+                if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred(style || 'light');
+              } catch (e) {}
+            }
+            function hapticNotify(type) {
+              try {
+                const tg = window.Telegram && window.Telegram.WebApp;
+                if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(type || 'success');
+              } catch (e) {}
+            }
             function escapeHtml(s) {
               return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
             }

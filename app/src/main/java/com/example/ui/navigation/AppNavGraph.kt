@@ -721,10 +721,14 @@ fun MainAppNavGraph(
             val url = backStackEntry.arguments?.getString("url")
             if (!url.isNullOrBlank()) {
                 val activeAccount = viewModel.activeAccount.collectAsState().value
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
                 WebAppScreen(
                     url = url,
                     initData = "bot_id=$botId",
                     botId = botId,
+                    activeAccount = activeAccount,
+                    chatId = botId,
                     onSendData = { payload ->
                         if (botId.isNotBlank()) {
                             viewModel.sendMessage(botId, activeAccount?.id ?: "", payload, null, null)
@@ -733,6 +737,56 @@ fun MainAppNavGraph(
                     onOpenBotProfile = {
                         if (botId.isNotBlank()) {
                             navController.navigateSafe(AppDestinations.profile(botId))
+                        }
+                    },
+                    onOpenTelegramLink = { rawLink ->
+                        val normalized = rawLink.trim()
+                        val pathPart = normalized
+                            .removePrefix("https://t.me/")
+                            .removePrefix("http://t.me/")
+                            .removePrefix("https://telegram.me/")
+                            .removePrefix("/")
+                        val cleanPath = pathPart.substringBefore("?")
+                        val querySuffix = pathPart.substringAfter("?", "").let { if (it.isNotBlank()) "?$it" else "" }
+                        val slug = cleanPath.substringBefore("/").trim()
+                        val shortName = cleanPath.substringAfter("/", "").trim()
+                        val targetBot = com.example.ui.botapi.BotRegistry.getBot(slug)
+                        if (targetBot != null) {
+                            if (targetBot is com.example.ui.botapi.CustomBot && shortName.isNotBlank()) {
+                                val matchedApp = targetBot.webApps.firstOrNull { it.shortName.equals(shortName, ignoreCase = true) }
+                                if (matchedApp != null) {
+                                    navController.navigateSafe(AppDestinations.miniApp(targetBot.id, matchedApp.url + querySuffix))
+                                    return@WebAppScreen
+                                }
+                            }
+                            if (querySuffix.contains("startapp=", ignoreCase = true) && targetBot is com.example.ui.botapi.CustomBot) {
+                                val primaryUrl = targetBot.webApps.firstOrNull()?.url ?: targetBot.menuButtonUrl
+                                if (!primaryUrl.isNullOrBlank()) {
+                                    navController.navigateSafe(AppDestinations.miniApp(targetBot.id, primaryUrl + querySuffix))
+                                    return@WebAppScreen
+                                }
+                            }
+                            viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
+                            navController.popBackStack()
+                            navController.navigateSafe(AppDestinations.chat(targetBot.id))
+                        } else {
+                            val resolvedUri = if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
+                                normalized
+                            } else {
+                                "https://t.me/$pathPart"
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(resolvedUri))
+                                )
+                            }
+                        }
+                    },
+                    onSwitchInlineQuery = { query ->
+                        val inlineDraft = if (botId.isNotBlank()) "@${botId.removePrefix("@")} $query".trim() else query
+                        if (inlineDraft.isNotBlank()) {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(inlineDraft))
+                            android.widget.Toast.makeText(context, "Inline-запрос скопирован: $inlineDraft", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     },
                     onClose = { navController.popBackStack() }

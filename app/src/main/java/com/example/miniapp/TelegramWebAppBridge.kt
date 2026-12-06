@@ -1,0 +1,472 @@
+package com.example.miniapp
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Coordinates two-way communication between the WebView (Telegram.WebView.postEvent / receiveEvent)
+ * and the native KuoteX Compose Mini App container.
+ */
+@Stable
+class MiniAppRuntimeController(
+    private val context: Context,
+    private val storage: MiniAppStorageManager,
+    initialLaunchMode: MiniAppLaunchMode,
+    val defaultTheme: MiniAppThemeParams,
+    private val onClose: () -> Unit,
+    private val onSendData: (String) -> Unit,
+    private val onOpenTelegramLink: (String) -> Unit,
+    private val onSwitchInlineQuery: (String) -> Unit,
+    private val onRequestLocationPermission: () -> Unit
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    var webView: WebView? = null
+
+    var launchMode by mutableStateOf(initialLaunchMode)
+    var isClosingConfirmationEnabled by mutableStateOf(false)
+    var isVerticalSwipesEnabled by mutableStateOf(true)
+    var isOrientationLocked by mutableStateOf(false)
+    var isReady by mutableStateOf(false)
+
+    var headerColorHex by mutableStateOf(defaultTheme.headerBgColor)
+    var backgroundColorHex by mutableStateOf(defaultTheme.bgColor)
+    var bottomBarColorHex by mutableStateOf(defaultTheme.bottomBarBgColor)
+
+    var mainButton by mutableStateOf(MiniAppBottomButtonState(type = "main"))
+    var secondaryButton by mutableStateOf(MiniAppBottomButtonState(type = "secondary"))
+    var backButtonVisible by mutableStateOf(false)
+    var settingsButtonVisible by mutableStateOf(false)
+
+    var activePopup by mutableStateOf<MiniAppPopupRequest?>(null)
+    var activeQrScan by mutableStateOf<MiniAppQrScanRequest?>(null)
+    var activePermissionPrompt by mutableStateOf<MiniAppPermissionPrompt?>(null)
+    var activeDownloadRequest by mutableStateOf<MiniAppDownloadRequest?>(null)
+    var showCloseConfirmDialog by mutableStateOf(false)
+
+    val hardware = MiniAppHardwareBridge(
+        context = context,
+        storage = storage,
+        dispatchEvent = { type, payload -> dispatchEventToJs(type, payload) }
+    )
+
+    fun dispatchEventToJs(eventType: String, payload: JSONObject = JSONObject()) {
+        mainHandler.post {
+            val view = webView ?: return@post
+            val js = "window.Telegram && window.Telegram.WebView && window.Telegram.WebView.receiveEvent(" +
+                "${JSONObject.quote(eventType)}, ${payload});"
+            view.evaluateJavascript(js, null)
+        }
+    }
+
+    fun requestCloseAttempt() {
+        if (isClosingConfirmationEnabled) {
+            showCloseConfirmDialog = true
+        } else {
+            onClose()
+        }
+    }
+
+    fun handleHardwareBack(): Boolean {
+        return if (backButtonVisible) {
+            dispatchEventToJs("backButtonClicked")
+            true
+        } else {
+            requestCloseAttempt()
+            true
+        }
+    }
+
+    fun emitViewportChanged(heightPx: Int, isStable: Boolean = true) {
+        dispatchEventToJs(
+            "viewportChanged",
+            JSONObject().apply {
+                put("height", heightPx)
+                put("is_state_stable", isStable)
+                put("is_expanded", launchMode != MiniAppLaunchMode.COMPACT)
+            }
+        )
+    }
+
+    fun emitSafeAreas(safe: MiniAppSafeAreaInset, contentSafe: MiniAppSafeAreaInset) {
+        dispatchEventToJs("safeAreaChanged", safe.toJson())
+        dispatchEventToJs("contentSafeAreaChanged", contentSafe.toJson())
+    }
+
+    fun onPopupButtonClicked(buttonId: String?) {
+        activePopup = null
+        dispatchEventToJs(
+            "popupClosed",
+            JSONObject().apply {
+                if (buttonId != null) put("button_id", buttonId)
+            }
+        )
+    }
+
+    fun onQrScanned(text: String) {
+        dispatchEventToJs("qrTextReceived", JSONObject().put("data", text))
+    }
+
+    fun onQrClosed() {
+        activeQrScan = null
+        dispatchEventToJs("scanQrPopupClosed", JSONObject())
+    }
+
+    fun onPermissionResolved(type: MiniAppPermissionType, granted: Boolean, userPhone: String? = null) {
+        activePermissionPrompt = null
+        when (type) {
+            MiniAppPermissionType.WRITE_ACCESS -> {
+                dispatchEventToJs("writeAccessRequested", JSONObject().put("status", if (granted) "allowed" else "cancelled"))
+            }
+            MiniAppPermissionType.CONTACT -> {
+                val payload = JSONObject().put("status", if (granted) "sent" else "cancelled")
+                if (granted && !userPhone.isNullOrBlank()) payload.put("phone", userPhone)
+                dispatchEventToJs("contactRequested", payload)
+            }
+            MiniAppPermissionType.EMOJI_STATUS -> {
+                dispatchEventToJs("emojiStatusAccessRequested", JSONObject().put("status", if (granted) "allowed" else "cancelled"))
+            }
+        }
+    }
+
+    fun onLocationPermissionResult(granted: Boolean) {
+        hardware.emitLocationManagerStatus()
+        if (granted) {
+            hardware.emitCurrentLocation()
+        } else {
+            dispatchEventToJs("locationRequested", JSONObject().put("available", false))
+        }
+    }
+
+    fun onDownloadResolved(accepted: Boolean) {
+        val req = activeDownloadRequest
+        activeDownloadRequest = null
+        if (accepted && req != null) {
+            val uri = runCatching { Uri.parse(req.url) }.getOrNull()
+            if (uri != null && uri.scheme in setOf("https", "http")) {
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            }
+        }
+        dispatchEventToJs("fileDownloadRequested", JSONObject().put("status", if (accepted) "downloading" else "cancelled"))
+    }
+
+    fun resolveColor(raw: String?, fallback: Color): Color {
+        if (raw.isNullOrBlank()) return fallback
+        return runCatching { Color(android.graphics.Color.parseColor(raw.trim())) }.getOrDefault(fallback)
+    }
+
+    fun createJsInterface(): Any = object {
+        @JavascriptInterface
+        fun postEvent(eventType: String, payloadJson: String) {
+            val json = runCatching { JSONObject(payloadJson) }.getOrElse { JSONObject() }
+            mainHandler.post { handlePostEvent(eventType, json) }
+        }
+
+        @JavascriptInterface
+        fun closeWebApp() {
+            mainHandler.post { onClose() }
+        }
+
+        @JavascriptInterface
+        fun sendData(data: String) {
+            mainHandler.post {
+                onSendData(data)
+                Toast.makeText(context, "Данные отправлены боту", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        @JavascriptInterface
+        fun showAlert(message: String) {
+            mainHandler.post {
+                activePopup = MiniAppPopupRequest(
+                    title = null,
+                    message = message,
+                    buttons = listOf(MiniAppPopupButton("ok", "ok", "OK"))
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun openLink(url: String) {
+            mainHandler.post { openExternalUrl(url) }
+        }
+
+        @JavascriptInterface
+        fun openInvoice(url: String) {
+            mainHandler.post { openExternalUrl(url) }
+        }
+    }
+
+    private fun handlePostEvent(eventType: String, data: JSONObject) {
+        when (eventType) {
+            "web_app_ready" -> isReady = true
+            "web_app_expand" -> {
+                if (launchMode == MiniAppLaunchMode.COMPACT) {
+                    launchMode = MiniAppLaunchMode.FULLSIZE
+                }
+            }
+            "web_app_close" -> onClose()
+            "web_app_request_fullscreen" -> {
+                launchMode = MiniAppLaunchMode.FULLSCREEN
+                dispatchEventToJs("fullscreenChanged", JSONObject().put("is_fullscreen", true))
+            }
+            "web_app_exit_fullscreen" -> {
+                launchMode = MiniAppLaunchMode.FULLSIZE
+                dispatchEventToJs("fullscreenChanged", JSONObject().put("is_fullscreen", false))
+            }
+            "web_app_toggle_orientation_lock" -> {
+                isOrientationLocked = data.optBoolean("locked", false)
+            }
+            "web_app_setup_closing_behavior" -> {
+                isClosingConfirmationEnabled = data.optBoolean("need_confirmation", false)
+            }
+            "web_app_setup_swipe_behavior" -> {
+                isVerticalSwipesEnabled = data.optBoolean("allow_vertical_swipe", true)
+            }
+            "web_app_set_header_color" -> {
+                val color = data.optString("color")
+                if (MiniAppThemeParams.isValidHex(color)) headerColorHex = color
+            }
+            "web_app_set_background_color" -> {
+                val color = data.optString("color")
+                if (MiniAppThemeParams.isValidHex(color)) backgroundColorHex = color
+            }
+            "web_app_set_bottom_bar_color" -> {
+                val color = data.optString("color")
+                if (MiniAppThemeParams.isValidHex(color)) bottomBarColorHex = color
+            }
+            "web_app_setup_main_button" -> {
+                mainButton = mainButton.copy(
+                    isVisible = data.optBoolean("is_visible", mainButton.isVisible),
+                    isActive = data.optBoolean("is_active", mainButton.isActive),
+                    isProgressVisible = data.optBoolean("is_progress_visible", mainButton.isProgressVisible),
+                    text = data.optString("text", mainButton.text),
+                    colorHex = data.optString("color").takeIf { MiniAppThemeParams.isValidHex(it) },
+                    textColorHex = data.optString("text_color").takeIf { MiniAppThemeParams.isValidHex(it) },
+                    hasShineEffect = data.optBoolean("has_shine_effect", mainButton.hasShineEffect)
+                )
+            }
+            "web_app_setup_secondary_button" -> {
+                secondaryButton = secondaryButton.copy(
+                    isVisible = data.optBoolean("is_visible", secondaryButton.isVisible),
+                    isActive = data.optBoolean("is_active", secondaryButton.isActive),
+                    isProgressVisible = data.optBoolean("is_progress_visible", secondaryButton.isProgressVisible),
+                    text = data.optString("text", secondaryButton.text),
+                    colorHex = data.optString("color").takeIf { MiniAppThemeParams.isValidHex(it) },
+                    textColorHex = data.optString("text_color").takeIf { MiniAppThemeParams.isValidHex(it) },
+                    hasShineEffect = data.optBoolean("has_shine_effect", secondaryButton.hasShineEffect),
+                    position = data.optString("position", secondaryButton.position)
+                )
+            }
+            "web_app_setup_back_button" -> {
+                backButtonVisible = data.optBoolean("is_visible", false)
+            }
+            "web_app_setup_settings_button" -> {
+                settingsButtonVisible = data.optBoolean("is_visible", false)
+            }
+            "web_app_trigger_haptic_feedback" -> {
+                when (data.optString("type")) {
+                    "impact" -> hardware.triggerImpactHaptic(data.optString("impact_style", "medium"))
+                    "notification" -> hardware.triggerNotificationHaptic(data.optString("notification_type", "success"))
+                    "selection_change" -> hardware.triggerSelectionHaptic()
+                }
+            }
+            "web_app_data_send" -> {
+                val payload = data.optString("data")
+                if (payload.isNotEmpty()) {
+                    onSendData(payload)
+                    Toast.makeText(context, "Данные отправлены боту", Toast.LENGTH_SHORT).show()
+                }
+            }
+            "web_app_switch_inline_query" -> {
+                val query = data.optString("query")
+                onSwitchInlineQuery(query)
+                onClose()
+            }
+            "web_app_open_link" -> openExternalUrl(data.optString("url"))
+            "web_app_open_tg_link" -> {
+                val pathFull = data.optString("path_full")
+                if (pathFull.isNotBlank()) {
+                    onOpenTelegramLink(pathFull)
+                }
+            }
+            "web_app_open_invoice" -> {
+                val invoiceUrl = data.optString("url")
+                openExternalUrl(invoiceUrl)
+                dispatchEventToJs("invoiceClosed", JSONObject().put("url", invoiceUrl).put("status", "pending"))
+            }
+            "web_app_open_popup" -> {
+                val title = data.optString("title").takeIf { it.isNotBlank() }
+                val message = data.optString("message")
+                val btnsArr = data.optJSONArray("buttons") ?: JSONArray()
+                val buttons = (0 until btnsArr.length()).mapNotNull { idx ->
+                    val b = btnsArr.optJSONObject(idx) ?: return@mapNotNull null
+                    val bType = b.optString("type", "default")
+                    val bId = b.optString("id").ifBlank { bType }
+                    val bText = b.optString("text").ifBlank {
+                        when (bType) {
+                            "ok" -> "OK"
+                            "close" -> "Закрыть"
+                            "cancel" -> "Отмена"
+                            "destructive" -> "Удалить"
+                            else -> "OK"
+                        }
+                    }
+                    MiniAppPopupButton(id = bId, type = bType, text = bText)
+                }.ifEmpty { listOf(MiniAppPopupButton("ok", "ok", "OK")) }
+                activePopup = MiniAppPopupRequest(title = title, message = message, buttons = buttons)
+            }
+            "web_app_open_scan_qr_popup" -> {
+                activeQrScan = MiniAppQrScanRequest(text = data.optString("text").takeIf { it.isNotBlank() })
+            }
+            "web_app_close_scan_qr_popup" -> activeQrScan = null
+            "web_app_read_text_from_clipboard" -> {
+                val reqId = data.optString("req_id")
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                dispatchEventToJs("clipboardTextReceived", JSONObject().put("req_id", reqId).put("data", clipText))
+            }
+            "web_app_request_write_access" -> {
+                activePermissionPrompt = MiniAppPermissionPrompt(
+                    type = MiniAppPermissionType.WRITE_ACCESS,
+                    title = "Разрешить сообщения",
+                    message = "Этот Mini App запрашивает разрешение отправлять вам сообщения от имени бота."
+                )
+            }
+            "web_app_request_phone" -> {
+                activePermissionPrompt = MiniAppPermissionPrompt(
+                    type = MiniAppPermissionType.CONTACT,
+                    title = "Поделиться контактом",
+                    message = "Mini App запрашивает ваш номер телефона для продолжения."
+                )
+            }
+            "web_app_request_emoji_status_access" -> {
+                activePermissionPrompt = MiniAppPermissionPrompt(
+                    type = MiniAppPermissionType.EMOJI_STATUS,
+                    title = "Доступ к эмодзи-статусу",
+                    message = "Разрешить этому Mini App изменять ваш эмодзи-статус?"
+                )
+            }
+            "web_app_set_emoji_status" -> {
+                dispatchEventToJs("emojiStatusSet", JSONObject())
+                Toast.makeText(context, "Эмодзи-статус обновлён", Toast.LENGTH_SHORT).show()
+            }
+            "web_app_request_file_download" -> {
+                val url = data.optString("url")
+                val fileName = data.optString("file_name").ifBlank { "download" }
+                activeDownloadRequest = MiniAppDownloadRequest(url = url, fileName = fileName)
+            }
+            "web_app_add_to_home_screen" -> {
+                storage.markAddedToHomeScreen()
+                dispatchEventToJs("homeScreenAdded", JSONObject())
+                Toast.makeText(context, "Mini App добавлено на главный экран", Toast.LENGTH_SHORT).show()
+            }
+            "web_app_check_home_screen" -> {
+                dispatchEventToJs("homeScreenChecked", JSONObject().put("status", storage.checkHomeScreenStatus()))
+            }
+            "web_app_invoke_custom_method" -> handleStorageMethod(data)
+            "web_app_biometry_get_info" -> hardware.initBiometrics()
+            "web_app_biometry_request_access" -> hardware.requestBiometricAccess(data.optString("reason"))
+            "web_app_biometry_request_auth" -> hardware.authenticateBiometrics(data.optString("reason"))
+            "web_app_biometry_update_token" -> hardware.updateBiometricToken(data.optString("token"))
+            "web_app_start_accelerometer" -> hardware.startAccelerometer(data.optInt("refresh_rate", 1000))
+            "web_app_stop_accelerometer" -> hardware.stopAccelerometer()
+            "web_app_start_gyroscope" -> hardware.startGyroscope(data.optInt("refresh_rate", 1000))
+            "web_app_stop_gyroscope" -> hardware.stopGyroscope()
+            "web_app_start_device_orientation" -> hardware.startDeviceOrientation(
+                data.optInt("refresh_rate", 1000),
+                data.optBoolean("need_absolute", false)
+            )
+            "web_app_stop_device_orientation" -> hardware.stopDeviceOrientation()
+            "web_app_check_location" -> hardware.emitLocationManagerStatus()
+            "web_app_request_location" -> {
+                if (hardware.isLocationPermissionGranted()) {
+                    hardware.emitCurrentLocation()
+                } else {
+                    onRequestLocationPermission()
+                }
+            }
+        }
+    }
+
+    private fun handleStorageMethod(data: JSONObject) {
+        val reqId = data.optString("req_id")
+        val method = data.optString("method")
+        val params = data.optJSONObject("params") ?: JSONObject()
+        val response = JSONObject().put("req_id", reqId)
+
+        when (method) {
+            "saveStorageValue" -> {
+                val (ok, err) = storage.cloudSetItem(params.optString("key"), params.optString("value"))
+                if (err != null) response.put("error", err) else response.put("result", ok)
+            }
+            "getStorageValues" -> {
+                val keys = MiniAppStorageManager.jsonArrayToStrings(params.optJSONArray("keys")?.toString() ?: "[]")
+                val (map, err) = storage.cloudGetItems(keys)
+                if (err != null) response.put("error", err) else response.put("result", MiniAppStorageManager.mapToJson(map))
+            }
+            "deleteStorageValues" -> {
+                val keys = MiniAppStorageManager.jsonArrayToStrings(params.optJSONArray("keys")?.toString() ?: "[]")
+                val (ok, err) = storage.cloudRemoveItems(keys)
+                if (err != null) response.put("error", err) else response.put("result", ok)
+            }
+            "getStorageKeys" -> {
+                response.put("result", JSONArray(storage.cloudGetKeys()))
+            }
+            "saveDeviceStorageValue" -> {
+                val (ok, err) = storage.deviceSetItem(params.optString("key"), params.optString("value"))
+                if (err != null) response.put("error", err) else response.put("result", ok)
+            }
+            "getDeviceStorageValue" -> {
+                val v = storage.deviceGetItem(params.optString("key"))
+                response.put("result", v ?: JSONObject.NULL)
+            }
+            "deleteDeviceStorageValue" -> {
+                response.put("result", storage.deviceRemoveItem(params.optString("key")))
+            }
+            "clearDeviceStorage" -> {
+                response.put("result", storage.deviceClear())
+            }
+            "saveSecureStorageValue" -> {
+                val (ok, err) = storage.secureSetItem(params.optString("key"), params.optString("value"))
+                if (err != null) response.put("error", err) else response.put("result", ok)
+            }
+            "getSecureStorageValue" -> {
+                val (v, restored) = storage.secureGetItem(params.optString("key"))
+                response.put("result", if (v != null) JSONObject().put("value", v).put("canRestore", restored) else JSONObject.NULL)
+            }
+            "restoreSecureStorageValue" -> {
+                val (v, _) = storage.secureRestoreItem(params.optString("key"))
+                response.put("result", v ?: JSONObject.NULL)
+            }
+            "deleteSecureStorageValue" -> {
+                response.put("result", storage.secureRemoveItem(params.optString("key")))
+            }
+            "clearSecureStorage" -> {
+                response.put("result", storage.secureClear())
+            }
+            else -> response.put("error", "UNSUPPORTED_METHOD")
+        }
+        dispatchEventToJs("customMethodInvoked", response)
+    }
+
+    private fun openExternalUrl(raw: String) {
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return
+        if (uri.scheme !in setOf("https", "http")) return
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+    }
+}

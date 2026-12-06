@@ -54,10 +54,16 @@ data class InlineKeyboardMarkup(
 )
 
 @JsonClass(generateAdapter = true)
+data class WebAppInfo(
+    val url: String
+)
+
+@JsonClass(generateAdapter = true)
 data class InlineKeyboardButton(
     val text: String,
     @Json(name = "callback_data") val callbackData: String? = null,
-    val url: String? = null
+    val url: String? = null,
+    @Json(name = "web_app") val webApp: WebAppInfo? = null
 )
 
 @JsonClass(generateAdapter = true)
