@@ -1,6 +1,8 @@
 # Local Firebase configuration
 
-`app/google-services.json` is required locally by the Google Services Gradle plugin. It is ignored by Git and must be obtained from Firebase Console or restored from the local DPAPI backup `app/google-services.json.enc`.
+Gradle can assemble an APK when `google-services.json` is missing. To test Firebase-backed features with your own Firebase project, use a configuration for the Android application ID `com.aistudio.neonmessenger.exijlx`.
+
+Use `app/google-services.json` for both build variants, or put the configuration in `app/src/debug/google-services.json` or `app/src/release/google-services.json` for a specific variant. These paths are ignored by Git. Download the file from Firebase Console or restore it locally from the DPAPI backup `app/google-services.json.enc`.
 
 On the same Windows user account that created the backup, restore it with PowerShell:
 

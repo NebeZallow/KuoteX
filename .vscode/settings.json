@@ -2,6 +2,9 @@
     "jdk.jdkhome": "D:/для кодинга/messenger/KuoteX/KuoteX/oracleJdk-27",
     "jdk.project.jdkhome": "D:/для кодинга/messenger/KuoteX/KuoteX/oracleJdk-27",
     "java.import.gradle.java.home": "C:/Program Files/Android/Android Studio/jbr",
+    "terminal.integrated.env.windows": {
+        "JAVA_HOME": "${env:ProgramFiles}/Android/Android Studio/jbr"
+    },
     "kotlin.java.home": "C:/Users/Admin/AppData/Roaming/Code/User/globalStorage/pleiades.java-extension-pack-jdk/java/17",
     "kotlin.debugAdapter.enabled": false,
     "kotlin-debug.javaHome": "C:/Users/Admin/AppData/Roaming/Code/User/globalStorage/pleiades.java-extension-pack-jdk/java/17",
