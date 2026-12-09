@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +56,7 @@ fun BotFatherMiniAppSheet(
 
     val backStack = remember { mutableStateListOf<BfRoute>(initialRoute) }
     val currentRoute = backStack.lastOrNull() ?: BfRoute.Home
+    val mainAppDrafts = rememberSaveableStateHolder()
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var showLearnMore by remember { mutableStateOf(false) }
@@ -76,7 +78,8 @@ fun BotFatherMiniAppSheet(
 
     fun popRoute() {
         if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
+            val removedRoute = backStack.removeAt(backStack.lastIndex)
+            if (removedRoute is BfRoute.MainAppEditor) mainAppDrafts.removeState(removedRoute.botId)
         } else {
             onDismiss()
         }
@@ -92,6 +95,9 @@ fun BotFatherMiniAppSheet(
         is BfRoute.ChooseCommandLanguage -> currentRoute.botId
         is BfRoute.EditCommand -> currentRoute.botId
         is BfRoute.MiniApps -> currentRoute.botId
+        is BfRoute.MenuButtonEditor -> currentRoute.botId
+        is BfRoute.MainAppEditor -> currentRoute.botId
+        is BfRoute.DirectLinkEditor -> currentRoute.botId
         is BfRoute.InternalAppBuilder -> currentRoute.botId
         is BfRoute.LaunchScreenEditor -> currentRoute.botId
         is BfRoute.BotSettings -> currentRoute.botId
@@ -334,11 +340,47 @@ fun BotFatherMiniAppSheet(
                                             bot = bot,
                                             onCreateInternalApp = { navigateTo(BfRoute.InternalAppBuilder(bot.id, null)) },
                                             onEditInternalApp = { shortName -> navigateTo(BfRoute.InternalAppBuilder(bot.id, shortName)) },
-                                            onOpenLaunchScreenEditor = { navigateTo(BfRoute.LaunchScreenEditor(bot.id)) },
+                                            onOpenMenuButton = { navigateTo(BfRoute.MenuButtonEditor(bot.id)) },
+                                            onOpenMainApp = { navigateTo(BfRoute.MainAppEditor(bot.id)) },
+                                            onOpenDirectLink = { linkId -> navigateTo(BfRoute.DirectLinkEditor(bot.id, linkId)) },
                                             onLaunchMiniApp = { botId, url ->
                                                 onDismiss()
                                                 onLaunchMiniApp(botId, url)
                                             }
+                                        )
+                                    }
+                                }
+
+                                is BfRoute.MenuButtonEditor -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        BfMenuButtonEditorScreen(
+                                            bot = bot,
+                                            onSaved = { if (backStack.lastOrNull() == route) popRoute() }
+                                        )
+                                    }
+                                }
+
+                                is BfRoute.MainAppEditor -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        mainAppDrafts.SaveableStateProvider(route.botId) {
+                                            BfMainAppEditorScreen(
+                                                bot = bot,
+                                                onOpenLaunchScreen = { navigateTo(BfRoute.LaunchScreenEditor(bot.id)) },
+                                                onSaved = { if (backStack.lastOrNull() == route) popRoute() }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is BfRoute.DirectLinkEditor -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        BfDirectLinkEditorScreen(
+                                            bot = bot,
+                                            linkId = route.linkId,
+                                            onSaved = { if (backStack.lastOrNull() == route) popRoute() }
                                         )
                                     }
                                 }
@@ -361,7 +403,10 @@ fun BotFatherMiniAppSheet(
                                 is BfRoute.LaunchScreenEditor -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
                                     if (bot != null) {
-                                        BfLaunchScreenEditorScreen(bot = bot, onSaved = { popRoute() })
+                                        BfLaunchScreenEditorScreen(
+                                            bot = bot,
+                                            onSaved = { if (backStack.lastOrNull() == route) popRoute() }
+                                        )
                                     }
                                 }
 

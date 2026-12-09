@@ -88,7 +88,7 @@ object AppDestinations {
     const val BROADCAST = "broadcast"
     const val BROADCAST_STREAM = "broadcast/{streamId}"
     const val BOT_DASHBOARD = "dashboard/{botId}"
-    const val MINI_APP = "mini_app/{botId}?url={url}"
+    const val MINI_APP = "mini_app/{botId}?url={url}&directLinkId={directLinkId}&sourceChatId={sourceChatId}"
     const val MY_PROFILE = "my_profile"
     const val PROFILE = "profile/{chatId}"
     const val GIFTS_MARKETPLACE = "gifts_marketplace?userId={userId}&userName={userName}"
@@ -123,7 +123,11 @@ object AppDestinations {
     fun call(chatId: String, isVideo: Boolean = false) = "call/$chatId?isVideo=$isVideo"
     fun sandbox(botId: String) = "sandbox/$botId"
     fun dashboard(botId: String) = "dashboard/$botId"
-    fun miniApp(botId: String, url: String) = "mini_app/${android.net.Uri.encode(botId)}?url=${android.net.Uri.encode(url)}"
+    fun miniApp(botId: String, url: String, directLinkId: String? = null, sourceChatId: String? = null) = buildString {
+        append("mini_app/${android.net.Uri.encode(botId)}?url=${android.net.Uri.encode(url)}")
+        directLinkId?.let { append("&directLinkId=${android.net.Uri.encode(it)}") }
+        sourceChatId?.let { append("&sourceChatId=${android.net.Uri.encode(it)}") }
+    }
     fun broadcast(streamId: String? = null) = if (streamId != null) "broadcast/$streamId" else "broadcast"
     fun profile(chatId: String) = "profile/$chatId"
     fun giftsMarketplace(userId: String? = null, userName: String? = null): String {
@@ -713,11 +717,23 @@ fun MainAppNavGraph(
             route = AppDestinations.MINI_APP,
             arguments = listOf(
                 navArgument("botId") { type = NavType.StringType },
-                navArgument("url") { type = NavType.StringType }
+                navArgument("url") { type = NavType.StringType },
+                navArgument("directLinkId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("sourceChatId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
             )
         ) { backStackEntry ->
             val botId = backStackEntry.arguments?.getString("botId").orEmpty()
             val url = backStackEntry.arguments?.getString("url")
+            val directLinkId = backStackEntry.arguments?.getString("directLinkId")
+            val sourceChatId = backStackEntry.arguments?.getString("sourceChatId") ?: botId
             if (!url.isNullOrBlank()) {
                 val activeAccount = viewModel.activeAccount.collectAsState().value
                 val context = androidx.compose.ui.platform.LocalContext.current
@@ -727,7 +743,8 @@ fun MainAppNavGraph(
                     initData = "bot_id=$botId",
                     botId = botId,
                     activeAccount = activeAccount,
-                    chatId = botId,
+                    chatId = sourceChatId,
+                    directLinkId = directLinkId,
                     onSendData = { payload ->
                         if (botId.isNotBlank()) {
                             viewModel.sendMessage(botId, activeAccount?.id ?: "", payload, null, null)
@@ -740,30 +757,13 @@ fun MainAppNavGraph(
                     },
                     onOpenTelegramLink = { rawLink ->
                         val normalized = rawLink.trim()
-                        val pathPart = normalized
-                            .removePrefix("https://t.me/")
-                            .removePrefix("http://t.me/")
-                            .removePrefix("https://telegram.me/")
-                            .removePrefix("/")
-                        val cleanPath = pathPart.substringBefore("?")
-                        val querySuffix = pathPart.substringAfter("?", "").let { if (it.isNotBlank()) "?$it" else "" }
-                        val slug = cleanPath.substringBefore("/").trim()
-                        val shortName = cleanPath.substringAfter("/", "").trim()
-                        val targetBot = com.example.ui.botapi.BotRegistry.getBot(slug)
-                        if (targetBot != null) {
-                            if (targetBot is com.example.ui.botapi.CustomBot && shortName.isNotBlank()) {
-                                val matchedApp = targetBot.webApps.firstOrNull { it.shortName.equals(shortName, ignoreCase = true) }
-                                if (matchedApp != null) {
-                                    navController.navigateSafe(AppDestinations.miniApp(targetBot.id, matchedApp.url + querySuffix))
-                                    return@WebAppScreen
-                                }
-                            }
-                            if (querySuffix.contains("startapp=", ignoreCase = true) && targetBot is com.example.ui.botapi.CustomBot) {
-                                val primaryUrl = targetBot.webApps.firstOrNull()?.url ?: targetBot.menuButtonUrl
-                                if (!primaryUrl.isNullOrBlank()) {
-                                    navController.navigateSafe(AppDestinations.miniApp(targetBot.id, primaryUrl + querySuffix))
-                                    return@WebAppScreen
-                                }
+                        val link = com.example.data.MiniAppLink.parse(normalized, allowRelative = true)
+                        val targetBot = link?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
+                        if (link != null && targetBot != null) {
+                            val target = (targetBot as? com.example.ui.botapi.CustomBot)?.let { link.resolve(it) }
+                            if (target != null) {
+                                navController.navigateSafe(AppDestinations.miniApp(targetBot.id, target.url, target.directLinkId, sourceChatId))
+                                return@WebAppScreen
                             }
                             viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
                             navController.popBackStack()
@@ -772,7 +772,7 @@ fun MainAppNavGraph(
                             val resolvedUri = if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
                                 normalized
                             } else {
-                                "https://t.me/$pathPart"
+                                "https://t.me/${normalized.trimStart('/')}"
                             }
                             runCatching {
                                 context.startActivity(

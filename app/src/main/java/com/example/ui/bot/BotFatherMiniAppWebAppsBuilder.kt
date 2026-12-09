@@ -1,432 +1,980 @@
 package com.example.ui.bot
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.ShoppingBag
-import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.DirectLinkItem
+import com.example.data.MiniAppConfig
+import com.example.data.MiniAppLaunchScreenConfig
+import com.example.data.MiniAppMainAppConfig
+import com.example.data.MiniAppMenuButtonConfig
+import com.example.data.isMiniAppLaunchUrl
+import com.example.data.miniAppDirectLinkPrefix
+import com.example.miniapp.MiniAppLaunchMode
+import com.example.miniapp.MiniAppThemeParams
 import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.BotWebApp
 import com.example.ui.botapi.CustomBot
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun BfMiniAppsScreen(
     bot: CustomBot,
     onCreateInternalApp: () -> Unit,
     onEditInternalApp: (String) -> Unit,
-    onOpenLaunchScreenEditor: () -> Unit,
+    onOpenMenuButton: () -> Unit,
+    onOpenMainApp: () -> Unit,
+    onOpenDirectLink: (String?) -> Unit,
     onLaunchMiniApp: (botId: String, url: String) -> Unit
 ) {
-    val context = LocalContext.current
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    var menuEnabled by remember(bot.id, bot.menuButtonUrl) { mutableStateOf(!bot.menuButtonUrl.isNullOrBlank()) }
-    var menuText by remember(bot.id, bot.menuButtonText) { mutableStateOf(bot.menuButtonText?.takeIf { it.isNotBlank() } ?: "Open") }
-    var menuUrl by remember(bot.id, bot.menuButtonUrl) { mutableStateOf(bot.menuButtonUrl.orEmpty()) }
-    var showExternalAppDialog by remember { mutableStateOf(false) }
+    val botsVersion by BotRegistry.botsVersion.collectAsStateWithLifecycle()
+    val config = remember(bot, botsVersion) { bot.readMiniAppConfig() }
+    val internalApps = remember(bot, botsVersion) { bot.webApps.filter { it.isInternal } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfSectionHeader("Menu Button")
-                BfCard {
-                    BfToggleRow(
-                        title = "Show Menu Button",
-                        subtitle = "Кнопка запуска Mini App слева от поля ввода",
-                        checked = menuEnabled,
-                        onCheckedChange = { enabled ->
-                            menuEnabled = enabled
-                            BotRegistry.updateCustomBot(bot.id) {
-                                if (!enabled) {
-                                    it.menuButtonUrl = null
-                                } else {
-                                    val fallback = menuUrl.ifBlank { bot.webApps.firstOrNull()?.url.orEmpty() }
-                                    menuUrl = fallback
-                                    it.menuButtonUrl = fallback.takeIf { u -> u.isNotBlank() }
-                                    it.menuButtonText = menuText.ifBlank { "Open" }
-                                }
-                            }
-                        }
-                    )
-                    if (menuEnabled) {
-                        BfDivider()
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            // Live Telegram Composer Preview
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFF0F151D),
-                                border = BorderStroke(0.75.dp, BfPalette.Border)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = BfPalette.Blue
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            MiniAppSquareOutlineIcon(size = 16.dp)
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = menuText.ifBlank { "Open" },
-                                                color = Color.White,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.sp,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Surface(
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = Color(0xFF1D2734)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text("Сообщение", color = BfPalette.TextSecondary, fontSize = 13.sp)
-                                            Icon(Icons.Filled.AttachFile, contentDescription = null, tint = BfPalette.TextSecondary, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Surface(shape = CircleShape, color = BfPalette.Blue, modifier = Modifier.size(34.dp)) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Filled.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                        }
-                                    }
-                                }
-                            }
-
-                            BfOutlinedField(
-                                value = menuText,
-                                onValueChange = { if (it.length <= 20) menuText = it },
-                                label = "Button Text",
-                                placeholder = "Open"
-                            )
-                            BfOutlinedField(
-                                value = menuUrl,
-                                onValueChange = { menuUrl = it },
-                                label = "App URL (internal:// или https://)",
-                                placeholder = "https://... или выберите внутренний Mini App"
-                            )
-                            if (bot.webApps.isNotEmpty()) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(bot.webApps, key = { it.shortName }) { app ->
-                                        FilterChip(
-                                            selected = menuUrl == app.url,
-                                            onClick = {
-                                                menuUrl = app.url
-                                                if (menuText == "Open" || menuText.isBlank()) {
-                                                    menuText = app.title.take(16)
-                                                }
-                                            },
-                                            label = { Text(app.title, maxLines = 1) }
-                                        )
-                                    }
-                                }
-                            }
-                            Button(
-                                onClick = {
-                                    val cleanUrl = menuUrl.trim()
-                                    val valid = InternalMiniAppTemplates.isInternalUrl(cleanUrl) ||
-                                        BotFatherProtocol.validateHttpsUrl(cleanUrl) != null
-                                    if (!valid) {
-                                        Toast.makeText(context, "Укажите https:// или internal:// адрес", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    BotRegistry.updateCustomBot(bot.id) {
-                                        it.menuButtonText = menuText.trim().ifBlank { "Open" }
-                                        it.menuButtonUrl = cleanUrl
-                                    }
-                                    Toast.makeText(context, "Кнопка меню сохранена", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.fillMaxWidth().height(44.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                            ) {
-                                Text("Save Menu Button", color = Color.White)
-                            }
-                        }
-                    }
-                }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Filled.Apps, null, Modifier.size(56.dp), tint = BfPalette.BlueLight)
+                Text("Mini Apps", color = BfPalette.TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             }
         }
-
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfSectionHeader("Main App")
-                BfCard {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("Launch Mode", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                "COMPACT" to "Compact",
-                                "FULLSIZE" to "Fullsize",
-                                "FULLSCREEN" to "Fullscreen"
-                            ).forEach { (modeKey, modeLabel) ->
-                                val selected = ext.mainAppMode == modeKey
-                                Surface(
-                                    onClick = {
-                                        BotRegistry.updateCustomBot(bot.id) {
-                                            it.writeExtendedConfig(ext.copy(mainAppMode = modeKey))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) BfPalette.Blue.copy(alpha = 0.22f) else BfPalette.InputBg,
-                                    border = BorderStroke(1.dp, if (selected) BfPalette.Blue else BfPalette.Border)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(width = 30.dp, height = 42.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color(0xFF0E141C))
-                                                .border(1.dp, if (selected) BfPalette.BlueLight else Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp)),
-                                            contentAlignment = Alignment.BottomCenter
-                                        ) {
-                                            val hFrac = when (modeKey) {
-                                                "COMPACT" -> 0.55f
-                                                "FULLSIZE" -> 0.85f
-                                                else -> 1f
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height((42 * hFrac).dp)
-                                                    .background(if (selected) BfPalette.Blue.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.14f))
-                                            )
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            text = modeLabel,
-                                            color = if (selected) BfPalette.BlueLight else BfPalette.TextPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    BfDivider()
-                    BfNavigationRow(
-                        icon = Icons.Filled.Palette,
-                        iconTint = BfPalette.Purple,
-                        title = "Launch Screen",
-                        subtitle = "Цвета Light/Dark и иконка загрузки",
-                        onClick = onOpenLaunchScreenEditor
-                    )
-                    BfDivider()
-                    BfToggleRow(
-                        title = "Same-Origin Restriction",
-                        subtitle = "Ограничить переходы внешним origin внутри WebView",
-                        checked = ext.sameOriginRestriction,
-                        onCheckedChange = { checked ->
-                            BotRegistry.updateCustomBot(bot.id) {
-                                it.writeExtendedConfig(ext.copy(sameOriginRestriction = checked))
-                            }
-                        }
-                    )
-                }
+            BfCard {
+                BfNavigationRow(
+                    title = "Menu Button",
+                    trailingText = if (config.menuButton.enabled) "Enabled" else "Disabled",
+                    onClick = onOpenMenuButton
+                )
+                BfDivider()
+                BfNavigationRow(
+                    title = "Main App",
+                    trailingText = if (config.mainApp.enabled) "Enabled" else "Disabled",
+                    onClick = onOpenMainApp
+                )
             }
         }
-
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BfCard {
+                BfToggleRow(
+                    title = "Same-Origin Restriction",
+                    subtitle = "Only the Mini App’s origin can access its SDK and user data.",
+                    checked = config.sameOriginRestriction,
+                    onCheckedChange = { checked ->
+                        updateMiniAppConfig(bot.id) { it.copy(sameOriginRestriction = checked) }
+                    }
+                )
+            }
+        }
+        item {
+            MiniAppHeading("Direct Links")
+            BfCard {
+                BfNavigationRow(
+                    icon = Icons.Filled.AddCircleOutline,
+                    title = "Create Direct Link",
+                    titleColor = BfPalette.BlueLight,
+                    onClick = { onOpenDirectLink(null) }
+                )
+            }
+        }
+        items(config.directLinks, key = { it.id }) { link ->
+            BfDirectLinkRow(
+                link = link,
+                botId = bot.id,
+                onEdit = { onOpenDirectLink(link.id) },
+                onDelete = {
+                    updateMiniAppConfig(bot.id) { current ->
+                        current.copy(directLinks = current.directLinks.filterNot { it.id == link.id })
+                    }
+                }
+            )
+        }
+        item {
+            MiniAppHeading("Внутренние Mini Apps")
+            Button(
+                onClick = onCreateInternalApp,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bf_create_internal_miniapp_btn"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
+            ) {
+                Text("Создать внутренний Mini App", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        items(internalApps, key = { "internal:${it.shortName}" }) { app ->
+            BfCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BfSectionHeader("Внутренние Mini Apps (${bot.webApps.size})")
-                    Text(
-                        text = "+ Внешний URL",
-                        color = BfPalette.TextSecondary,
-                        fontSize = 13.sp,
-                        modifier = Modifier.clickable { showExternalAppDialog = true }
-                    )
-                }
-
-                Button(
-                    onClick = onCreateInternalApp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("bf_create_internal_miniapp_btn"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Создать внутренний Mini App", color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-
-                if (bot.webApps.isNotEmpty()) {
-                    BfCard {
-                        bot.webApps.forEachIndexed { idx, app ->
-                            if (idx > 0) BfDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onEditInternalApp(app.shortName) }
-                                ) {
-                                    Text(app.title, color = BfPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    Text(
-                                        text = "t.me/${bot.id}/${app.shortName}" + if (app.isInternal) " • ${app.templateId}" else " • HTTPS",
-                                        color = BfPalette.TextSecondary,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(onClick = { onLaunchMiniApp(bot.id, app.url) }) {
-                                    Icon(Icons.Filled.OpenInNew, contentDescription = "Открыть", tint = BfPalette.BlueLight)
-                                }
-                                IconButton(onClick = { onEditInternalApp(app.shortName) }) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "Редактировать", tint = BfPalette.TextSecondary)
-                                }
-                                IconButton(onClick = {
-                                    BotRegistry.updateCustomBot(bot.id) { target ->
-                                        target.webApps.removeAll { it.shortName == app.shortName }
-                                        if (target.menuButtonUrl == app.url) {
-                                            target.menuButtonUrl = null
-                                        }
-                                    }
-                                }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Удалить", tint = BfPalette.Red)
-                                }
-                            }
+                    Column(Modifier.weight(1f).clickable { onEditInternalApp(app.shortName) }.padding(vertical = 10.dp)) {
+                        Text(
+                            app.title,
+                            color = BfPalette.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "t.me/${bot.id}/${app.shortName} • ${app.templateId}",
+                            color = BfPalette.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onLaunchMiniApp(bot.id, app.url) }) {
+                        Icon(Icons.Filled.OpenInNew, "Открыть", tint = BfPalette.BlueLight)
+                    }
+                    IconButton(onClick = { onEditInternalApp(app.shortName) }) {
+                        Icon(Icons.Filled.Edit, "Редактировать", tint = BfPalette.TextSecondary)
+                    }
+                    IconButton(onClick = {
+                        BotRegistry.updateCustomBot(bot.id) { target ->
+                            val current = target.readMiniAppConfig()
+                            target.webApps.removeAll { it.shortName == app.shortName }
+                            target.writeMiniAppConfig(
+                                current.copy(
+                                    menuButton = if (current.menuButton.url == app.url) {
+                                        MiniAppMenuButtonConfig()
+                                    } else current.menuButton,
+                                    mainApp = if (current.mainApp.url == app.url) {
+                                        current.mainApp.copy(enabled = false, url = "")
+                                    } else current.mainApp,
+                                    directLinks = current.directLinks.filterNot { it.targetUrl == app.url }
+                                )
+                            )
                         }
+                    }) {
+                        Icon(Icons.Filled.Delete, "Удалить", tint = BfPalette.Red)
                     }
                 }
             }
         }
     }
+}
 
-    if (showExternalAppDialog) {
-        var title by remember { mutableStateOf("") }
-        var shortName by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("https://") }
-        AlertDialog(
-            onDismissRequest = { showExternalAppDialog = false },
-            containerColor = BfPalette.Card,
-            title = { Text("Add External Web App", color = BfPalette.TextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BfOutlinedField(value = title, onValueChange = { title = it }, label = "Title")
-                    BfOutlinedField(value = shortName, onValueChange = { shortName = it }, label = "Short Name (a-z, 0-9)")
-                    BfOutlinedField(value = url, onValueChange = { url = it }, label = "HTTPS URL")
+@Composable
+private fun BfDirectLinkRow(link: DirectLinkItem, botId: String, onEdit: () -> Unit, onDelete: () -> Unit) {
+    val context = LocalContext.current
+    val shareUrl = link.shareUrl(botId)
+    var menuOpen by remember { mutableStateOf(false) }
+    BfCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(BfPalette.HeaderPill),
+                contentAlignment = Alignment.Center
+            ) {
+                if (link.coverMediaUri == null) {
+                    MiniAppSquareOutlineIcon(tint = BfPalette.BlueLight, size = 20.dp)
+                } else {
+                    AsyncImage(link.coverMediaUri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val cleanUrl = BotFatherProtocol.validateHttpsUrl(url)
-                    val cleanShort = shortName.trim().lowercase()
-                    if (title.isBlank() || !BotFatherProtocol.validateShortName(cleanShort) || cleanUrl == null) {
-                        Toast.makeText(context, "Проверьте название, short name и HTTPS URL", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    BotRegistry.updateCustomBot(bot.id) { target ->
-                        target.webApps.removeAll { it.shortName.equals(cleanShort, ignoreCase = true) }
-                        target.webApps.add(BotWebApp(shortName = cleanShort, title = title.trim(), url = cleanUrl, isInternal = false))
-                    }
-                    showExternalAppDialog = false
-                }) {
-                    Text("Save", color = BfPalette.BlueLight)
+            }
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(
+                    link.title,
+                    color = BfPalette.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    shareUrl.removePrefix("https://"),
+                    color = BfPalette.TextSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreHoriz, "Direct Link options", tint = BfPalette.TextSecondary)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExternalAppDialog = false }) { Text("Cancel") }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    containerColor = BfPalette.HeaderPill
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Copy Link", color = BfPalette.TextPrimary) },
+                        leadingIcon = { Icon(Icons.Filled.ContentCopy, null, tint = BfPalette.TextPrimary) },
+                        onClick = {
+                            menuOpen = false
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText(link.title, shareUrl))
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Edit", color = BfPalette.TextPrimary) },
+                        leadingIcon = { Icon(Icons.Filled.Edit, null, tint = BfPalette.TextPrimary) },
+                        onClick = {
+                            menuOpen = false
+                            onEdit()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = BfPalette.Red) },
+                        leadingIcon = { Icon(Icons.Filled.Delete, null, tint = BfPalette.Red) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BfMenuButtonEditorScreen(bot: CustomBot, onSaved: () -> Unit) {
+    val context = LocalContext.current
+    val settings = bot.readMiniAppConfig().menuButton
+    var url by rememberSaveable(bot.id) { mutableStateOf(settings.url) }
+    var title by rememberSaveable(bot.id) { mutableStateOf(settings.title) }
+    val apps = bot.webApps.filter { it.isInternal }
+
+    MiniAppEditor("Menu Button", onSave = {
+        val savedUrl = settingsUrl(bot, url)
+        if (savedUrl == null) {
+            Toast.makeText(context, "Enter a valid HTTPS URL or select an internal Mini App.", Toast.LENGTH_SHORT).show()
+        } else {
+            updateMiniAppConfig(bot.id) {
+                it.copy(
+                    menuButton = MiniAppMenuButtonConfig(
+                        enabled = savedUrl.isNotEmpty(),
+                        title = title.trim().ifBlank { "Open" },
+                        url = savedUrl
+                    )
+                )
+            }
+            onSaved()
+        }
+    }) {
+        BfCard {
+            Box(Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(BfPalette.HeaderPill).padding(10.dp)) {
+                Row(
+                    modifier = Modifier.clip(CircleShape).background(BfPalette.Blue).padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MiniAppSquareOutlineIcon()
+                    Text(
+                        title.ifBlank { "Open" },
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            BfDivider()
+            MiniAppField(url, { url = it }, "Enter URL", keyboardType = KeyboardType.Uri)
+            BfDivider()
+            MiniAppField(title, { title = it }, "Enter Title")
+        }
+        if (apps.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(apps, key = { it.shortName }) { app ->
+                    FilterChip(selected = url == app.url, onClick = { url = app.url }, label = { Text(app.title) })
+                }
+            }
+        }
+        if (settings.enabled) MiniAppHint("Clear the URL and save to disable the Menu Button.")
+    }
+}
+
+@Composable
+fun BfMainAppEditorScreen(bot: CustomBot, onOpenLaunchScreen: () -> Unit, onSaved: () -> Unit) {
+    val context = LocalContext.current
+    val settings = bot.readMiniAppConfig().mainApp
+    var url by rememberSaveable(bot.id) { mutableStateOf(settings.url) }
+    var launchMode by rememberSaveable(bot.id) { mutableStateOf(settings.launchMode) }
+
+    MiniAppEditor("Main App", onSave = {
+        val savedUrl = settingsUrl(bot, url)
+        if (savedUrl == null) {
+            Toast.makeText(context, "Enter a valid HTTPS URL or select an internal Mini App.", Toast.LENGTH_SHORT).show()
+        } else {
+            updateMiniAppConfig(bot.id) {
+                it.copy(mainApp = MiniAppMainAppConfig(enabled = savedUrl.isNotEmpty(), url = savedUrl, launchMode = launchMode))
+            }
+            onSaved()
+        }
+    }) {
+        BfCard { MiniAppField(url, { url = it }, "Enter URL", keyboardType = KeyboardType.Uri) }
+        if (settings.enabled) MiniAppHint("Clear the URL and save to disable the Main App.")
+        val apps = bot.webApps.filter { it.isInternal }
+        if (apps.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(apps, key = { it.shortName }) { app ->
+                    FilterChip(selected = url == app.url, onClick = { url = app.url }, label = { Text(app.title) })
+                }
+            }
+        }
+        MiniAppHeading("Launch Mode")
+        BfCard {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                MiniAppLaunchMode.entries.forEach { mode ->
+                    LaunchModeTile(mode, launchMode == mode, Modifier.weight(1f)) { launchMode = mode }
+                }
+            }
+        }
+        BfCard { BfNavigationRow(title = "Launch Screen", onClick = onOpenLaunchScreen) }
+    }
+}
+
+@Composable
+private fun LaunchModeTile(mode: MiniAppLaunchMode, selected: Boolean, modifier: Modifier, onSelect: () -> Unit) {
+    val label = when (mode) {
+        MiniAppLaunchMode.COMPACT -> "Compact"
+        MiniAppLaunchMode.FULLSIZE -> "Fullsize"
+        MiniAppLaunchMode.FULLSCREEN -> "Fullscreen"
+    }
+    val frame = RoundedCornerShape(10.dp)
+    val fill = if (selected) BfPalette.Blue else BfPalette.BlueLight.copy(alpha = 0.24f)
+    Column(
+        modifier = modifier.clip(RoundedCornerShape(10.dp))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(width = 48.dp, height = 82.dp).clip(frame)
+                .border(1.5.dp, fill, frame),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            when (mode) {
+                MiniAppLaunchMode.COMPACT -> Box(
+                    Modifier.padding(3.dp).fillMaxWidth().height(49.dp).clip(RoundedCornerShape(6.dp)).background(fill)
+                )
+                MiniAppLaunchMode.FULLSIZE -> Column(Modifier.fillMaxSize().padding(3.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        null,
+                        Modifier.padding(start = 2.dp).size(10.dp),
+                        tint = BfPalette.TextSecondary
+                    )
+                    Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(fill))
+                }
+                MiniAppLaunchMode.FULLSCREEN -> Box(Modifier.fillMaxSize().background(fill)) {
+                    Box(Modifier.padding(6.dp).size(width = 10.dp, height = 4.dp).clip(CircleShape).background(Color.White))
+                }
+            }
+        }
+        Text(
+            label,
+            modifier = Modifier.clip(CircleShape).background(if (selected) BfPalette.Blue else Color.Transparent)
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            color = if (selected) Color.White else BfPalette.TextSecondary,
+            fontSize = 12.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun BfLaunchScreenEditorScreen(bot: CustomBot, onSaved: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings = bot.readMiniAppConfig().launchScreen
+    var darkMode by rememberSaveable(bot.id) { mutableStateOf(false) }
+    var lightBg by rememberSaveable(bot.id) { mutableStateOf(settings.lightBgColor) }
+    var lightHeader by rememberSaveable(bot.id) { mutableStateOf(settings.lightHeaderColor) }
+    var darkBg by rememberSaveable(bot.id) { mutableStateOf(settings.darkBgColor) }
+    var darkHeader by rememberSaveable(bot.id) { mutableStateOf(settings.darkHeaderColor) }
+    var splashIcon by rememberSaveable(bot.id) { mutableStateOf(settings.splashIconUri) }
+    var colorField by rememberSaveable(bot.id) { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { splashIcon = it.toString() }
+    }
+
+    val background = if (darkMode) darkBg else lightBg
+    val header = if (darkMode) darkHeader else lightHeader
+    val defaultTheme = remember(darkMode) { MiniAppThemeParams.create(isDark = darkMode) }
+    val defaultBackground = parsePreviewColor(defaultTheme.bgColor, Color.White)
+    val defaultHeader = parsePreviewColor(defaultTheme.headerBgColor, defaultBackground)
+    MiniAppEditor("Launch Screen", saving = saving, onSave = {
+        val previewUri = splashIcon
+        val draft = MiniAppLaunchScreenConfig(lightBg, lightHeader, darkBg, darkHeader, previewUri)
+        saving = true
+        scope.launch {
+            try {
+                val uri = storePickedMedia(context, previewUri, settings.splashIconUri)
+                updateMiniAppConfig(bot.id) { it.copy(launchScreen = draft.copy(splashIconUri = uri)) }
+                onSaved()
+            } catch (_: IOException) {
+                Toast.makeText(context, "Could not save the splash icon.", Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
+            }
+        }
+    }) {
+        BfCard {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !darkMode, onClick = { darkMode = false }, label = { Text("Light Mode") })
+                    FilterChip(selected = darkMode, onClick = { darkMode = true }, label = { Text("Dark Mode") })
+                }
+                Column(
+                    modifier = Modifier.widthIn(max = 156.dp).fillMaxWidth().aspectRatio(0.62f)
+                        .clip(RoundedCornerShape(12.dp)).background(parsePreviewColor(background, defaultBackground))
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().height(28.dp).background(parsePreviewColor(header, defaultHeader))
+                    )
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        if (splashIcon == null) {
+                            Icon(
+                                Icons.Filled.SmartToy,
+                                null,
+                                Modifier.size(58.dp),
+                                tint = (if (darkMode) Color.White else Color.Black).copy(alpha = 0.28f)
+                            )
+                        } else {
+                            AsyncImage(splashIcon, "Splash icon", Modifier.size(72.dp), contentScale = ContentScale.Fit)
+                        }
+                    }
+                }
+                MiniAppMediaButton("Set Splash Icon") { picker.launch(arrayOf("image/*")) }
+                if (splashIcon != null) {
+                    TextButton(onClick = { splashIcon = null }) {
+                        Text("Remove Splash Icon", color = BfPalette.TextSecondary)
+                    }
+                }
+            }
+            BfDivider()
+            BfNavigationRow(title = "Background color", trailingText = background ?: "Default", onClick = {
+                colorField = "Background color"
+            })
+            BfDivider()
+            BfNavigationRow(title = "Header color", trailingText = header ?: "Default", onClick = {
+                colorField = "Header color"
+            })
+            BfDivider()
+            BfNavigationRow(title = "Reset colors to default", titleColor = BfPalette.Red, onClick = {
+                if (darkMode) {
+                    darkBg = null
+                    darkHeader = null
+                } else {
+                    lightBg = null
+                    lightHeader = null
+                }
+            })
+        }
+    }
+
+    colorField?.let { field ->
+        val isBackground = field == "Background color"
+        ColorPickerDialog(
+            initial = if (isBackground) parsePreviewColor(background, defaultBackground) else parsePreviewColor(header, defaultHeader),
+            onDismiss = { colorField = null },
+            onSelect = { selected ->
+                when {
+                    darkMode && isBackground -> darkBg = selected
+                    darkMode -> darkHeader = selected
+                    isBackground -> lightBg = selected
+                    else -> lightHeader = selected
+                }
+                colorField = null
             }
         )
+    }
+}
+
+@Composable
+private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
+    val initialHsv = remember(initial) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initial.toArgb(), it) }
+    }
+    var custom by rememberSaveable { mutableStateOf(false) }
+    var hue by rememberSaveable { mutableStateOf(initialHsv[0]) }
+    var saturation by rememberSaveable { mutableStateOf(initialHsv[1]) }
+    var value by rememberSaveable { mutableStateOf(initialHsv[2]) }
+    val selected = Color.hsv(hue, saturation, value)
+    val hex = String.format(Locale.ROOT, "#%06X", selected.toArgb() and 0xFFFFFF)
+    val rainbow = listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BfPalette.Card,
+        title = { Text("Выберите цвет", color = BfPalette.TextPrimary) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (custom) {
+                    HsvSlider("Тон", hue, 0f..360f, rainbow) { hue = it }
+                    HsvSlider(
+                        "Насыщенность", saturation, 0f..1f,
+                        listOf(Color.hsv(hue, 0f, value), Color.hsv(hue, 1f, value))
+                    ) { saturation = it }
+                    HsvSlider(
+                        "Значение", value, 0f..1f, listOf(Color.Black, Color.hsv(hue, saturation, 1f))
+                    ) { value = it }
+                } else {
+                    val suggestions = listOf(Color.Red, Color.Cyan, Color.Blue, Color.Green, Color.Magenta, Color.Yellow, Color.Black, Color.White)
+                    suggestions.chunked(4).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { color ->
+                                val shape = RoundedCornerShape(7.dp)
+                                val colorHex = String.format(Locale.ROOT, "#%06X", color.toArgb() and 0xFFFFFF)
+                                Box(
+                                    Modifier.weight(1f).aspectRatio(1f).clip(shape)
+                                        .border(if (color == selected) 2.dp else 1.dp, BfPalette.TextSecondary, shape)
+                                        .semantics { contentDescription = colorHex }
+                                        .selectable(selected = color == selected, role = Role.RadioButton) {
+                                            val hsv = FloatArray(3)
+                                            android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+                                            hue = hsv[0]
+                                            saturation = hsv[1]
+                                            value = hsv[2]
+                                        }
+                                        .padding(5.dp).background(color, RoundedCornerShape(3.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Выбранный цвет", color = BfPalette.TextPrimary, fontWeight = FontWeight.Medium)
+                        Text(hex, color = BfPalette.TextSecondary, fontSize = 13.sp)
+                    }
+                    val shape = RoundedCornerShape(6.dp)
+                    Box(Modifier.size(42.dp).clip(shape).background(selected).border(1.dp, BfPalette.TextSecondary, shape))
+                }
+                TextButton(onClick = { custom = !custom }) {
+                    Text(if (custom) "Предложения" else "Свой вариант", color = BfPalette.BlueLight)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена", color = BfPalette.TextSecondary) }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelect(hex) }) { Text("Установить", color = BfPalette.BlueLight) }
+        }
+    )
+}
+
+@Composable
+private fun HsvSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    gradient: List<Color>,
+    onValueChange: (Float) -> Unit
+) {
+    Text(label, color = BfPalette.TextPrimary)
+    Box(Modifier.fillMaxWidth().height(45.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 5.dp).height(23.dp)
+                .background(Brush.horizontalGradient(gradient), RoundedCornerShape(5.dp))
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = BfPalette.BlueLight,
+                activeTrackColor = Color.Transparent,
+                inactiveTrackColor = Color.Transparent
+            ),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }
+        )
+    }
+}
+
+@Composable
+fun BfDirectLinkEditorScreen(bot: CustomBot, linkId: String?, onSaved: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val existing = bot.readMiniAppConfig().directLinks.firstOrNull { it.id == linkId }
+    var url by rememberSaveable(bot.id, linkId) { mutableStateOf(existing?.targetUrl.orEmpty()) }
+    var title by rememberSaveable(bot.id, linkId) { mutableStateOf(existing?.title.orEmpty()) }
+    var description by rememberSaveable(bot.id, linkId) { mutableStateOf(existing?.description.orEmpty()) }
+    var slug by rememberSaveable(bot.id, linkId) { mutableStateOf(existing?.slug.orEmpty()) }
+    var cover by rememberSaveable(bot.id, linkId) { mutableStateOf(existing?.coverMediaUri) }
+    var saving by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { cover = it.toString() }
+    }
+    val prefix = miniAppDirectLinkPrefix(bot.id).removePrefix("https://")
+
+    MiniAppEditor("Direct Link", if (linkId == null) "Create" else "Save", saving = saving, onSave = save@{
+        val savedUrl = settingsUrl(bot, url).orEmpty()
+        val savedSlug = slug.trim().lowercase(Locale.ROOT)
+        if (savedUrl.isEmpty() || title.isBlank() || !BotFatherProtocol.validateShortName(savedSlug)) {
+            Toast.makeText(context, "Enter a valid URL and title. Use 3–30 letters, digits or underscores for the link.", Toast.LENGTH_LONG).show()
+            return@save
+        }
+        val draft = DirectLinkItem(
+            id = linkId ?: UUID.randomUUID().toString(),
+            slug = savedSlug,
+            targetUrl = savedUrl,
+            title = title.trim(),
+            description = description.trim(),
+            coverMediaUri = cover
+        )
+        saving = true
+        scope.launch {
+            try {
+                val uri = storePickedMedia(context, draft.coverMediaUri, existing?.coverMediaUri)
+                val item = draft.copy(coverMediaUri = uri)
+                var error: String? = "The bot is unavailable."
+                BotRegistry.updateCustomBot(bot.id) { target ->
+                    val config = target.readMiniAppConfig()
+                    val index = config.directLinks.indexOfFirst { it.id == item.id }
+                    val duplicate = config.directLinks.any { it.id != item.id && it.slug.equals(item.slug, ignoreCase = true) } ||
+                        target.webApps.any { it.isInternal && it.shortName.equals(item.slug, ignoreCase = true) }
+                    when {
+                        duplicate -> error = "This link is already in use."
+                        linkId != null && index == -1 -> error = "This link has been deleted."
+                        else -> {
+                            val links = config.directLinks.toMutableList()
+                            if (index == -1) links.add(item) else links[index] = item
+                            target.writeMiniAppConfig(config.copy(directLinks = links))
+                            error = null
+                        }
+                    }
+                }
+                if (error == null) {
+                    onSaved()
+                } else {
+                    if (uri != null && uri != draft.coverMediaUri) Uri.parse(uri).path?.let { File(it).delete() }
+                    Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                }
+            } catch (_: IOException) {
+                Toast.makeText(context, "Could not save the cover.", Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
+            }
+        }
+    }) {
+        BfCard { MiniAppField(url, { url = it }, "Enter URL", keyboardType = KeyboardType.Uri) }
+        MiniAppHeading("Metadata")
+        BfCard {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = BfPalette.HeaderPill
+                ) {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        Box(Modifier.width(3.dp).fillMaxHeight().background(BfPalette.BlueLight))
+                        Column(
+                            modifier = Modifier.weight(1f).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            DirectLinkCover(cover) { picker.launch(arrayOf("image/*")) }
+                            Text(title.ifBlank { "Title" }, color = BfPalette.TextPrimary, fontWeight = FontWeight.Bold)
+                            Text(description.ifBlank { "Description" }, color = BfPalette.TextPrimary)
+                        }
+                    }
+                }
+                MiniAppMediaButton("Set Photo or GIF") { picker.launch(arrayOf("image/*")) }
+                if (cover != null) {
+                    TextButton(onClick = { cover = null }) { Text("Remove Cover", color = BfPalette.TextSecondary) }
+                }
+            }
+            BfDivider()
+            MiniAppField(title, { title = it }, "Title")
+            BfDivider()
+            MiniAppField(description, { description = it }, "Description", singleLine = false)
+        }
+        BfCard {
+            BoxWithConstraints {
+                val prefixWidth = maxWidth * 0.7f
+                MiniAppField(
+                    value = slug,
+                    onChange = { slug = it },
+                    placeholder = "directlink",
+                    prefix = {
+                        Text(prefix, Modifier.widthIn(max = prefixWidth), color = BfPalette.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectLinkCover(cover: String?, onPick: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).clickable(
+            onClickLabel = "Set Photo or GIF", onClick = onPick
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (cover == null) {
+            val outline = BfPalette.BlueLight
+            Canvas(Modifier.fillMaxSize()) {
+                val inset = 1.dp.toPx()
+                drawRoundRect(
+                    color = outline,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - 2 * inset, size.height - 2 * inset),
+                    cornerRadius = CornerRadius(6.dp.toPx()),
+                    style = Stroke(width = inset, pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx())))
+                )
+            }
+            Icon(Icons.Filled.AddAPhoto, null, Modifier.size(30.dp), tint = outline)
+        } else {
+            AsyncImage(cover, "Cover", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+@Composable
+private fun MiniAppEditor(
+    title: String,
+    action: String = "Save",
+    saving: Boolean = false,
+    onSave: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            MiniAppHeading(title)
+            content()
+        }
+        Surface(color = BfPalette.Card) {
+            Button(
+                onClick = onSave,
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).height(49.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue, contentColor = Color.White)
+            ) {
+                Text(if (saving) "Saving…" else action, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniAppHeading(title: String) {
+    Text(
+        title, Modifier.padding(start = 12.dp, bottom = 6.dp),
+        color = BfPalette.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold
+    )
+}
+
+@Composable
+private fun MiniAppHint(text: String) {
+    Text(text, Modifier.padding(horizontal = 12.dp), color = BfPalette.TextSecondary, fontSize = 13.sp)
+}
+
+@Composable
+private fun MiniAppField(
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
+    prefix: @Composable (() -> Unit)? = null
+) {
+    TextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { contentDescription = placeholder },
+        placeholder = { Text(placeholder, color = BfPalette.TextSecondary) },
+        prefix = prefix,
+        singleLine = singleLine,
+        maxLines = if (singleLine) 1 else 4,
+        textStyle = TextStyle(fontSize = 15.sp),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        colors = TextFieldDefaults.colors(
+            focusedTextColor = BfPalette.TextPrimary,
+            unfocusedTextColor = BfPalette.TextPrimary,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            cursorColor = BfPalette.BlueLight
+        )
+    )
+}
+
+@Composable
+private fun MiniAppMediaButton(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(containerColor = BfPalette.HeaderPill, contentColor = BfPalette.TextPrimary)
+    ) {
+        Icon(Icons.Filled.AddAPhoto, null, Modifier.size(17.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(label)
+    }
+}
+
+private fun settingsUrl(bot: CustomBot, input: String): String? {
+    val url = input.trim()
+    return when {
+        url.isEmpty() -> url
+        InternalMiniAppTemplates.isInternalUrl(url) ->
+            bot.webApps.firstOrNull { it.isInternal && it.url.equals(url, ignoreCase = true) }?.url
+        else -> BotFatherProtocol.validateHttpsUrl(url)?.takeIf(::isMiniAppLaunchUrl)
+    }
+}
+
+private fun updateMiniAppConfig(botId: String, transform: (MiniAppConfig) -> MiniAppConfig) {
+    BotRegistry.updateCustomBot(botId) { bot -> bot.writeMiniAppConfig(transform(bot.readMiniAppConfig())) }
+}
+
+private fun parsePreviewColor(hex: String?, fallback: Color): Color =
+    hex?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: fallback
+
+private suspend fun storePickedMedia(context: Context, source: String?, previous: String?): String? {
+    if (source == null || source == previous) return source
+    val uri = Uri.parse(source)
+    if (uri.scheme != "content") return source
+    return withContext(Dispatchers.IO) {
+        val folder = File(context.filesDir, "mini_app_media")
+        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("Could not create media directory")
+        val copy = File.createTempFile("mini_app_", null, folder)
+        try {
+            val image = context.contentResolver.openInputStream(uri) ?: throw IOException("Image could not be opened")
+            image.use { input -> copy.outputStream().use { output -> input.copyTo(output) } }
+            Uri.fromFile(copy).toString()
+        } catch (e: SecurityException) {
+            copy.delete()
+            throw IOException("Could not access the selected image", e)
+        } catch (e: IOException) {
+            copy.delete()
+            throw e
+        }
     }
 }
 
@@ -580,6 +1128,10 @@ fun BfInternalAppBuilderScreen(
                 Toast.makeText(context, "Укажите название и short name (от 3 символов a-z0-9_)", Toast.LENGTH_SHORT).show()
                 return null
             }
+            if (bot.readMiniAppConfig().directLinks.any { it.slug.equals(cleanShort, ignoreCase = true) }) {
+                Toast.makeText(context, "Этот short name используется в Direct Links", Toast.LENGTH_SHORT).show()
+                return null
+            }
             val internalUrl = InternalMiniAppTemplates.internalUrl(bot.id, cleanShort)
             val generatedHtml = InternalMiniAppTemplates.buildTemplateHtml(
                 templateId = templateId,
@@ -611,18 +1163,33 @@ fun BfInternalAppBuilderScreen(
                 ctaText = ctaText.trim().ifBlank { "Отправить" }
             )
             BotRegistry.updateCustomBot(bot.id) { target ->
+                val config = target.readMiniAppConfig()
                 target.webApps.removeAll {
                     it.shortName.equals(cleanShort, ignoreCase = true) ||
                         (existingShortName != null && it.shortName.equals(existingShortName, ignoreCase = true))
                 }
                 target.webApps.add(newApp)
-                if (bindAsMenuButton) {
-                    target.menuButtonText = newApp.title.take(16)
-                    target.menuButtonUrl = newApp.url
+                val menuButton = when {
+                    bindAsMenuButton -> MiniAppMenuButtonConfig(enabled = true, title = newApp.title.take(16), url = newApp.url)
+                    existing != null && config.menuButton.url == existing.url -> config.menuButton.copy(enabled = false, url = "")
+                    else -> config.menuButton
                 }
                 target.miniAppUrl = newApp.url
                 target.miniAppTitle = newApp.title
                 target.miniAppShortName = newApp.shortName
+                val mainApp = if (!config.mainApp.enabled || config.mainApp.url == existing?.url) {
+                    MiniAppMainAppConfig(enabled = true, url = newApp.url, launchMode = MiniAppLaunchMode.fromRaw(launchMode))
+                } else {
+                    config.mainApp
+                }
+                val directLinks = if (existing != null && existing.url != newApp.url) {
+                    config.directLinks.map { link ->
+                        if (link.targetUrl == existing.url) link.copy(targetUrl = newApp.url) else link
+                    }
+                } else {
+                    config.directLinks
+                }
+                target.writeMiniAppConfig(config.copy(menuButton = menuButton, mainApp = mainApp, directLinks = directLinks))
             }
             return newApp
         }
@@ -650,133 +1217,6 @@ fun BfInternalAppBuilderScreen(
             ) {
                 Text("Запустить", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
-        }
-    }
-}
-
-@Composable
-fun BfLaunchScreenEditorScreen(
-    bot: CustomBot,
-    onSaved: () -> Unit
-) {
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    var lightBg by remember { mutableStateOf(ext.launchScreen.lightBgColorHex) }
-    var darkBg by remember { mutableStateOf(ext.launchScreen.darkBgColorHex) }
-    var splashIcon by remember { mutableStateOf(ext.launchScreen.splashIconId) }
-
-    val lightSwatches = listOf("#FFFFFF", "#F4F6F9", "#EAF4FF", "#FFF7ED")
-    val darkSwatches = listOf("#17212B", "#141A23", "#1E1B2E", "#0F172A")
-    val icons = listOf(
-        "sparkles" to Icons.Filled.AutoAwesome,
-        "rocket" to Icons.Filled.RocketLaunch,
-        "bolt" to Icons.Filled.Bolt,
-        "shop" to Icons.Filled.ShoppingBag,
-        "game" to Icons.Filled.SportsEsports,
-        "code" to Icons.Filled.Code
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        BfSectionHeader("Launch Screen Customization")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            listOf("Light" to lightBg, "Dark" to darkBg).forEach { (label, hex) ->
-                val bg = Color(android.graphics.Color.parseColor(hex))
-                val fg = if (label == "Light") Color(0xFF111827) else Color.White
-                Surface(
-                    modifier = Modifier.weight(1f).height(130.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = bg,
-                    border = BorderStroke(1.dp, BfPalette.Border)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        val iconVec = icons.firstOrNull { it.first == splashIcon }?.second ?: Icons.Filled.AutoAwesome
-                        Icon(iconVec, contentDescription = null, tint = BfPalette.Blue, modifier = Modifier.size(34.dp))
-                        Spacer(Modifier.height(8.dp))
-                        Text(label, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-
-        BfCard {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Light Background", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    lightSwatches.forEach { hex ->
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(android.graphics.Color.parseColor(hex)))
-                                .border(if (lightBg == hex) 3.dp else 1.dp, if (lightBg == hex) BfPalette.Blue else Color.Gray, CircleShape)
-                                .clickable { lightBg = hex }
-                        )
-                    }
-                }
-                Text("Dark Background", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    darkSwatches.forEach { hex ->
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(android.graphics.Color.parseColor(hex)))
-                                .border(if (darkBg == hex) 3.dp else 1.dp, if (darkBg == hex) BfPalette.Blue else Color.White.copy(alpha = 0.2f), CircleShape)
-                                .clickable { darkBg = hex }
-                        )
-                    }
-                }
-                Text("Splash Icon", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(icons) { (id, vec) ->
-                        Surface(
-                            onClick = { splashIcon = id },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (splashIcon == id) BfPalette.Blue.copy(alpha = 0.22f) else BfPalette.InputBg,
-                            border = BorderStroke(1.dp, if (splashIcon == id) BfPalette.Blue else BfPalette.Border),
-                            modifier = Modifier.size(46.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(vec, contentDescription = id, tint = if (splashIcon == id) BfPalette.BlueLight else BfPalette.TextPrimary)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.weight(1f))
-        Button(
-            onClick = {
-                BotRegistry.updateCustomBot(bot.id) { target ->
-                    val cfg = target.readExtendedConfig()
-                    val nextSplash = cfg.launchScreen.copy(
-                        lightBgColorHex = lightBg,
-                        lightHeaderColorHex = lightBg,
-                        darkBgColorHex = darkBg,
-                        darkHeaderColorHex = darkBg,
-                        splashIconId = splashIcon
-                    )
-                    target.writeExtendedConfig(cfg.copy(launchScreen = nextSplash))
-                }
-                onSaved()
-            },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-        ) {
-            Text("Save Launch Screen", color = Color.White, fontWeight = FontWeight.SemiBold)
         }
     }
 }

@@ -1586,11 +1586,10 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                             (isFragmentQuote || (customQuoteText != null && customQuoteText != replyingToMessage?.text))
 
                         val isBotFatherChat = chatId.equals("botfather", ignoreCase = true)
-                        val leftMiniAppUrl = currentCustomBot?.menuButtonUrl?.takeIf {
-                            it.startsWith("https://") || it.startsWith("internal://")
-                        } ?: currentCustomBot?.miniAppUrl?.takeIf {
-                            it.startsWith("https://") || it.startsWith("internal://")
+                        val miniAppMenuButton = remember(currentCustomBot, botsRegistryVersion) {
+                            currentCustomBot?.miniAppMenuButtonForChat()
                         }
+                        val leftMiniAppUrl = miniAppMenuButton?.url
                         val showLeftMiniAppButton = !isVoiceRecording && !isVideoRecording && (isBotFatherChat || leftMiniAppUrl != null)
 
                         Surface(
@@ -1862,7 +1861,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                         text = if (isBotFatherChat) {
                                                             "Open"
                                                         } else {
-                                                            currentCustomBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Open"
+                                                            miniAppMenuButton?.title ?: "Open"
                                                         },
                                                         color = Color.White,
                                                         fontSize = if (isCompactWidth) 13.5.sp else 14.sp,
@@ -4342,35 +4341,17 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                 navController.navigateSafe(AppDestinations.miniApp(targetBotId, clickedUrl))
                                                 return@MessageBubble
                                             }
-                                            val tmePrefix = "https://t.me/"
-                                            if (clickedUrl.startsWith(tmePrefix, ignoreCase = true)) {
-                                                val fullTail = clickedUrl.substring(tmePrefix.length)
-                                                val remainder = fullTail.substringBefore("?")
-                                                val querySuffix = fullTail.substringAfter("?", "").let { if (it.isNotBlank()) "?$it" else "" }
-                                                val slug = remainder.substringBefore("/").trim()
-                                                val appShortName = remainder.substringAfter("/", "").trim()
-                                                val targetBot = com.example.ui.botapi.BotRegistry.getBot(slug)
-                                                if (targetBot != null) {
-                                                    if (appShortName.isNotBlank() && targetBot is com.example.ui.botapi.CustomBot) {
-                                                        val matchedApp = targetBot.webApps.firstOrNull {
-                                                            it.shortName.equals(appShortName, ignoreCase = true)
-                                                        }
-                                                        if (matchedApp != null) {
-                                                            navController.navigateSafe(AppDestinations.miniApp(targetBot.id, matchedApp.url + querySuffix))
-                                                            return@MessageBubble
-                                                        }
-                                                    }
-                                                    if (querySuffix.contains("startapp=", ignoreCase = true) && targetBot is com.example.ui.botapi.CustomBot) {
-                                                        val primaryUrl = targetBot.webApps.firstOrNull()?.url ?: targetBot.menuButtonUrl
-                                                        if (!primaryUrl.isNullOrBlank()) {
-                                                            navController.navigateSafe(AppDestinations.miniApp(targetBot.id, primaryUrl + querySuffix))
-                                                            return@MessageBubble
-                                                        }
-                                                    }
-                                                    viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
-                                                    navController.navigateSafe(AppDestinations.chat(targetBot.id))
+                                            val link = com.example.data.MiniAppLink.parse(clickedUrl)
+                                            val targetBot = link?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
+                                            if (link != null && targetBot != null) {
+                                                val target = (targetBot as? com.example.ui.botapi.CustomBot)?.let { link.resolve(it) }
+                                                if (target != null) {
+                                                    navController.navigateSafe(AppDestinations.miniApp(targetBot.id, target.url, target.directLinkId, chatId))
                                                     return@MessageBubble
                                                 }
+                                                viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
+                                                navController.navigateSafe(AppDestinations.chat(targetBot.id))
+                                                return@MessageBubble
                                             }
                                             runCatching {
                                                 val intent = android.content.Intent(
@@ -6641,7 +6622,10 @@ fun MessageBubble(
                                 fontSize = emojiSize,
                                 lineHeight = emojiSize * 1.15f
                             )
-                        } else if ((isBot || message.senderId.equals("botfather", ignoreCase = true) || message.senderId.startsWith("bot_")) && onCommandClick != null && onBotLinkClick != null) {
+                        } else if (onCommandClick != null && onBotLinkClick != null &&
+                            (isBot || message.senderId.equals("botfather", ignoreCase = true) ||
+                                message.senderId.startsWith("bot_") || com.example.data.MiniAppLink.isPresentIn(message.text))
+                        ) {
                             BotFormattedMessageText(
                                 text = message.text,
                                 textColor = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,

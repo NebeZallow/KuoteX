@@ -838,9 +838,10 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                 }
 
                 // Launch primary Mini App button if configured
-                val primaryAppUrl = customBot?.menuButtonUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
-                    ?: customBot?.miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
+                val primaryAppUrl = customBot?.primaryMiniAppForProfile()
                 if (primaryAppUrl != null) {
+                    val primaryAppTitle = customBot?.takeIf { it.readExtendedConfig().miniAppConfig == null }
+                        ?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Открыть приложение"
                     item {
                         Column(
                             modifier = Modifier
@@ -859,7 +860,7 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                             ) {
                                 Text(
-                                    text = customBot?.menuButtonText?.takeIf { it.isNotBlank() } ?: "Открыть приложение",
+                                    text = primaryAppTitle,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )

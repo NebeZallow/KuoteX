@@ -76,6 +76,9 @@ sealed interface BfRoute {
     data class ChooseCommandLanguage(val botId: String) : BfRoute
     data class EditCommand(val botId: String, val commandName: String? = null, val languageCode: String = "") : BfRoute
     data class MiniApps(val botId: String) : BfRoute
+    data class MenuButtonEditor(val botId: String) : BfRoute
+    data class MainAppEditor(val botId: String) : BfRoute
+    data class DirectLinkEditor(val botId: String, val linkId: String? = null) : BfRoute
     data class InternalAppBuilder(val botId: String, val shortName: String? = null) : BfRoute
     data class LaunchScreenEditor(val botId: String) : BfRoute
     data class BotSettings(val botId: String) : BfRoute

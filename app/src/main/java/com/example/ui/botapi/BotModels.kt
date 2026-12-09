@@ -3,7 +3,15 @@ package com.example.ui.botapi
 import com.example.botapi.BotApiMoshi
 import com.example.botapi.InlineKeyboardButton
 import com.example.botapi.InlineKeyboardMarkup
+import com.example.data.DirectLinkItem
 import com.example.data.MessengerRepository
+import com.example.data.MiniAppConfig
+import com.example.data.MiniAppLaunchScreenConfig
+import com.example.data.MiniAppMainAppConfig
+import com.example.data.MiniAppMenuButtonConfig
+import com.example.data.isMiniAppLaunchUrl
+import com.example.miniapp.MiniAppLaunchMode
+import com.example.miniapp.MiniAppThemeParams
 import com.example.ui.Chat
 import com.example.ui.Message
 import com.example.utils.MessageSanitizer
@@ -13,6 +21,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
 import java.util.UUID
+
+private const val LEGACY_DIRECT_LINK_PREFIX = "legacy:"
 
 data class BotWebApp(
     val shortName: String,
@@ -109,7 +119,8 @@ data class BotExtendedConfig(
     val oidcConfig: BotOidcConfig = BotOidcConfig(),
     val serverlessEnabled: Boolean = false,
     val serverlessWebhookLog: String = "",
-    val starsBalance: Long = 0L
+    val starsBalance: Long = 0L,
+    val miniAppConfig: MiniAppConfig? = null
 ) {
     fun toJson(): String = BotApiMoshi.moshi.adapter(BotExtendedConfig::class.java).toJson(this)
 
@@ -311,6 +322,131 @@ class CustomBot(
     fun writeExtendedConfig(config: BotExtendedConfig) {
         extendedConfigJson = config.toJson()
     }
+
+    fun readMiniAppConfig(): MiniAppConfig = readMiniAppConfig(readExtendedConfig())
+
+    private fun readMiniAppConfig(extended: BotExtendedConfig): MiniAppConfig {
+        val legacyApps = webApps.filterNot { it.isInternal }.associateBy { it.shortName.lowercase() }
+        val stored = extended.miniAppConfig
+        if (stored != null) {
+            val savedLinks = stored.directLinks.mapNotNull { link ->
+                if (link.id.startsWith(LEGACY_DIRECT_LINK_PREFIX)) {
+                    legacyApps[link.slug.lowercase()]?.toDirectLink(link.id)
+                } else {
+                    link
+                }
+            }
+            val savedSlugs = savedLinks.mapTo(mutableSetOf()) { it.slug.lowercase() }
+            return stored.copy(directLinks = savedLinks + legacyApps.values
+                .filterNot { it.shortName.lowercase() in savedSlugs }
+                .map { it.toDirectLink() })
+        }
+
+        val mainUrl = extended.mainAppUrl?.takeIf { it.isNotBlank() } ?: miniAppUrl.orEmpty()
+        val legacyMainApp = webApps.firstOrNull { it.url == mainUrl }
+        val legacySplash = extended.launchScreen
+        val defaultSplash = BotLaunchScreenConfig()
+        return MiniAppConfig(
+            menuButton = MiniAppMenuButtonConfig(
+                enabled = !menuButtonUrl.isNullOrBlank(),
+                title = menuButtonText?.takeIf { it.isNotBlank() } ?: "Open",
+                url = menuButtonUrl.orEmpty()
+            ),
+            mainApp = MiniAppMainAppConfig(
+                enabled = mainUrl.isNotBlank(),
+                url = mainUrl,
+                launchMode = MiniAppLaunchMode.fromRaw(legacyMainApp?.launchMode ?: extended.mainAppMode)
+            ),
+            launchScreen = MiniAppLaunchScreenConfig(
+                lightBgColor = migratedLaunchColor(legacySplash.lightBgColorHex, defaultSplash.lightBgColorHex),
+                lightHeaderColor = migratedLaunchColor(legacySplash.lightHeaderColorHex, defaultSplash.lightHeaderColorHex),
+                darkBgColor = migratedLaunchColor(legacySplash.darkBgColorHex, defaultSplash.darkBgColorHex),
+                darkHeaderColor = migratedLaunchColor(legacySplash.darkHeaderColorHex, defaultSplash.darkHeaderColorHex)
+            ),
+            directLinks = legacyApps.values.map { it.toDirectLink() }
+        )
+    }
+
+    fun writeMiniAppConfig(config: MiniAppConfig) {
+        val extended = readExtendedConfig()
+        val previous = readMiniAppConfig(extended)
+        val previousLegacyLinks = previous.directLinks
+            .filter { it.id.startsWith(LEGACY_DIRECT_LINK_PREFIX) }
+            .associateBy { it.slug.lowercase() }
+        val nextLinks = config.directLinks.associateBy { it.id }
+        val apps = webApps.listIterator()
+        while (apps.hasNext()) {
+            val app = apps.next()
+            if (app.isInternal) continue
+            val previousLink = previousLegacyLinks[app.shortName.lowercase()] ?: continue
+            val link = nextLinks[previousLink.id]
+            if (link == null) {
+                apps.remove()
+            } else if (link != previousLink) {
+                apps.set(app.copy(
+                    shortName = link.slug,
+                    title = link.title,
+                    description = link.description,
+                    url = link.targetUrl,
+                    photoUrl = link.coverMediaUri
+                ))
+            }
+            if (miniAppShortName.equals(previousLink.slug, ignoreCase = true)) {
+                miniAppShortName = link?.slug
+                miniAppUrl = link?.targetUrl
+                miniAppTitle = link?.title
+            }
+        }
+        menuButtonText = config.menuButton.title
+        menuButtonUrl = config.menuButton.url.takeIf { config.menuButton.enabled && it.isNotBlank() }
+        writeExtendedConfig(extended.copy(miniAppConfig = config))
+    }
+
+    fun updateMiniAppMenuButton(menuButton: MiniAppMenuButtonConfig) {
+        menuButtonText = menuButton.title.takeIf { menuButton.enabled }
+        menuButtonUrl = menuButton.url.takeIf { menuButton.enabled && it.isNotBlank() }
+        val extended = readExtendedConfig()
+        extended.miniAppConfig?.let { config ->
+            writeExtendedConfig(extended.copy(miniAppConfig = config.copy(menuButton = menuButton)))
+        }
+    }
+
+    fun updateLegacyPrimaryWebApp(app: BotWebApp?) {
+        val previousUrl = miniAppUrl
+        miniAppUrl = app?.url
+        miniAppTitle = app?.title
+        miniAppShortName = app?.shortName
+        val extended = readExtendedConfig()
+        val config = extended.miniAppConfig ?: return
+        if (config.mainApp.enabled && config.mainApp.url == previousUrl) {
+            val mainApp = config.mainApp.copy(enabled = app != null, url = app?.url.orEmpty())
+            writeExtendedConfig(extended.copy(miniAppConfig = config.copy(mainApp = mainApp)))
+        }
+    }
+
+    fun miniAppMenuButtonForChat(): MiniAppMenuButtonConfig? {
+        val extended = readExtendedConfig()
+        val config = readMiniAppConfig(extended)
+        return config.menuButton.takeIf { it.enabled && isMiniAppLaunchUrl(it.url) }
+            ?: config.mainApp.takeIf { extended.miniAppConfig == null && it.enabled && isMiniAppLaunchUrl(it.url) }?.let { legacy ->
+                MiniAppMenuButtonConfig(enabled = true, title = config.menuButton.title, url = legacy.url)
+            }
+    }
+
+    fun primaryMiniAppForProfile(): String? {
+        val extended = readExtendedConfig()
+        val config = readMiniAppConfig(extended)
+        if (extended.miniAppConfig == null && config.menuButton.enabled && isMiniAppLaunchUrl(config.menuButton.url)) {
+            return config.menuButton.url
+        }
+        return config.mainApp.url.takeIf { config.mainApp.enabled && isMiniAppLaunchUrl(it) }
+    }
+
+    private fun migratedLaunchColor(color: String, default: String): String? =
+        color.takeIf { !it.equals(default, ignoreCase = true) && MiniAppThemeParams.isValidHex(it) }
+
+    private fun BotWebApp.toDirectLink(id: String = LEGACY_DIRECT_LINK_PREFIX + shortName.lowercase()) =
+        DirectLinkItem(id, shortName, url, title, description, photoUrl)
 
     fun getOrderedUsernames(): List<BotAdditionalUsername> {
         val cfg = readExtendedConfig()
@@ -580,10 +716,10 @@ class CustomBot(
                         ""
                     }
                     val customBtnMarkup = buildActionMarkup(matchedConfig)
-                    val appUrl = menuButtonUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
-                        ?: miniAppUrl?.takeIf { it.startsWith("https://") || it.startsWith("internal://") }
+                    val menuButton = miniAppMenuButtonForChat()
+                    val appUrl = menuButton?.url ?: primaryMiniAppForProfile()
                     val buttonsJson = customBtnMarkup ?: if (appUrl != null) {
-                        val label = menuButtonText?.takeIf { it.isNotBlank() }
+                        val label = menuButton?.title?.takeIf { it.isNotBlank() }
                             ?: miniAppTitle?.takeIf { it.isNotBlank() }
                             ?: "Открыть приложение"
                         val markup = InlineKeyboardMarkup(

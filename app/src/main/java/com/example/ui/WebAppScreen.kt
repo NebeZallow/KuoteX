@@ -6,6 +6,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -15,9 +17,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -25,13 +24,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -42,31 +39,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShoppingBag
-import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -74,14 +65,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.miniapp.MiniAppBottomButtonsBar
 import com.example.miniapp.MiniAppHeaderBar
+import com.example.miniapp.MiniAppInitBundle
 import com.example.miniapp.MiniAppInitDataBuilder
 import com.example.miniapp.MiniAppLaunchMode
+import com.example.miniapp.MiniAppLaunchOverlay
 import com.example.miniapp.MiniAppRuntimeController
 import com.example.miniapp.MiniAppSafeAreaInset
 import com.example.miniapp.MiniAppStorageManager
@@ -91,7 +82,6 @@ import com.example.miniapp.TelegramWebAppSdkScript
 import com.example.ui.bot.InternalMiniAppTemplates
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
-import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
@@ -103,6 +93,7 @@ fun WebAppScreen(
     botId: String = "",
     activeAccount: UserAccount? = null,
     chatId: String = "",
+    directLinkId: String? = null,
     onSendData: (String) -> Unit = {},
     onOpenBotProfile: () -> Unit = {},
     onOpenTelegramLink: (String) -> Unit = {},
@@ -126,20 +117,36 @@ fun WebAppScreen(
     }
     val rawBot = remember(candidateBotId) { BotRegistry.getBot(candidateBotId) }
     val resolvedBot = rawBot as? CustomBot
-    val resolvedApp = remember(candidateBotId, url, resolvedBot) {
-        InternalMiniAppTemplates.resolveWebAppByUrl(candidateBotId, url)
+    val extendedConfig = remember(resolvedBot) { resolvedBot?.readExtendedConfig() }
+    val miniAppConfig = remember(resolvedBot) { resolvedBot?.readMiniAppConfig() }
+    val directLink = miniAppConfig?.directLinks?.firstOrNull { it.id == directLinkId }
+    val legacyDirectApp = directLink?.let { link ->
+        resolvedBot?.webApps?.firstOrNull {
+            !it.isInternal && it.shortName.equals(link.slug, ignoreCase = true) && it.url == link.targetUrl
+        }
     }
+    val resolvedApp = remember(candidateBotId, url, resolvedBot, directLink, legacyDirectApp) {
+        if (directLink == null || InternalMiniAppTemplates.isInternalUrl(url)) {
+            InternalMiniAppTemplates.resolveWebAppByUrl(candidateBotId, url)
+        } else {
+            legacyDirectApp
+        }
+    }
+    val isMainApp = miniAppConfig?.mainApp?.let { it.enabled && matchesLaunchUrl(it.url, url) } == true
+    val isMenuApp = miniAppConfig?.menuButton?.let { it.enabled && matchesLaunchUrl(it.url, url) } == true
+    val usesBotLaunchSettings = isMainApp || (directLink != null && legacyDirectApp == null) ||
+        (isMenuApp && extendedConfig?.miniAppConfig != null)
+    val launchScreen = miniAppConfig?.launchScreen?.takeIf { usesBotLaunchSettings }
 
-    val appTitle = resolvedApp?.title?.takeIf { it.isNotBlank() }
-        ?: resolvedBot?.menuButtonText?.takeIf { it.isNotBlank() }
+    val appTitle = directLink?.title?.takeIf { it.isNotBlank() }
+        ?: resolvedApp?.title?.takeIf { it.isNotBlank() }
+        ?: miniAppConfig?.menuButton?.title?.takeIf { isMenuApp && !isMainApp }
+        ?: resolvedBot?.menuButtonText?.takeIf { !usesBotLaunchSettings && it.isNotBlank() }
         ?: rawBot?.name
         ?: "Mini App"
     val appHandle = (resolvedBot?.id ?: rawBot?.id)?.let { "@$it" } ?: "Mini App"
-    val initialLaunchMode = remember(resolvedApp?.launchMode, resolvedBot?.id) {
-        MiniAppLaunchMode.fromRaw(
-            resolvedApp?.launchMode ?: resolvedBot?.readExtendedConfig()?.mainAppMode
-        )
-    }
+    val initialLaunchMode = miniAppConfig?.mainApp?.launchMode?.takeIf { usesBotLaunchSettings }
+        ?: MiniAppLaunchMode.fromRaw(resolvedApp?.launchMode ?: extendedConfig?.mainAppMode)
 
     val defaultTheme = remember(isDark, resolvedApp) {
         MiniAppThemeParams.create(
@@ -148,6 +155,10 @@ fun WebAppScreen(
             headerHex = if (isDark) resolvedApp?.darkHeaderColorHex else resolvedApp?.lightHeaderColorHex,
             accentHex = resolvedApp?.accentColorHex
         )
+    }
+    val usesSavedLaunchScreen = launchScreen != null && extendedConfig?.miniAppConfig != null
+    val defaultSplashTheme = remember(isDark, defaultTheme, usesSavedLaunchScreen) {
+        if (usesSavedLaunchScreen) MiniAppThemeParams.create(isDark = isDark) else defaultTheme
     }
     val initBundle = remember(activeAccount?.id, candidateBotId, chatId, url, initData) {
         MiniAppInitDataBuilder.build(
@@ -193,7 +204,13 @@ fun WebAppScreen(
                         Manifest.permission.ACCESS_COARSE_LOCATION
                     )
                 )
-            }
+            },
+            allowedPageUrl = if (InternalMiniAppTemplates.isInternalUrl(url) || resolvedApp?.isInternal == true) {
+                internalBaseUrl
+            } else {
+                directLink?.targetUrl ?: url
+            },
+            sameOriginRestriction = miniAppConfig?.sameOriginRestriction ?: true
         )
     }
     SideEffect { controllerRef = controller }
@@ -247,10 +264,13 @@ fun WebAppScreen(
     }
 
     var viewportCssHeight by remember { mutableIntStateOf(640) }
-    val sdkScript = remember(initBundle.rawInitData, isDark, defaultTheme, safeArea, contentSafeArea) {
-        TelegramWebAppSdkScript.buildSdkScript(
-            initData = initBundle.rawInitData,
-            initDataUnsafeJson = initBundle.initDataUnsafeJson,
+    val sdkOrigin = controller.sdkOrigin
+    val (sdkScript, protectedSdkScript) = remember(
+        initBundle, sdkOrigin, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea
+    ) {
+        fun buildScript(bundle: MiniAppInitBundle?) = TelegramWebAppSdkScript.buildSdkScript(
+            allowedOrigin = sdkOrigin,
+            initBundle = bundle,
             colorScheme = if (isDark) "dark" else "light",
             themeParams = defaultTheme,
             viewportHeightPx = viewportCssHeight.toFloat(),
@@ -259,7 +279,12 @@ fun WebAppScreen(
             safeArea = safeArea,
             contentSafeArea = contentSafeArea
         )
+        val protectedScript = buildScript(initBundle)
+        if (sdkOrigin == null) protectedScript to protectedScript else buildScript(null) to protectedScript
     }
+    val currentSdkScript by rememberUpdatedState(sdkScript)
+    val currentSafeArea by rememberUpdatedState(safeArea)
+    val currentContentSafeArea by rememberUpdatedState(contentSafeArea)
 
     LaunchedEffect(safeArea, contentSafeArea) {
         controller.emitSafeAreas(safeArea, contentSafeArea)
@@ -276,13 +301,8 @@ fun WebAppScreen(
         )
     }
 
-    var showSplash by remember(url) { mutableStateOf(true) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
-    LaunchedEffect(url, reloadNonce) {
-        showSplash = true
-        delay(280L)
-        showSplash = false
-    }
+    var reloadNonce by remember(controller) { mutableIntStateOf(0) }
+    var showSplash by remember(controller) { mutableStateOf(true) }
 
     BackHandler { controller.handleHardwareBack() }
 
@@ -306,11 +326,19 @@ fun WebAppScreen(
         defaultTheme.secondaryBgColor,
         fallback = if (isDark) Color(0xFF263344) else Color(0xFFE9EDF2)
     )
+    val splashBgColor = controller.resolveColor(
+        if (isDark) launchScreen?.darkBgColor else launchScreen?.lightBgColor,
+        fallback = controller.resolveColor(defaultSplashTheme.bgColor, bgColor)
+    )
+    val splashHeaderColor = controller.resolveColor(
+        if (isDark) launchScreen?.darkHeaderColor else launchScreen?.lightHeaderColor,
+        fallback = controller.resolveColor(defaultSplashTheme.headerBgColor, headerColor)
+    )
     val isFullscreen = controller.launchMode == MiniAppLaunchMode.FULLSCREEN
     val containerFraction = when (controller.launchMode) {
-        MiniAppLaunchMode.COMPACT -> 0.76f
+        MiniAppLaunchMode.COMPACT -> 0.65f
         MiniAppLaunchMode.FULLSCREEN -> 1.0f
-        MiniAppLaunchMode.FULLSIZE -> 0.96f
+        MiniAppLaunchMode.FULLSIZE -> 0.92f
     }
 
     Box(
@@ -326,15 +354,14 @@ fun WebAppScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(containerFraction)
-                .then(if (isFullscreen) Modifier else Modifier.statusBarsPadding())
                 .clickable(enabled = false) {},
             shape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-            color = bgColor
+            color = if (showSplash) splashBgColor else bgColor
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .navigationBarsPadding()
+                    .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
             ) {
                 if (!isFullscreen) {
                     MiniAppHeaderBar(
@@ -342,7 +369,7 @@ fun WebAppScreen(
                         appHandle = appHandle,
                         isInternal = resolvedApp?.isInternal == true,
                         isFullscreen = false,
-                        headerColor = headerColor,
+                        headerColor = if (showSplash) splashHeaderColor else headerColor,
                         backButtonVisible = controller.backButtonVisible,
                         settingsButtonVisible = controller.settingsButtonVisible,
                         hasBotProfile = candidateBotId.isNotBlank(),
@@ -361,10 +388,10 @@ fun WebAppScreen(
                             Toast.makeText(context, "Mini App добавлено на главный экран", Toast.LENGTH_SHORT).show()
                         },
                         onCopyLink = {
-                            val shareLink = if (resolvedApp != null && resolvedBot != null) {
-                                "https://t.me/${resolvedBot.id}/${resolvedApp.shortName}"
-                            } else {
-                                url
+                            val shareLink = when {
+                                directLink != null && resolvedBot != null -> directLink.shareUrl(resolvedBot.id)
+                                resolvedApp != null && resolvedBot != null -> "https://t.me/${resolvedBot.id}/${resolvedApp.shortName}"
+                                else -> url
                             }
                             clipboard.setText(AnnotatedString(shareLink))
                             Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
@@ -410,73 +437,104 @@ fun WebAppScreen(
                         }
                     }
 
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                controller.webView = this
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                addJavascriptInterface(controller.createJsInterface(), "Android")
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldInterceptRequest(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): WebResourceResponse? {
-                                        val reqUrl = request?.url?.toString().orEmpty()
-                                        if (reqUrl.startsWith("https://telegram.org/js/telegram-web-app.js")) {
-                                            return WebResourceResponse(
-                                                "application/javascript",
-                                                "UTF-8",
-                                                ByteArrayInputStream(sdkScript.toByteArray(Charsets.UTF_8))
-                                            )
+                    key(controller) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    controller.attachToWebView(this, protectedSdkScript, initBundle)
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldInterceptRequest(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): WebResourceResponse? {
+                                            val requestUrl = request?.url
+                                            if (requestUrl?.scheme == "https" && requestUrl.host == "telegram.org" &&
+                                                requestUrl.path == "/js/telegram-web-app.js"
+                                            ) {
+                                                return WebResourceResponse(
+                                                    "application/javascript",
+                                                    "UTF-8",
+                                                    ByteArrayInputStream(currentSdkScript.toByteArray(Charsets.UTF_8))
+                                                ).apply {
+                                                    responseHeaders = mapOf("Cache-Control" to "no-store")
+                                                }
+                                            }
+                                            return super.shouldInterceptRequest(view, request)
                                         }
-                                        return super.shouldInterceptRequest(view, request)
-                                    }
 
-                                    override fun onPageStarted(
-                                        view: WebView?,
-                                        startedUrl: String?,
-                                        favicon: android.graphics.Bitmap?
-                                    ) {
-                                        super.onPageStarted(view, startedUrl, favicon)
-                                        view?.evaluateJavascript(sdkScript, null)
-                                    }
+                                        override fun onPageStarted(
+                                            view: WebView?,
+                                            startedUrl: String?,
+                                            favicon: android.graphics.Bitmap?
+                                        ) {
+                                            super.onPageStarted(view, startedUrl, favicon)
+                                            if (view != null) controller.onNavigationStarted(view)
+                                        }
 
-                                    override fun onPageFinished(view: WebView?, finishedUrl: String?) {
-                                        super.onPageFinished(view, finishedUrl)
-                                        view?.evaluateJavascript(sdkScript, null)
-                                        controller.dispatchEventToJs("activated")
-                                        controller.emitSafeAreas(safeArea, contentSafeArea)
-                                        controller.emitViewportChanged(viewportCssHeight, isStable = true)
+                                        override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
+                                            super.onPageCommitVisible(view, pageUrl)
+                                            if (view != null && pageUrl != null) {
+                                                controller.injectSdk(view, pageUrl, currentSdkScript, initBundle)
+                                            }
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                                            super.onPageFinished(view, finishedUrl)
+                                            if (view == null || finishedUrl == null || view.url != finishedUrl) return
+                                            controller.injectSdk(view, finishedUrl, currentSdkScript, initBundle)
+                                            showSplash = false
+                                            controller.dispatchEventToJs("activated")
+                                            controller.emitSafeAreas(currentSafeArea, currentContentSafeArea)
+                                            controller.emitViewportChanged(viewportCssHeight, isStable = true)
+                                        }
+
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            error: WebResourceError?
+                                        ) {
+                                            super.onReceivedError(view, request, error)
+                                            if (request?.isForMainFrame == true) showSplash = false
+                                        }
                                     }
                                 }
-                                if (internalHtml != null) {
-                                    loadDataWithBaseURL("https://kuotex.local/", internalHtml, "text/html", "UTF-8", null)
-                                } else {
-                                    loadUrl(url)
+                            },
+                            onReset = null,
+                            onRelease = { webView ->
+                                controller.detachFromWebView()
+                                webView.destroy()
+                            },
+                            update = { webView ->
+                                val nextLoad = reloadNonce to (internalHtml ?: url)
+                                if (webView.tag != nextLoad) {
+                                    webView.tag = nextLoad
+                                    showSplash = true
+                                    webView.stopLoading()
+                                    if (internalHtml != null) {
+                                        webView.loadDataWithBaseURL(internalBaseUrl, internalHtml, "text/html", "UTF-8", null)
+                                    } else {
+                                        webView.loadUrl(url)
+                                    }
                                 }
                             }
-                        },
-                        update = { webView ->
-                            controller.webView = webView
-                            if (internalHtml != null) {
-                                val nextKey = reloadNonce to internalHtml.hashCode()
-                                if (webView.tag != nextKey) {
-                                    webView.tag = nextKey
-                                    webView.loadDataWithBaseURL("https://kuotex.local/", internalHtml, "text/html", "UTF-8", null)
-                                }
-                            } else {
-                                val nextKey = reloadNonce to url
-                                if (webView.tag != nextKey) {
-                                    webView.tag = nextKey
-                                    webView.loadUrl(url)
-                                }
-                            }
-                        }
+                        )
+                    }
+
+                    MiniAppLaunchOverlay(
+                        visible = showSplash,
+                        backgroundColor = splashBgColor,
+                        accentColor = accentColor,
+                        splashIconUri = launchScreen?.splashIconUri,
+                        fallbackIconId = resolvedApp?.splashIconId
+                            ?: extendedConfig?.launchScreen?.splashIconId,
+                        fullscreenHeaderColor = splashHeaderColor.takeIf { isFullscreen },
+                        fullscreenHeaderHeight = contentSafeArea.top.dp
                     )
 
                     if (isFullscreen) {
@@ -542,42 +600,6 @@ fun WebAppScreen(
                         }
                     }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showSplash,
-                        enter = fadeIn(),
-                        exit = fadeOut()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(bgColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Surface(
-                                    shape = RoundedCornerShape(22.dp),
-                                    color = accentColor.copy(alpha = 0.16f),
-                                    modifier = Modifier.size(72.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = splashIconForId(resolvedApp?.splashIconId ?: "sparkles"),
-                                            contentDescription = null,
-                                            tint = accentColor,
-                                            modifier = Modifier.size(36.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    text = appTitle,
-                                    color = if (bgColor.luminance() < 0.5f) Color.White else Color(0xFF111827),
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp
-                                )
-                            }
-                        }
-                    }
                 }
 
                 MiniAppBottomButtonsBar(
@@ -587,7 +609,8 @@ fun WebAppScreen(
                     defaultPrimaryColor = accentColor,
                     defaultSecondaryColor = secondaryDefaultBg,
                     onMainClick = { controller.dispatchEventToJs("mainButtonClicked") },
-                    onSecondaryClick = { controller.dispatchEventToJs("secondaryButtonClicked") }
+                    onSecondaryClick = { controller.dispatchEventToJs("secondaryButtonClicked") },
+                    modifier = if (isFullscreen) Modifier.navigationBarsPadding() else Modifier
                 )
             }
         }
@@ -600,13 +623,14 @@ fun WebAppScreen(
     )
 }
 
-private fun splashIconForId(id: String) = when (id) {
-    "rocket" -> Icons.Filled.RocketLaunch
-    "bolt" -> Icons.Filled.Bolt
-    "shop" -> Icons.Filled.ShoppingBag
-    "game" -> Icons.Filled.SportsEsports
-    "code" -> Icons.Filled.Code
-    else -> Icons.Filled.AutoAwesome
+private const val internalBaseUrl = "https://kuotex.local/"
+
+private fun matchesLaunchUrl(configuredUrl: String, launchedUrl: String): Boolean {
+    val configured = Uri.parse(configuredUrl)
+    val launched = Uri.parse(launchedUrl)
+    return configured.scheme.equals(launched.scheme, ignoreCase = true) &&
+        configured.encodedAuthority.equals(launched.encodedAuthority, ignoreCase = true) &&
+        configured.encodedPath == launched.encodedPath
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

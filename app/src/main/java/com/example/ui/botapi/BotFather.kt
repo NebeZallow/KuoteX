@@ -6,6 +6,7 @@ import com.example.botapi.BotApiMoshi
 import com.example.botapi.InlineKeyboardButton
 import com.example.botapi.InlineKeyboardMarkup
 import com.example.data.MessengerRepository
+import com.example.data.MiniAppMenuButtonConfig
 import com.example.ui.Chat
 import com.example.ui.Message
 import com.example.utils.MessageSanitizer
@@ -633,8 +634,8 @@ class BotFather : Bot {
             is BotFatherState.WaitingForMenuButtonUrl -> {
                 val bot = findCustomBot(currentState.botId) ?: return
                 if (normalizedLower == "/empty") {
-                    bot.menuButtonUrl = null
-                    bot.menuButtonText = null
+                    bot.updateMiniAppMenuButton(MiniAppMenuButtonConfig())
+                    BotRegistry.saveCustomBots()
                     states[chat.id] = BotFatherState.BotSettings(bot.id)
                     sendBackToSettingsReply("Menu button reset to default.", bot.id, chat.id, repository, messageIdToEdit)
                     return
@@ -673,8 +674,7 @@ class BotFather : Bot {
                     )
                     return
                 }
-                bot.menuButtonUrl = currentState.url
-                bot.menuButtonText = label
+                bot.updateMiniAppMenuButton(MiniAppMenuButtonConfig(true, label, currentState.url))
                 states[chat.id] = BotFatherState.BotSettings(bot.id)
                 sendBackToSettingsReply(
                     "Menu Button updated!\nTitle: $label\nURL: ${currentState.url}",
@@ -778,7 +778,9 @@ class BotFather : Bot {
                     )
                     return
                 }
-                if (bot.webApps.any { it.shortName.equals(trimmed, ignoreCase = true) }) {
+                if (bot.webApps.any { it.shortName.equals(trimmed, ignoreCase = true) } ||
+                    bot.readMiniAppConfig().directLinks.any { it.slug.equals(trimmed, ignoreCase = true) }
+                ) {
                     sendInlineReply(
                         text = "A Web App with short name '$trimmed' already exists. Choose a different short name:",
                         rows = emptyList(),
@@ -843,8 +845,7 @@ class BotFather : Bot {
                 }
                 bot.webApps[idx] = updated
                 if (bot.miniAppShortName.equals(updated.shortName, ignoreCase = true)) {
-                    bot.miniAppUrl = updated.url
-                    bot.miniAppTitle = updated.title
+                    bot.updateLegacyPrimaryWebApp(updated)
                 }
                 states[chat.id] = BotFatherState.EditingApp(bot.id, updated.shortName)
                 sendEditAppMenu(bot, updated.shortName, chat.id, repository, messageIdToEdit)
@@ -1184,8 +1185,7 @@ class BotFather : Bot {
             }
             "menu_reset" -> {
                 val bot = findCustomBot(parts.getOrNull(2).orEmpty()) ?: return
-                bot.menuButtonUrl = null
-                bot.menuButtonText = null
+                bot.updateMiniAppMenuButton(MiniAppMenuButtonConfig())
                 states[chat.id] = BotFatherState.BotSettings(bot.id)
                 sendBackToSettingsReply("Menu button reset to default Commands button.", bot.id, chat.id, repository, messageIdToEdit)
             }
@@ -1290,10 +1290,7 @@ class BotFather : Bot {
                 val shortName = parts.getOrNull(3).orEmpty()
                 bot.webApps.removeAll { it.shortName.equals(shortName, ignoreCase = true) }
                 if (bot.miniAppShortName.equals(shortName, ignoreCase = true)) {
-                    val fallback = bot.webApps.firstOrNull()
-                    bot.miniAppUrl = fallback?.url
-                    bot.miniAppTitle = fallback?.title
-                    bot.miniAppShortName = fallback?.shortName
+                    bot.updateLegacyPrimaryWebApp(bot.webApps.firstOrNull())
                 }
                 states[chat.id] = BotFatherState.ManagingApps(bot.id)
                 sendAppsMenu(bot, chat.id, repository, messageIdToEdit)

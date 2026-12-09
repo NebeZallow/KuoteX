@@ -8,11 +8,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 object BotRegistry {
     private val bots = ConcurrentHashMap<String, Bot>()
     private val customBots = ConcurrentHashMap<String, Bot>()
+    private val persistenceLock = Mutex()
 
     private val _botsVersion = MutableStateFlow(0)
     val botsVersion: StateFlow<Int> = _botsVersion.asStateFlow()
@@ -54,9 +57,11 @@ object BotRegistry {
         botDao?.let { dao ->
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val botsList = customBots.values.filterIsInstance<CustomBot>()
-                    botsList.forEach {
-                        dao.insertCustomBot(com.example.data.CustomBotEntity.fromCustomBot(it))
+                    persistenceLock.withLock {
+                        val botsList = customBots.values.filterIsInstance<CustomBot>()
+                        botsList.forEach {
+                            dao.insertCustomBot(com.example.data.CustomBotEntity.fromCustomBot(it))
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e("BotRegistry", "Failed to save custom bots", e)
@@ -97,9 +102,11 @@ object BotRegistry {
         botDao?.let { dao ->
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    dao.deleteCustomBot(exactKey)
-                    if (customKey != exactKey) {
-                        dao.deleteCustomBot(customKey)
+                    persistenceLock.withLock {
+                        if (customBots[exactKey] == null) dao.deleteCustomBot(exactKey)
+                        if (customKey != exactKey && customBots[customKey] == null) {
+                            dao.deleteCustomBot(customKey)
+                        }
                     }
                 } catch (e: Exception) {
                     Log.e("BotRegistry", "Failed to delete custom bot", e)

@@ -37,11 +37,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,22 +73,91 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.compose.AsyncImage
 import com.example.ui.bot.TelegramVerifiedBadge
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
+
+@Composable
+internal fun MiniAppLaunchOverlay(
+    visible: Boolean,
+    backgroundColor: Color,
+    accentColor: Color,
+    splashIconUri: String?,
+    fallbackIconId: String?,
+    fullscreenHeaderColor: Color?,
+    fullscreenHeaderHeight: Dp
+) = AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut()) {
+    val fallbackIcon = rememberVectorPainter(
+        when (fallbackIconId) {
+            "rocket" -> Icons.Filled.RocketLaunch
+            "bolt" -> Icons.Filled.Bolt
+            "shop" -> Icons.Filled.ShoppingBag
+            "game" -> Icons.Filled.SportsEsports
+            "code" -> Icons.Filled.Code
+            else -> Icons.Filled.AutoAwesome
+        }
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backgroundColor)
+            .testTag("webapp_launch_screen")
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (fullscreenHeaderColor != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(fullscreenHeaderHeight)
+                    .background(fullscreenHeaderColor)
+            )
+        }
+        if (splashIconUri == null) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = accentColor.copy(alpha = 0.16f),
+                modifier = Modifier.size(72.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(fallbackIcon, contentDescription = null, tint = accentColor, modifier = Modifier.size(36.dp))
+                }
+            }
+        } else {
+            AsyncImage(
+                model = splashIconUri,
+                contentDescription = null,
+                placeholder = fallbackIcon,
+                error = fallbackIcon,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(84.dp)
+            )
+        }
+    }
+}
 
 @Composable
 fun MiniAppHeaderBar(
@@ -259,11 +334,13 @@ fun MiniAppBottomButtonsBar(
     defaultPrimaryColor: Color,
     defaultSecondaryColor: Color,
     onMainClick: () -> Unit,
-    onSecondaryClick: () -> Unit
+    onSecondaryClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val visible = mainButton.isVisible || secondaryButton.isVisible
     AnimatedVisibility(
         visible = visible,
+        modifier = modifier,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut()
     ) {
