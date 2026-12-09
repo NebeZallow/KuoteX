@@ -12,7 +12,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.example.analytics.AnalyticsTracker
 import com.example.analytics.FirebaseAnalyticsHelper
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -224,12 +223,13 @@ object FirebaseAuthManager {
     }
 
     private fun resolveWebClientId(context: Context): String? {
-        return try {
-            context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
-        } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found", e)
-            null
+        // The Google Services plugin only generates this resource when a Web OAuth client is configured.
+        val resourceId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resourceId == 0) {
+            Log.w(TAG, "Google Sign-In configuration missing: default_web_client_id not found")
+            return null
         }
+        return context.getString(resourceId).takeIf { it.isNotBlank() }
     }
 
     /**
