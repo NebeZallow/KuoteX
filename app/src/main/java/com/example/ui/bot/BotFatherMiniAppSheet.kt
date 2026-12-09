@@ -416,6 +416,7 @@ fun BotFatherMiniAppSheet(
                                         BfBotSettingsScreen(
                                             bot = bot,
                                             contacts = contacts,
+                                            ownerUsername = ownerUsername,
                                             onOpenInlineSettings = { navigateTo(BfRoute.InlineModeSettings(bot.id)) }
                                         )
                                     }

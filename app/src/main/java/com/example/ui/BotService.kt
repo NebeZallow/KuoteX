@@ -2,30 +2,57 @@ package com.example.ui
 
 import com.example.data.MessengerRepository
 import com.example.ui.botapi.BotRegistry
+import com.example.ui.botapi.CustomBot
 import com.example.utils.MessageSanitizer
+import kotlinx.coroutines.flow.firstOrNull
 
 object BotService {
     /**
-     * Routes incoming messages to the appropriate Bot, if applicable.
+     * Routes incoming messages to the appropriate Bot while enforcing
+     * access restrictions, group permissions, privacy mode, and guest chat rules.
      */
     suspend fun handleMessage(
         messageText: String,
         chat: Chat,
-        repository: MessengerRepository
+        repository: MessengerRepository,
+        senderId: String = "",
+        senderUsername: String? = null,
+        replyToSenderId: String? = null
     ) {
+        val sanitized = MessageSanitizer.sanitize(messageText)
+
         // Direct message to a bot
         if (chat.isBot) {
-            val botId = chat.id
-            val bot = BotRegistry.getBot(botId)
-            bot?.onMessageReceived(MessageSanitizer.sanitize(messageText), chat, repository)
+            val bot = BotRegistry.getBot(chat.id) ?: return
+            if (bot is CustomBot && !bot.canUserInteract(senderId, senderUsername)) {
+                bot.sendReply("⛔ Доступ к этому боту ограничен владельцем.", chat.id, repository)
+                return
+            }
+            bot.onMessageReceived(sanitized, chat, repository)
             return
         }
 
-        // Group chat where a bot might be mentioned
+        // Group chat: evaluate privacy mode, group membership, guest chat, bot-to-bot, and access control
         if (chat.isGroup) {
+            val members = repository.getGroupMembers(chat.id).firstOrNull().orEmpty()
+            val isSenderBot = senderId.startsWith("bot_")
+            val replyBotId = replyToSenderId?.removePrefix("bot_")
+
             BotRegistry.getAllBots().forEach { bot ->
-                if (messageText.contains("@${bot.name}", ignoreCase = true)) {
-                    bot.onMessageReceived(MessageSanitizer.sanitize(messageText), chat, repository)
+                if (bot is CustomBot) {
+                    val isMember = members.any { it.userId.equals(bot.id, ignoreCase = true) }
+                    val isReplyToThisBot = replyBotId.equals(bot.id, ignoreCase = true)
+                    if (bot.shouldRespondInGroup(sanitized, isMember, isReplyToThisBot, isSenderBot) &&
+                        bot.canUserInteract(senderId, senderUsername)
+                    ) {
+                        bot.onMessageReceived(sanitized, chat, repository)
+                    }
+                } else {
+                    if (sanitized.contains("@${bot.name}", ignoreCase = true) ||
+                        sanitized.contains("@${bot.id}", ignoreCase = true)
+                    ) {
+                        bot.onMessageReceived(sanitized, chat, repository)
+                    }
                 }
             }
         }

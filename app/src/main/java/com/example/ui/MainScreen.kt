@@ -3769,10 +3769,20 @@ fun GroupAdminScreen(viewModel: AppViewModel, chatId: String, navController: Nav
             text = {
                 LazyColumn {
                     items(availableBots) { bot ->
+                        val customBot = bot as? com.example.ui.botapi.CustomBot
+                        val canJoinGroups = customBot?.allowGroups != false
                         ListItem(
                             headlineContent = { Text(bot.name) },
-                            modifier = Modifier.clickable {
-                                viewModel.addGroupMember(chatId, bot.id, bot.name, isAdmin = false)
+                            supportingContent = if (!canJoinGroups) {
+                                { Text("Добавление в группы запрещено в Bot Settings", color = Color(0xFFD96459), fontSize = 12.sp) }
+                            } else null,
+                            modifier = Modifier.clickable(enabled = canJoinGroups) {
+                                viewModel.addGroupMember(
+                                    chatId = chatId,
+                                    userId = bot.id,
+                                    userName = bot.name,
+                                    isAdmin = customBot?.normalizedGroupAdminRights()?.isNotEmpty() == true
+                                )
                                 showAddBotDialog = false
                             }
                         )

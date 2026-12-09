@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.ButtonDefaults
@@ -40,7 +41,8 @@ import com.example.botapi.InlineKeyboardMarkup
 fun InlineKeyboardRenderer(
     markup: InlineKeyboardMarkup,
     onCallbackQuery: (String) -> Unit,
-    onOpenUrl: ((String) -> Unit)? = null
+    onOpenUrl: ((String) -> Unit)? = null,
+    onSwitchInline: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -61,14 +63,21 @@ fun InlineKeyboardRenderer(
                     val webAppUrl = button.webApp?.url?.takeIf { it.isNotBlank() }
                     val hasWebApp = webAppUrl != null
                     val hasUrl = !button.url.isNullOrEmpty()
+                    val switchInline = button.switchInlineQueryCurrentChat?.takeIf { it.isNotBlank() }
                     val isMiniAppLink = hasWebApp ||
                         button.url.orEmpty().startsWith("internal://", ignoreCase = true) ||
                         button.url.orEmpty().contains("startapp=", ignoreCase = true)
-                    val payloadTag = button.callbackData ?: webAppUrl ?: button.url ?: button.text
+                    val payloadTag = button.callbackData ?: switchInline ?: webAppUrl ?: button.url ?: button.text
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (webAppUrl != null) {
+                            if (switchInline != null) {
+                                if (onSwitchInline != null) {
+                                    onSwitchInline(switchInline)
+                                } else {
+                                    onCallbackQuery("switch_inline::$switchInline")
+                                }
+                            } else if (webAppUrl != null) {
                                 if (onOpenUrl != null) {
                                     onOpenUrl(webAppUrl)
                                 } else {
@@ -118,7 +127,15 @@ fun InlineKeyboardRenderer(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (hasWebApp || hasUrl) {
+                            if (switchInline != null) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.AlternateEmail,
+                                    contentDescription = "Вставить inline-запрос",
+                                    tint = Color(0xFF8FB8DE),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            } else if (hasWebApp || hasUrl) {
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
                                     imageVector = if (isMiniAppLink) Icons.Filled.Apps else Icons.Filled.OpenInNew,

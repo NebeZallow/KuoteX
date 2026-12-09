@@ -63,7 +63,8 @@ data class InlineKeyboardButton(
     val text: String,
     @Json(name = "callback_data") val callbackData: String? = null,
     val url: String? = null,
-    @Json(name = "web_app") val webApp: WebAppInfo? = null
+    @Json(name = "web_app") val webApp: WebAppInfo? = null,
+    @Json(name = "switch_inline_query_current_chat") val switchInlineQueryCurrentChat: String? = null
 )
 
 @JsonClass(generateAdapter = true)

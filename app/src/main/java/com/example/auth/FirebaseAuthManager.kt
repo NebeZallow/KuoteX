@@ -1,5 +1,6 @@
 package com.example.auth
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -159,6 +160,7 @@ object FirebaseAuthManager {
             }
             try {
                 val auth = FirebaseAuth.getInstance()
+                runCatching { auth.useAppLanguage() }
                 firebaseAuthInstance = auth
 
                 val initialUser = auth.currentUser
@@ -222,14 +224,24 @@ object FirebaseAuthManager {
         return if (!activity.isFinishing && !activity.isDestroyed) activity else null
     }
 
+    @SuppressLint("DiscouragedApi")
     private fun resolveWebClientId(context: Context): String? {
-        // The Google Services plugin only generates this resource when a Web OAuth client is configured.
-        val resourceId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-        if (resourceId == 0) {
-            Log.w(TAG, "Google Sign-In configuration missing: default_web_client_id not found")
-            return null
+        return try {
+            val resId = context.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                context.packageName
+            )
+            if (resId == 0) {
+                Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found")
+                null
+            } else {
+                context.getString(resId).takeIf { it.isNotBlank() }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found", e)
+            null
         }
-        return context.getString(resourceId).takeIf { it.isNotBlank() }
     }
 
     /**
@@ -400,7 +412,11 @@ object FirebaseAuthManager {
     /**
      * Signs in an existing user using Email and Password.
      */
-    suspend fun signInWithEmail(email: String, password: String): AuthResult<FirebaseUserInfo> {
+    suspend fun signInWithEmail(
+        email: String,
+        password: String,
+        context: Context? = null
+    ): AuthResult<FirebaseUserInfo> {
         val trimmedEmail = email.trim()
         if (!isValidEmail(trimmedEmail)) {
             return AuthResult.Error("Введите корректный адрес электронной почты.", code = "INVALID_EMAIL")
@@ -408,7 +424,11 @@ object FirebaseAuthManager {
         if (password.isBlank()) {
             return AuthResult.Error("Введите пароль.", code = "EMPTY_PASSWORD")
         }
+        if (context != null && !ensureFirebaseInitialized(context)) {
+            return AuthResult.Error("Firebase не настроен в этом проекте.")
+        }
         val auth = getAuth() ?: return AuthResult.Error("Firebase Auth не инициализирован.")
+        runCatching { auth.useAppLanguage() }
         _authState.value = AuthState.Authenticating
         return try {
             val result = auth.signInWithEmailAndPassword(trimmedEmail, password).await()
@@ -435,7 +455,8 @@ object FirebaseAuthManager {
     suspend fun registerWithEmail(
         email: String,
         password: String,
-        displayName: String? = null
+        displayName: String? = null,
+        context: Context? = null
     ): AuthResult<FirebaseUserInfo> {
         val trimmedEmail = email.trim()
         if (!isValidEmail(trimmedEmail)) {
@@ -444,7 +465,11 @@ object FirebaseAuthManager {
         if (password.length < 6) {
             return AuthResult.Error("Пароль должен содержать не менее 6 символов.", code = "WEAK_PASSWORD")
         }
+        if (context != null && !ensureFirebaseInitialized(context)) {
+            return AuthResult.Error("Firebase не настроен в этом проекте.")
+        }
         val auth = getAuth() ?: return AuthResult.Error("Firebase Auth не инициализирован.")
+        runCatching { auth.useAppLanguage() }
         _authState.value = AuthState.Authenticating
         return try {
             val result = auth.createUserWithEmailAndPassword(trimmedEmail, password).await()
@@ -478,12 +503,19 @@ object FirebaseAuthManager {
     /**
      * Sends a password reset email to the given address.
      */
-    suspend fun sendPasswordReset(email: String): AuthResult<Unit> {
+    suspend fun sendPasswordReset(
+        email: String,
+        context: Context? = null
+    ): AuthResult<Unit> {
         val trimmedEmail = email.trim()
         if (!isValidEmail(trimmedEmail)) {
             return AuthResult.Error("Введите корректный адрес электронной почты.", code = "INVALID_EMAIL")
         }
+        if (context != null && !ensureFirebaseInitialized(context)) {
+            return AuthResult.Error("Firebase не настроен в этом проекте.")
+        }
         val auth = getAuth() ?: return AuthResult.Error("Firebase Auth не инициализирован.")
+        runCatching { auth.useAppLanguage() }
         return try {
             auth.sendPasswordResetEmail(trimmedEmail).await()
             AuthResult.Success(Unit)
@@ -520,13 +552,17 @@ object FirebaseAuthManager {
                 code = "INVALID_PHONE"
             )
         }
-        val activity = context.findActivity()
+        if (!ensureFirebaseInitialized(context)) {
+            return PhoneVerificationResult.Error("Firebase не настроен в этом проекте.")
+        }
+        val activity = resolveActiveActivity(context) ?: context.findActivity()
             ?: return PhoneVerificationResult.Error(
                 "Не удалось получить окно приложения для SMS-проверки.",
                 code = "NO_ACTIVITY"
             )
         val auth = getAuth()
             ?: return PhoneVerificationResult.Error("Firebase Auth не инициализирован.")
+        runCatching { auth.useAppLanguage() }
 
         _authState.value = AuthState.Authenticating
         val outcome = suspendCancellableCoroutine<InternalPhoneCallbackOutcome> { cont ->
@@ -605,11 +641,15 @@ object FirebaseAuthManager {
     suspend fun verifyPhoneCode(
         verificationId: String,
         smsCode: String,
-        displayName: String? = null
+        displayName: String? = null,
+        context: Context? = null
     ): AuthResult<FirebaseUserInfo> {
         val cleanCode = smsCode.filter { it.isDigit() }
         if (cleanCode.length < 6) {
             return AuthResult.Error("Введите 6-значный код из SMS.", code = "INVALID_CODE")
+        }
+        if (context != null && !ensureFirebaseInitialized(context)) {
+            return AuthResult.Error("Firebase не настроен в этом проекте.")
         }
         val credential = try {
             PhoneAuthProvider.getCredential(verificationId, cleanCode)
@@ -737,28 +777,64 @@ object FirebaseAuthManager {
      * Translates Firebase Auth exception codes into user-friendly localized messages.
      */
     fun mapFirebaseAuthException(e: Throwable): String {
+        val rawMessage = e.message.orEmpty()
+        if (rawMessage.contains("BILLING_NOT_ENABLED", ignoreCase = true) ||
+            rawMessage.contains("17499")
+        ) {
+            return "Для отправки реальных SMS в Firebase требуется тариф Blaze. На бесплатном тарифе Spark добавьте тестовый номер в Firebase Console (Authentication → Sign-in method → Phone → Phone numbers for testing) или войдите по почте / Google."
+        }
+        if (rawMessage.contains("region", ignoreCase = true) ||
+            rawMessage.contains("SMS unable to be sent", ignoreCase = true) ||
+            rawMessage.contains("17006")
+        ) {
+            return "Отправка SMS для этой страны ограничена в Firebase Console (Authentication → Settings → SMS region policy). Разрешите этот регион, добавьте тестовый номер в разделе Phone или войдите по почте."
+        }
+        if (rawMessage.contains("reCAPTCHA", ignoreCase = true) ||
+            rawMessage.contains("Recaptcha", ignoreCase = true) ||
+            rawMessage.contains("play integrity", ignoreCase = true) ||
+            rawMessage.contains("MISSING_CLIENT_IDENTIFIER", ignoreCase = true)
+        ) {
+            return "Проверка устройства (Play Integrity / reCAPTCHA) не пройдена. На эмуляторе используйте тестовый номер из Firebase Console (Phone → Phone numbers for testing) или вход по почте / Google."
+        }
+        if (rawMessage.contains("APP_NOT_AUTHORIZED", ignoreCase = true) ||
+            rawMessage.contains("17028")
+        ) {
+            return "Приложение не авторизовано для Firebase Auth. Проверьте SHA-1/SHA-256 отпечатки и package name в Firebase Console."
+        }
         if (e is FirebaseAuthException) {
             return when (e.errorCode) {
                 "ERROR_INVALID_CUSTOM_TOKEN" -> "Неверный формат токена авторизации."
                 "ERROR_CUSTOM_TOKEN_MISMATCH" -> "Токен авторизации не соответствует конфигурации."
-                "ERROR_INVALID_CREDENTIAL" -> "Неверный email, пароль или учетные данные."
+                "ERROR_INVALID_CREDENTIAL",
+                "ERROR_INVALID_LOGIN_CREDENTIALS",
+                "INVALID_LOGIN_CREDENTIALS" -> "Неверный email или пароль. Если вы ранее входили с этой почтой через Google, используйте «Продолжить через Google» или «Забыли пароль?»."
                 "ERROR_INVALID_EMAIL" -> "Некорректный формат электронной почты."
                 "ERROR_USER_NOT_FOUND" -> "Пользователь с таким адресом не найден."
                 "ERROR_WRONG_PASSWORD" -> "Неверный пароль. Попробуйте снова."
-                "ERROR_EMAIL_ALREADY_IN_USE" -> "Эта электронная почта уже зарегистрирована."
+                "ERROR_EMAIL_ALREADY_IN_USE" -> "Эта почта уже зарегистрирована (или привязана к входу через Google). Войдите через Google или нажмите «Забыли пароль?»."
                 "ERROR_WEAK_PASSWORD" -> "Слишком простой пароль. Используйте минимум 6 символов."
-                "ERROR_INVALID_PHONE_NUMBER" -> "Некорректный номер телефона. Проверьте код страны и цифры."
+                "ERROR_INVALID_PHONE_NUMBER",
+                "ERROR_MISSING_PHONE_NUMBER" -> "Некорректный номер телефона. Проверьте код страны и цифры."
                 "ERROR_INVALID_VERIFICATION_CODE" -> "Неверный код подтверждения из SMS."
                 "ERROR_SESSION_EXPIRED" -> "Срок действия кода истёк. Запросите новый код."
                 "ERROR_QUOTA_EXCEEDED" -> "Превышен лимит SMS. Попробуйте немного позже."
-                "ERROR_MISSING_CLIENT_IDENTIFIER" -> "Проверка безопасности устройства не пройдена. Попробуйте вход по почте или Google."
+                "ERROR_MISSING_CLIENT_IDENTIFIER",
+                "ERROR_CAPTCHA_CHECK_FAILED" -> "Проверка безопасности устройства (Play Integrity / reCAPTCHA) не пройдена. Для эмулятора добавьте тестовый номер в Firebase Console или войдите по почте."
+                "ERROR_APP_NOT_AUTHORIZED" -> "Приложение не авторизовано для Firebase Auth. Проверьте SHA-1/SHA-256 и package name."
                 "ERROR_USER_MISMATCH" -> "Учетные данные не соответствуют текущему пользователю."
                 "ERROR_REQUIRES_RECENT_LOGIN" -> "Для выполнения этого действия требуется повторный вход."
                 "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" -> "Аккаунт с таким email уже существует с другим методом входа."
                 "ERROR_CREDENTIAL_ALREADY_IN_USE" -> "Эти учетные данные уже используются другим аккаунтом."
                 "ERROR_USER_DISABLED" -> "Этот аккаунт отключен администратором."
                 "ERROR_INVALID_USER_TOKEN" -> "Сессия истекла. Пожалуйста, войдите заново."
-                "ERROR_OPERATION_NOT_ALLOWED" -> "Этот способ авторизации отключён в настройках Firebase Console."
+                "ERROR_NETWORK_REQUEST_FAILED" -> "Ошибка сети при обращении к Firebase. Проверьте подключение к интернету."
+                "ERROR_OPERATION_NOT_ALLOWED" -> {
+                    if (rawMessage.contains("SMS", ignoreCase = true) || rawMessage.contains("phone", ignoreCase = true)) {
+                        "Отправка SMS отклонена настройками Firebase Console (проверьте SMS region policy или добавьте тестовый номер в Phone)."
+                    } else {
+                        "Этот способ авторизации отключён в настройках Firebase Console."
+                    }
+                }
                 "ERROR_TOO_MANY_REQUESTS" -> "Слишком много попыток входа. Пожалуйста, подождите немного."
                 else -> e.localizedMessage ?: "Ошибка авторизации Firebase (${e.errorCode})"
             }

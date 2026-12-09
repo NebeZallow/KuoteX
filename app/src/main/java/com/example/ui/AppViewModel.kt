@@ -1832,18 +1832,28 @@ class AppViewModel(
     
     fun addGroupMember(chatId: String, userId: String, userName: String, isAdmin: Boolean, role: String = if (isAdmin) "admin" else "subscriber") {
         viewModelScope.launch {
-            repository.insertGroupMember(
-                com.example.ui.GroupMember(
-                    chatId = chatId,
-                    userId = userId,
-                    userName = userName,
-                    isAdmin = isAdmin,
-                    role = role,
-                    joinedAt = System.currentTimeMillis(),
-                    canPostMessages = isAdmin,
-                    canEditMessages = isAdmin
-                )
+            val bot = com.example.ui.botapi.BotRegistry.getBot(userId) as? com.example.ui.botapi.CustomBot
+            val targetChat = repository.getChatById(chatId)
+            if (bot != null && targetChat?.isGroup == true && !targetChat.isChannel && !bot.allowGroups) {
+                _moderationAlertMessage.value = "Бот @${bot.id} запретил добавление в группы (настройка Allow Groups выключена)."
+                return@launch
+            }
+            val baseMember = com.example.ui.GroupMember(
+                chatId = chatId,
+                userId = userId,
+                userName = userName,
+                isAdmin = isAdmin,
+                role = role,
+                joinedAt = System.currentTimeMillis(),
+                canPostMessages = isAdmin,
+                canEditMessages = isAdmin
             )
+            val resolvedMember = when {
+                bot != null && targetChat?.isChannel == true -> bot.applyChannelPermissionsToMember(baseMember)
+                bot != null -> bot.applyGroupPermissionsToMember(baseMember)
+                else -> baseMember
+            }
+            repository.insertGroupMember(resolvedMember)
             if (!isAdmin && role == "subscriber") {
                 com.example.ui.channel.ChannelCustomizationManager.consumeGreetingMessagesForNewMember(chatId, userId)
             }
@@ -2236,19 +2246,89 @@ class AppViewModel(
 
     fun handleInlineButtonClick(chatId: String, buttonText: String, messageId: String) {
         viewModelScope.launch {
-            val bot = com.example.ui.botapi.BotRegistry.getBot(chatId)
-                ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chatId }
+            val clickedMsg = repository.getDecryptedMessageById(messageId)
+            val msgBotId = clickedMsg?.senderIdentityId?.takeIf { it.startsWith("bot_") }?.removePrefix("bot_")
+                ?: clickedMsg?.senderId?.takeIf { it.startsWith("bot_") }?.removePrefix("bot_")
+            val resolvedBotId = msgBotId ?: chatId
+            val bot = com.example.ui.botapi.BotRegistry.getBot(resolvedBotId)
+                ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id.equals(resolvedBotId, ignoreCase = true) }
+                ?: com.example.ui.botapi.BotRegistry.getBot(chatId)
             val resolvedChat = repository.getChatById(chatId)
-                ?: Chat(id = chatId, title = bot?.name ?: chatId, isBot = true, lastMessage = "")
+                ?: Chat(id = chatId, title = bot?.name ?: chatId, isBot = bot != null && chatId == bot.id, lastMessage = "")
+            val account = activeAccount.value
+            if (bot is com.example.ui.botapi.CustomBot &&
+                !bot.canUserInteract(account?.id.orEmpty(), account?.username)
+            ) {
+                _moderationAlertMessage.value = "Доступ к боту @${bot.id} ограничен владельцем."
+                return@launch
+            }
             if (bot != null) {
-                if (bot is com.example.ui.botapi.BotFather) {
-                    bot.onCallbackQuery(buttonText, messageId, resolvedChat, repository)
-                } else {
-                    bot.onMessageReceived(buttonText, resolvedChat, repository)
-                }
+                bot.onCallbackQuery(buttonText, messageId, resolvedChat, repository)
             } else if (chatId == "botfather") {
                 val bf = com.example.ui.botapi.BotRegistry.getBot("botfather") as? com.example.ui.botapi.BotFather
                 bf?.onCallbackQuery(buttonText, messageId, resolvedChat, repository)
+            }
+        }
+    }
+
+    fun sendInlineBotResult(
+        chatId: String,
+        senderId: String,
+        bot: com.example.ui.botapi.CustomBot,
+        resultTitle: String,
+        resultBody: String,
+        query: String,
+        isMiniApp: Boolean = false,
+        replyToMessageId: String? = null,
+        replyToMessageText: String? = null,
+        replyAuthorName: String? = null
+    ) {
+        viewModelScope.launch {
+            val account = activeAccount.value
+            if (!bot.canUserInteract(senderId, account?.username)) {
+                _moderationAlertMessage.value = "Доступ к боту @${bot.id} ограничен владельцем."
+                return@launch
+            }
+            val appUrl = if (isMiniApp) bot.primaryMiniAppForProfile() ?: bot.miniAppMenuButtonForChat()?.url else null
+            val commandRows = if (appUrl != null) {
+                listOf(
+                    listOf(
+                        com.example.botapi.InlineKeyboardButton(
+                            text = bot.miniAppTitle?.takeIf { it.isNotBlank() } ?: "Открыть Mini App",
+                            url = appUrl,
+                            webApp = com.example.botapi.WebAppInfo(appUrl)
+                        )
+                    )
+                )
+            } else {
+                emptyList()
+            }
+            val buttonsJson = bot.buildMergedReplyMarkupJson(commandRows, isCommandReply = true)
+            val sanitizedBody = MessageSanitizer.sanitize(resultBody)
+            val msg = Message(
+                id = java.util.UUID.randomUUID().toString(),
+                chatId = chatId,
+                senderId = senderId.ifBlank { account?.id ?: "you" },
+                text = sanitizedBody,
+                buttonsData = buttonsJson,
+                timestamp = System.currentTimeMillis(),
+                replyToMessageId = replyToMessageId,
+                replyToMessageText = replyToMessageText,
+                replyAuthorName = replyAuthorName,
+                senderIdentityId = "bot_${bot.id}",
+                senderIdentityType = "INLINE_BOT",
+                senderDisplayName = account?.displayName?.takeIf { it.isNotBlank() } ?: "Вы",
+                senderCustomTag = "via @${bot.getPrimaryUsername()}"
+            )
+            repository.insertMessageAndUpdateChat(msg, sanitizedBody, "via @${bot.getPrimaryUsername()}")
+            repository.updateDraft(chatId, null)
+            val feedbackPct = bot.inlineFeedbackPercent
+            if (feedbackPct > 0 || bot.readExtendedConfig().inlineFeedbackProbability != "0%") {
+                bot.logs.add(
+                    com.example.ui.botapi.LogEntry(
+                        message = "chosen_inline_result [prob=${bot.effectiveInlineFeedbackLabel()}]: query='$query', result='$resultTitle'"
+                    )
+                )
             }
         }
     }
@@ -2608,7 +2688,7 @@ class AppViewModel(
                 
                 val chat = repository.allChats.firstOrNull()?.find { it.id == chatId }
                 if (chat != null) {
-                    if (chat.isBot || (chat.isGroup && sanitizedText.contains("@"))) {
+                    if (chat.isBot || chat.isGroup) {
                         var botMessageText = sanitizedText
                         if (botMessageText.isBlank() && documentData != null) {
                             try {
@@ -2619,7 +2699,17 @@ class AppViewModel(
                         if (botMessageText.isBlank() && !mediaPath.isNullOrBlank()) {
                             botMessageText = mediaPath
                         }
-                        BotService.handleMessage(botMessageText, chat, repository)
+                        val replyTargetSenderId = replyToMessageId?.let { targetId ->
+                            existingMessages.find { it.id == targetId }?.senderId
+                        }
+                        BotService.handleMessage(
+                            messageText = botMessageText,
+                            chat = chat,
+                            repository = repository,
+                            senderId = senderId,
+                            senderUsername = activeAcc?.username,
+                            replyToSenderId = replyTargetSenderId
+                        )
                     }
                 }
             }
@@ -3623,7 +3713,7 @@ class AppViewModel(
         password: String,
         context: Context
     ): AuthResult<FirebaseUserInfo> {
-        val result = FirebaseAuthManager.signInWithEmail(email, password)
+        val result = FirebaseAuthManager.signInWithEmail(email, password, context)
         if (result is AuthResult.Success) {
             activateAuthenticatedUser(result.data, context)
         }
@@ -3638,7 +3728,7 @@ class AppViewModel(
         preferredUsername: String? = null,
         preferredPhotoUri: String? = null
     ): AuthResult<FirebaseUserInfo> {
-        val result = FirebaseAuthManager.registerWithEmail(email, password, displayName)
+        val result = FirebaseAuthManager.registerWithEmail(email, password, displayName, context)
         if (result is AuthResult.Success) {
             activateAuthenticatedUser(
                 user = result.data,
@@ -3650,8 +3740,8 @@ class AppViewModel(
         return result
     }
 
-    suspend fun sendPasswordReset(email: String): AuthResult<Unit> {
-        return FirebaseAuthManager.sendPasswordReset(email)
+    suspend fun sendPasswordReset(email: String, context: Context? = null): AuthResult<Unit> {
+        return FirebaseAuthManager.sendPasswordReset(email, context)
     }
 
     suspend fun sendPhoneVerificationCode(
@@ -3682,7 +3772,7 @@ class AppViewModel(
         preferredUsername: String? = null,
         preferredPhotoUri: String? = null
     ): AuthResult<FirebaseUserInfo> {
-        val result = FirebaseAuthManager.verifyPhoneCode(verificationId, smsCode, displayName)
+        val result = FirebaseAuthManager.verifyPhoneCode(verificationId, smsCode, displayName, context)
         if (result is AuthResult.Success) {
             activateAuthenticatedUser(
                 user = result.data,

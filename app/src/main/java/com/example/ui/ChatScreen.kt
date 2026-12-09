@@ -1423,9 +1423,58 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                         )
                     }
 
+                    // Inline @botusername Query Popup for bots with Inline Mode enabled
+                    val inlineBots = remember(botsRegistryVersion) {
+                        com.example.ui.botapi.BotRegistry.getCustomBots()
+                            .filterIsInstance<com.example.ui.botapi.CustomBot>()
+                            .filter { it.isInlineEnabled }
+                    }
+                    val inlineBotState = remember(inputText, inlineBots) {
+                        com.example.ui.bot.resolveInlineBotComposerState(inputText, inlineBots)
+                    }
+                    AnimatedVisibility(
+                        visible = inlineSoundsQuery == null && inlineBotState != null && !isVoiceRecording && !isVideoRecording
+                    ) {
+                        inlineBotState?.let { botState ->
+                            com.example.ui.bot.InlineBotQueryPopup(
+                                state = botState,
+                                onPickBotHandle = { handle ->
+                                    inputText = "@$handle "
+                                },
+                                onSelectResult = { targetBot, card ->
+                                    val replyAuthor = replyingToMessage?.let { rMsg ->
+                                        replyAuthorOverride?.takeIf { it.isNotBlank() } ?: resolveMessageAuthorDisplayName(
+                                            message = rMsg,
+                                            chat = chat,
+                                            allChats = chats,
+                                            parentLinkedChannel = parentLinkedChannel,
+                                            groupMembers = groupMembers,
+                                            activeAccount = activeAccount
+                                        )
+                                    }
+                                    val queryText = (botState as? com.example.ui.bot.InlineBotComposerState.BotQueryResults)?.query.orEmpty()
+                                    viewModel.sendInlineBotResult(
+                                        chatId = chatId,
+                                        senderId = activeAccount?.id ?: "",
+                                        bot = targetBot,
+                                        resultTitle = card.title,
+                                        resultBody = card.messageBody,
+                                        query = queryText,
+                                        isMiniApp = card.isMiniApp,
+                                        replyToMessageId = replyingToMessage?.id,
+                                        replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                        replyAuthorName = replyAuthor
+                                    )
+                                    inputText = ""
+                                    clearActiveReply()
+                                }
+                            )
+                        }
+                    }
+
                     // Inline Emoji-to-Sticker Hint Bar
                     AnimatedVisibility(
-                        visible = inlineSoundsQuery == null && suggestedStickers.isNotEmpty() && !isVoiceRecording && !isVideoRecording
+                        visible = inlineSoundsQuery == null && inlineBotState == null && suggestedStickers.isNotEmpty() && !isVoiceRecording && !isVideoRecording
                     ) {
                         Surface(
                             modifier = Modifier
@@ -4303,8 +4352,12 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             } else if (buttonText.startsWith("Dashboard::")) {
                                                 val botId = buttonText.substringAfter("::")
                                                 navController.navigate("dashboard/$botId")
+                                            } else if (buttonText.startsWith("switch_inline::")) {
+                                                inputText = buttonText.removePrefix("switch_inline::")
                                             } else {
-                                                if (chat.isBot || chat.id == "botfather") {
+                                                val isBotMsg = message.senderId.startsWith("bot_") ||
+                                                    message.senderIdentityId?.startsWith("bot_") == true
+                                                if (chat.isBot || chat.id == "botfather" || isBotMsg) {
                                                     viewModel.handleInlineButtonClick(chatId, buttonText, message.id)
                                                 } else {
                                                     viewModel.sendMessage(chatId, activeAccount?.id ?: "", buttonText, null, expiresIn)
@@ -6768,7 +6821,8 @@ fun MessageBubble(
                     com.example.ui.botapi.InlineKeyboardRenderer(
                         markup = markup,
                         onCallbackQuery = { onButtonClick?.invoke(it) },
-                        onOpenUrl = onBotLinkClick
+                        onOpenUrl = onBotLinkClick,
+                        onSwitchInline = { queryText -> onButtonClick?.invoke("switch_inline::$queryText") }
                     )
                 }
             } else {

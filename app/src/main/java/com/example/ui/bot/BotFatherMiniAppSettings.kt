@@ -1,9 +1,14 @@
 package com.example.ui.bot
 
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,30 +16,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,45 +40,52 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.Contact
+import com.example.ui.botapi.BotAdminRightsCatalog
 import com.example.ui.botapi.BotExtendedConfig
 import com.example.ui.botapi.BotFatherProtocol
-import com.example.ui.botapi.BotGame
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
-import java.util.UUID
-
-private val groupAdminRightsList = listOf(
-    "Change Info", "Delete Messages", "Ban Users", "Invite Users via Link",
-    "Pin Messages", "Manage Video Chats", "Remain Anonymous", "Add New Admins",
-    "Manage Stories", "Post Messages", "Edit Messages", "Manage Topics", "Manage Direct"
-)
-
-private val channelAdminRightsList = listOf(
-    "Change Channel Info", "Post Messages", "Edit Messages of Others", "Delete Messages of Others",
-    "Post Stories", "Edit Stories", "Delete Stories", "Invite Users via Link",
-    "Manage Live Streams", "Add New Admins", "Manage Direct Messages", "View Stats", "Manage Boosts"
-)
+import kotlinx.coroutines.delay
 
 @Composable
 fun BfBotSettingsScreen(
     bot: CustomBot,
     contacts: List<Contact>,
+    ownerUsername: String? = null,
     onOpenInlineSettings: () -> Unit
 ) {
-    val context = LocalContext.current
     val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
+    val primaryUsername = remember(bot.id, bot.extendedConfigJson) { bot.getPrimaryUsername() }
+    val groupRights = remember(bot.id, bot.extendedConfigJson) { bot.normalizedGroupAdminRights() }
+    val channelRights = remember(bot.id, bot.extendedConfigJson) { bot.normalizedChannelAdminRights() }
+
     var expandGroupRights by remember { mutableStateOf(false) }
     var expandChannelRights by remember { mutableStateOf(false) }
-    var showAllowedUsersDialog by remember { mutableStateOf(false) }
+    var showInlineCallbacksMenu by remember { mutableStateOf(false) }
+    var showAllowedUsersSheet by remember { mutableStateOf(false) }
+    var infoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var errorBannerText by remember { mutableStateOf<String?>(null) }
     var privacyUrl by remember(bot.id, bot.privacyPolicyUrl) { mutableStateOf(bot.privacyPolicyUrl.orEmpty()) }
+
+    LaunchedEffect(errorBannerText) {
+        if (errorBannerText != null) {
+            delay(3600)
+            errorBannerText = null
+        }
+    }
 
     fun saveExt(update: (BotExtendedConfig) -> BotExtendedConfig) {
         BotRegistry.updateCustomBot(bot.id) { target ->
@@ -88,558 +93,611 @@ fun BfBotSettingsScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            BfCard {
-                BfNavigationRow(
-                    title = "Inline Mode",
-                    trailingText = if (bot.isInlineEnabled) "On" else "Off",
-                    onClick = onOpenInlineSettings
-                )
-                BfDivider()
-                BfToggleRow("Bot Management Mode", checked = ext.botManagementMode, onCheckedChange = { v -> saveExt { it.copy(botManagementMode = v) } })
-                BfDivider()
-                BfToggleRow("Guest Chat Mode", checked = ext.guestChatMode, onCheckedChange = { v -> saveExt { it.copy(guestChatMode = v) } })
-                BfDivider()
-                BfToggleRow("Guard Mode", checked = ext.guardMode, onCheckedChange = { v -> saveExt { it.copy(guardMode = v) } })
-                BfDivider()
-                BfToggleRow("Secretary Mode", checked = ext.secretaryMode, onCheckedChange = { v -> saveExt { it.copy(secretaryMode = v) } })
-                BfDivider()
-                BfToggleRow("Bot to Bot Communication", checked = ext.botToBotMode, onCheckedChange = { v -> saveExt { it.copy(botToBotMode = v) } })
-                BfDivider()
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Inline-style callbacks", color = BfPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("OFF" to "Off", "INACCESSIBLE" to "If inaccessible", "ALWAYS" to "Always").forEach { (k, label) ->
-                            FilterChip(
-                                selected = ext.inlineStyleCallbacks == k,
-                                onClick = { saveExt { it.copy(inlineStyleCallbacks = k) } },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfSectionHeader("Threads Settings")
-                BfCard {
-                    BfToggleRow("Threaded Mode", checked = ext.threadedMode, onCheckedChange = { v -> saveExt { it.copy(threadedMode = v) } })
-                    if (ext.threadedMode) {
-                        BfDivider()
-                        BfToggleRow("Disallow users to create new threads", checked = ext.disallowUserThreads, onCheckedChange = { v -> saveExt { it.copy(disallowUserThreads = v) } })
-                        BfDivider()
-                        BfToggleRow("Sidebar Mode", checked = ext.sidebarMode, onCheckedChange = { v -> saveExt { it.copy(sidebarMode = v) } })
-                    }
-                }
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfSectionHeader("Groups and Channels")
-                BfCard {
-                    BfToggleRow("Allow Groups", checked = bot.allowGroups, onCheckedChange = { v ->
-                        BotRegistry.updateCustomBot(bot.id) { it.allowGroups = v }
-                    })
-                    BfDivider()
-                    BfToggleRow("Group Privacy", checked = bot.privacyModeEnabled, onCheckedChange = { v ->
-                        BotRegistry.updateCustomBot(bot.id) { it.privacyModeEnabled = v }
-                    })
-                    BfDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { expandGroupRights = !expandGroupRights }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Group Admin Rights (${ext.groupAdminRights.size}/13)", color = BfPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Icon(if (expandGroupRights) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, tint = BfPalette.TextSecondary)
-                    }
-                    if (expandGroupRights) {
-                        groupAdminRightsList.forEach { right ->
-                            val enabled = ext.groupAdminRights.contains(right)
-                            BfToggleRow(right, checked = enabled, onCheckedChange = { checked ->
-                                val next = if (checked) (ext.groupAdminRights + right).distinct() else ext.groupAdminRights - right
-                                saveExt { it.copy(groupAdminRights = next) }
-                            })
-                        }
-                    }
-                    BfDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { expandChannelRights = !expandChannelRights }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Channel Admin Rights (${ext.channelAdminRights.size}/13)", color = BfPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Icon(if (expandChannelRights) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null, tint = BfPalette.TextSecondary)
-                    }
-                    if (expandChannelRights) {
-                        channelAdminRightsList.forEach { right ->
-                            val enabled = ext.channelAdminRights.contains(right)
-                            BfToggleRow(right, checked = enabled, onCheckedChange = { checked ->
-                                val next = if (checked) (ext.channelAdminRights + right).distinct() else ext.channelAdminRights - right
-                                saveExt { it.copy(channelAdminRights = next) }
-                            })
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfSectionHeader("Privacy & Access")
-                BfCard {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BfOutlinedField(
-                            value = privacyUrl,
-                            onValueChange = { privacyUrl = it },
-                            label = "Privacy Policy URL",
-                            placeholder = "https://example.com/privacy"
-                        )
-                        Button(
-                            onClick = {
-                                val clean = if (privacyUrl.isBlank()) null else BotFatherProtocol.validateHttpsUrl(privacyUrl)
-                                if (privacyUrl.isNotBlank() && clean == null) {
-                                    Toast.makeText(context, "Введите корректный HTTPS URL", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    BotRegistry.updateCustomBot(bot.id) { it.privacyPolicyUrl = clean }
-                                    Toast.makeText(context, "Privacy Policy обновлён", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                        ) {
-                            Text("Save Privacy URL", color = Color.White)
-                        }
-                    }
-                    BfDivider()
-                    BfToggleRow("Restrict bot usage", checked = ext.restrictBotUsage, onCheckedChange = { v -> saveExt { it.copy(restrictBotUsage = v) } })
-                    if (ext.restrictBotUsage) {
-                        BfDivider()
-                        BfNavigationRow(
-                            title = "Allowed users",
-                            trailingText = "${ext.allowedUserIds.size}",
-                            onClick = { showAllowedUsersDialog = true }
-                        )
-                    }
-                }
-            }
-        }
+    val callbackLabel = when (ext.inlineStyleCallbacks) {
+        "INACCESSIBLE" -> "If message inaccessible"
+        "ALWAYS" -> "Always"
+        else -> "Off"
     }
 
-    if (showAllowedUsersDialog) {
-        AlertDialog(
-            onDismissRequest = { showAllowedUsersDialog = false },
-            containerColor = BfPalette.Card,
-            title = { Text("Allowed users", color = BfPalette.TextPrimary) },
-            text = {
-                if (contacts.isEmpty()) {
-                    Text("Список контактов пуст.", color = BfPalette.TextSecondary)
-                } else {
-                    Column {
-                        contacts.take(12).forEach { contact ->
-                            val isSelected = ext.allowedUserIds.contains(contact.id)
+    val allowedUsersSummary = remember(ext.allowedUserIds) {
+        if (ext.allowedUserIds.isEmpty()) "You" else "You, +${ext.allowedUserIds.size}"
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Mode Settings Section
+            item {
+                Text(
+                    text = "Mode Settings",
+                    color = BfPalette.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
+            // Inline Mode + Inline Reply Menu
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable(onClick = onOpenInlineSettings)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("bf_settings_inline_mode_row"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Inline Mode",
+                                color = BfPalette.TextPrimary,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = if (bot.isInlineEnabled) "On" else "Off",
+                                color = BfPalette.TextSecondary,
+                                fontSize = 15.sp
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Настройки Inline Mode",
+                                tint = BfPalette.TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        BfDivider()
+                        BfSettingsSwitchRow(
+                            title = "Inline-меню ответов",
+                            subtitle = if (ext.inlineReplyMenuEnabled) {
+                                "Кнопок: ${ext.inlineReplyMenuButtons.size} • Нажмите на Inline Mode для настройки"
+                            } else {
+                                "Добавлять inline-кнопки под ответами бота"
+                            },
+                            checked = ext.inlineReplyMenuEnabled,
+                            onCheckedChange = { enabled ->
+                                saveExt { it.copy(inlineReplyMenuEnabled = enabled) }
+                            },
+                            testTag = "bf_settings_inline_reply_menu_switch"
+                        )
+                    }
+                    BfSettingsCaptionText(
+                        text = "Allows the bot to be invoked in chats by typing @$primaryUsername at the start of a message.",
+                        onReadMoreClick = {
+                            infoDialog = "Inline Mode & Menu" to "Inline Mode позволяет вызывать бота в любом чате через @$primaryUsername. Включённое «Inline-меню ответов» автоматически прикрепляет настроенные inline-кнопки под ответами бота."
+                        },
+                        testTag = "bf_settings_inline_read_more"
+                    )
+                }
+            }
+
+            // Bot Management Mode
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Bot Management Mode",
+                            checked = ext.botManagementMode,
+                            onCheckedChange = { v -> saveExt { it.copy(botManagementMode = v) } },
+                            testTag = "bf_settings_bot_management_switch"
+                        )
+                    }
+                    BfSettingsCaptionText(
+                        text = "Allows the bot to create and manage other bots on behalf of users.",
+                        readMoreLabel = null
+                    )
+                }
+            }
+
+            // Guest Chat Mode
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Guest Chat Mode",
+                            checked = ext.guestChatMode,
+                            onCheckedChange = { enabled ->
+                                if (enabled && !bot.hasActivePremiumUsername()) {
+                                    errorBannerText = "Guest Mode requires an active, unbanned Fragment username assigned to this bot."
+                                    saveExt { it.copy(guestChatMode = false) }
+                                } else {
+                                    saveExt { it.copy(guestChatMode = enabled) }
+                                }
+                            },
+                            testTag = "bf_settings_guest_chat_switch"
+                        )
+                    }
+                    BfSettingsCaptionText(
+                        text = "Users will be able to send your bot a message by mentioning without inviting to the chat.",
+                        onReadMoreClick = {
+                            infoDialog = "Guest Chat Mode" to "Пользователи смогут обращаться к боту в группе по @username без добавления бота в участники. Требует активный коллекционный/Fragment username, привязанный к боту."
+                        },
+                        testTag = "bf_settings_guest_read_more"
+                    )
+                }
+            }
+
+            // Guard Mode
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Guard Mode",
+                            checked = ext.guardMode,
+                            onCheckedChange = { v -> saveExt { it.copy(guardMode = v) } },
+                            testTag = "bf_settings_guard_switch"
+                        )
+                    }
+                    BfSettingsCaptionText(
+                        text = "Allows the bot to gate group joins through a custom mini app and approve, reject, or queue each request.",
+                        onReadMoreClick = {
+                            infoDialog = "Guard Mode" to "Позволяет боту проверять заявки на вступление в группы через собственный Mini App: одобрять, отклонять или ставить в очередь."
+                        },
+                        testTag = "bf_settings_guard_read_more"
+                    )
+                }
+            }
+
+            // Secretary Mode
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Secretary Mode",
+                            checked = ext.secretaryMode,
+                            onCheckedChange = { v -> saveExt { it.copy(secretaryMode = v) } },
+                            testTag = "bf_settings_secretary_switch"
+                        )
+                    }
+                    BfSettingsCaptionText(
+                        text = "Allows the bot to access entire chats and read or send messages on behalf of the user who enabled it in Settings.",
+                        onReadMoreClick = {
+                            infoDialog = "Secretary Mode" to "Разрешает боту работать в режиме бизнес-ассистента: читать контекст чата и отвечать от имени пользователя, подключившего бота."
+                        },
+                        testTag = "bf_settings_secretary_read_more"
+                    )
+                }
+            }
+
+            // Bot to Bot Communication Mode
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Bot to Bot Communication Mode",
+                            checked = ext.botToBotMode,
+                            onCheckedChange = { v -> saveExt { it.copy(botToBotMode = v) } },
+                            testTag = "bf_settings_bot_to_bot_switch"
+                        )
+                    }
+                    BfSettingsCaptionText(
+                        text = "Allow this bot to communicate with other bots in groups and via business accounts.",
+                        warningPrefix = "Bots can easily trigger infinite loops. You must prevent this by implementing filtering or rate limits.",
+                        onReadMoreClick = {
+                            infoDialog = "Bot to Bot Communication" to "Разрешает вашему боту реагировать на сообщения других ботов в группах. Обязательно ограничивайте частоту ответов, чтобы не вызвать бесконечный цикл сообщений."
+                        },
+                        testTag = "bf_settings_bot2bot_read_more"
+                    )
+                }
+            }
+
+            // Inline-style callbacks dropdown
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BfCard {
+                        Box {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        val next = if (isSelected) ext.allowedUserIds - contact.id else (ext.allowedUserIds + contact.id).distinct()
-                                        saveExt { it.copy(allowedUserIds = next) }
-                                    }
-                                    .padding(vertical = 6.dp),
+                                    .heightIn(min = 52.dp)
+                                    .clickable { showInlineCallbacksMenu = true }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("bf_settings_inline_callbacks_dropdown"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked = isSelected, onCheckedChange = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(contact.name, color = BfPalette.TextPrimary, fontSize = 14.sp)
+                                Text(
+                                    text = "Inline-style callbacks",
+                                    color = BfPalette.TextPrimary,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = callbackLabel,
+                                    color = BfPalette.TextSecondary,
+                                    fontSize = 15.sp
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showInlineCallbacksMenu,
+                                onDismissRequest = { showInlineCallbacksMenu = false },
+                                modifier = Modifier.background(Color(0xFF232E3C))
+                            ) {
+                                listOf(
+                                    "OFF" to "Off",
+                                    "INACCESSIBLE" to "If message inaccessible",
+                                    "ALWAYS" to "Always"
+                                ).forEach { (key, label) ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(label, color = BfPalette.TextPrimary, fontSize = 15.sp)
+                                                if (ext.inlineStyleCallbacks == key) {
+                                                    Spacer(Modifier.width(16.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Check,
+                                                        contentDescription = "Выбрано",
+                                                        tint = BfSettingBlueOn,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            saveExt { it.copy(inlineStyleCallbacks = key) }
+                                            showInlineCallbacksMenu = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAllowedUsersDialog = false }) { Text("Готово", color = BfPalette.BlueLight) }
-            }
-        )
-    }
-}
-
-@Composable
-fun BfInlineModeSettingsScreen(bot: CustomBot) {
-    val feedbacks = listOf(0, 1, 10, 50, 100)
-    var placeholder by remember(bot.id, bot.inlinePlaceholder) { mutableStateOf(bot.inlinePlaceholder.orEmpty()) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item { BfSectionHeader("Inline Mode") }
-        item {
-            BfCard {
-                BfToggleRow("Inline Mode", checked = bot.isInlineEnabled, onCheckedChange = { v ->
-                    BotRegistry.updateCustomBot(bot.id) { it.isInlineEnabled = v }
-                })
-                BfDivider()
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BfOutlinedField(
-                        value = placeholder,
-                        onValueChange = {
-                            placeholder = it
-                            BotRegistry.updateCustomBot(bot.id) { target -> target.inlinePlaceholder = it.trim().ifBlank { null } }
-                        },
-                        label = "Placeholder",
-                        placeholder = "Search..."
+                    BfSettingsCaptionText(
+                        text = "When enabled, your bot receives an inline_message_id instead of chat_id and message_id for callback queries on its messages, allowing it to edit messages even when they are no longer available for the bot.",
+                        readMoreLabel = null
                     )
                 }
-                BfDivider()
-                BfToggleRow("Inline Location Data", checked = bot.isInlineGeoEnabled, onCheckedChange = { v ->
-                    BotRegistry.updateCustomBot(bot.id) { it.isInlineGeoEnabled = v }
-                })
-                BfDivider()
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Inline Feedback", color = BfPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        feedbacks.forEach { pct ->
-                            FilterChip(
-                                selected = bot.inlineFeedbackPercent == pct,
-                                onClick = { BotRegistry.updateCustomBot(bot.id) { it.inlineFeedbackPercent = pct } },
-                                label = { Text("$pct%") }
+            }
+
+            // Threads Settings
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Threads Settings",
+                        color = BfPalette.TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Threaded Mode",
+                            checked = ext.threadedMode,
+                            onCheckedChange = { v -> saveExt { it.copy(threadedMode = v) } },
+                            testTag = "bf_settings_threaded_switch"
+                        )
+                        if (ext.threadedMode) {
+                            BfDivider()
+                            BfSettingsSwitchRow(
+                                title = "Disallow users to create new threads",
+                                checked = ext.disallowUserThreads,
+                                onCheckedChange = { v -> saveExt { it.copy(disallowUserThreads = v) } },
+                                testTag = "bf_settings_disallow_threads_switch"
+                            )
+                            BfDivider()
+                            BfSettingsSwitchRow(
+                                title = "Sidebar Mode",
+                                checked = ext.sidebarMode,
+                                onCheckedChange = { v -> saveExt { it.copy(sidebarMode = v) } },
+                                testTag = "bf_settings_sidebar_mode_switch"
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun BfLoginWidgetScreen(bot: CustomBot) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    var domainInput by remember(bot.id, bot.domain) { mutableStateOf(bot.domain.orEmpty()) }
-    val oidc = ext.oidcConfig
-    var androidPkg by remember(bot.id, oidc.androidPackage) { mutableStateOf(oidc.androidPackage) }
-    var iosBundle by remember(bot.id, oidc.iosBundleId) { mutableStateOf(oidc.iosBundleId) }
-    var redirectInput by remember(bot.id, oidc.redirectUris) { mutableStateOf(oidc.redirectUris.joinToString("\n")) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item { BfSectionHeader("Legacy Widget") }
-        item {
-            BfCard {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BfOutlinedField(value = domainInput, onValueChange = { domainInput = it }, label = "Website Domain", placeholder = "example.com")
-                    Button(
-                        onClick = {
-                            val norm = BotFatherProtocol.normalizeDomain(domainInput)
-                            if (domainInput.isNotBlank() && norm == null) {
-                                Toast.makeText(context, "Неверный домен", Toast.LENGTH_SHORT).show()
-                            } else {
-                                BotRegistry.updateCustomBot(bot.id) { it.domain = norm }
-                                Toast.makeText(context, "Домен сохранён", Toast.LENGTH_SHORT).show()
-                            }
+                    BfSettingsCaptionText(
+                        text = "Allows bots to natively support threaded conversations with users and stream live responses as they're generated, subject to an additional fee for Telegram Star purchases.",
+                        onReadMoreClick = {
+                            infoDialog = "Threads Settings" to "Включает отдельные ветки диалогов внутри личного чата с ботом и потоковый вывод ответов. Можно запретить пользователям создавать новые ветки вручную и включить боковую панель веток."
                         },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                    ) { Text("Update Domain", color = Color.White) }
+                        testTag = "bf_settings_threads_read_more"
+                    )
                 }
             }
-        }
 
-        item { BfSectionHeader("OAuth 2.0 / OIDC") }
-        item {
-            BfCard {
-                BfToggleRow(
-                    title = "Enable OIDC",
-                    checked = oidc.enabled,
-                    onCheckedChange = { enabled ->
-                        val nextOidc = if (enabled && oidc.clientId.isBlank()) {
-                            oidc.copy(
-                                enabled = true,
-                                clientId = "${if (bot.numericId > 0) bot.numericId else 100000L}",
-                                clientSecret = "sec_${UUID.randomUUID().toString().replace("-", "").take(24)}"
-                            )
-                        } else oidc.copy(enabled = enabled)
-                        BotRegistry.updateCustomBot(bot.id) { it.writeExtendedConfig(ext.copy(oidcConfig = nextOidc)) }
+            // Groups and Channels
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Groups and Channels",
+                        color = BfPalette.TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Allow Groups",
+                            subtitle = "Enable bots in groups for tasks like posting announcements or celebrating birthdays.",
+                            checked = bot.allowGroups,
+                            onCheckedChange = { enabled ->
+                                BotRegistry.updateCustomBot(bot.id) { it.allowGroups = enabled }
+                            },
+                            testTag = "bf_settings_allow_groups_switch"
+                        )
+                        BfDivider()
+                        BfSettingsSwitchRow(
+                            title = "Group Privacy",
+                            subtitle = "Receive only messages that mention or reply to your bot, or contain /commands.",
+                            checked = bot.privacyModeEnabled,
+                            onCheckedChange = { enabled ->
+                                BotRegistry.updateCustomBot(bot.id) { it.privacyModeEnabled = enabled }
+                            },
+                            testTag = "bf_settings_group_privacy_switch"
+                        )
+                        BfDivider()
+                        BfAdminRightsAccordionCardSection(
+                            title = "Group Admin Rights",
+                            allRights = BotAdminRightsCatalog.GROUP_ADMIN_RIGHTS_13,
+                            selectedRights = groupRights,
+                            expanded = expandGroupRights,
+                            onToggleExpand = { expandGroupRights = !expandGroupRights },
+                            onMasterToggle = { enabled ->
+                                saveExt { cur ->
+                                    if (enabled) {
+                                        val restored = cur.cachedGroupAdminRights.ifEmpty { BotAdminRightsCatalog.GROUP_ADMIN_RIGHTS_13 }
+                                        cur.copy(groupAdminRights = restored)
+                                    } else {
+                                        cur.copy(
+                                            cachedGroupAdminRights = BotAdminRightsCatalog.normalizeGroupRights(cur.groupAdminRights),
+                                            groupAdminRights = emptyList()
+                                        )
+                                    }
+                                }
+                            },
+                            onToggleRight = { right ->
+                                saveExt { cur ->
+                                    val normalized = BotAdminRightsCatalog.normalizeGroupRights(cur.groupAdminRights)
+                                    val next = if (right in normalized) normalized - right else (normalized + right).distinct()
+                                    cur.copy(groupAdminRights = next)
+                                }
+                            },
+                            testTagPrefix = "bf_group_rights"
+                        )
+                        BfDivider()
+                        BfAdminRightsAccordionCardSection(
+                            title = "Channel Admin Rights",
+                            allRights = BotAdminRightsCatalog.CHANNEL_ADMIN_RIGHTS_13,
+                            selectedRights = channelRights,
+                            expanded = expandChannelRights,
+                            onToggleExpand = { expandChannelRights = !expandChannelRights },
+                            onMasterToggle = { enabled ->
+                                saveExt { cur ->
+                                    if (enabled) {
+                                        val restored = cur.cachedChannelAdminRights.ifEmpty { BotAdminRightsCatalog.CHANNEL_ADMIN_RIGHTS_13 }
+                                        cur.copy(channelAdminRights = restored)
+                                    } else {
+                                        cur.copy(
+                                            cachedChannelAdminRights = BotAdminRightsCatalog.normalizeChannelRights(cur.channelAdminRights),
+                                            channelAdminRights = emptyList()
+                                        )
+                                    }
+                                }
+                            },
+                            onToggleRight = { right ->
+                                saveExt { cur ->
+                                    val normalized = BotAdminRightsCatalog.normalizeChannelRights(cur.channelAdminRights)
+                                    val next = if (right in normalized) normalized - right else (normalized + right).distinct()
+                                    cur.copy(channelAdminRights = next)
+                                }
+                            },
+                            testTagPrefix = "bf_channel_rights"
+                        )
                     }
-                )
-                if (oidc.enabled) {
-                    BfDivider()
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Client ID: ${oidc.clientId}", color = BfPalette.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { clipboard.setText(AnnotatedString(oidc.clientId)) }) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = BfPalette.BlueLight, modifier = Modifier.size(18.dp))
+                    BfSettingsCaptionText(
+                        text = "You can choose which rights the bot will request by default when added as a group/channel admin.\n\nIf the bot doesn't support managing groups or channels, disable the group or channel switches.",
+                        onReadMoreClick = {
+                            infoDialog = "Group & Channel Admin Rights" to "Выбранные права администратора автоматически запрашиваются и применяются при добавлении или назначении бота администратором в группе или канале."
+                        },
+                        testTag = "bf_settings_rights_read_more"
+                    )
+                }
+            }
+
+            // Privacy Policy
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Privacy Policy",
+                        color = BfPalette.TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    BfCard {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (privacyUrl.isEmpty()) {
+                                Text(
+                                    text = "Enter URL",
+                                    color = BfPalette.TextSecondary.copy(alpha = 0.72f),
+                                    fontSize = 15.5.sp
+                                )
                             }
+                            BasicTextField(
+                                value = privacyUrl,
+                                onValueChange = { next ->
+                                    privacyUrl = next
+                                    val trimmed = next.trim()
+                                    if (trimmed.isEmpty()) {
+                                        BotRegistry.updateCustomBot(bot.id) { it.privacyPolicyUrl = null }
+                                    } else {
+                                        BotFatherProtocol.validateHttpsUrl(trimmed)?.let { valid ->
+                                            BotRegistry.updateCustomBot(bot.id) { it.privacyPolicyUrl = valid }
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(color = BfPalette.TextPrimary, fontSize = 15.5.sp),
+                                cursorBrush = SolidColor(BfSettingLinkBlue),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("bf_settings_privacy_url_input")
+                            )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Secret: ${oidc.clientSecret.take(10)}••••", color = BfPalette.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            IconButton(onClick = {
-                                val next = oidc.copy(clientSecret = "sec_${UUID.randomUUID().toString().replace("-", "").take(24)}")
-                                BotRegistry.updateCustomBot(bot.id) { it.writeExtendedConfig(ext.copy(oidcConfig = next)) }
-                            }) {
-                                Icon(Icons.Filled.Refresh, contentDescription = null, tint = BfPalette.Orange, modifier = Modifier.size(18.dp))
+                    }
+                    if (privacyUrl.isNotBlank() && BotFatherProtocol.validateHttpsUrl(privacyUrl) == null) {
+                        Text(
+                            text = "Укажите корректный HTTPS URL (например, https://example.com/privacy).",
+                            color = BfSettingCoralOff,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
+                    val privacyAnnotated = remember {
+                        buildAnnotatedString {
+                            append("Enter a link to your bot's Privacy Policy. If no link is entered, the ")
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "standard_privacy",
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            color = BfSettingLinkBlue,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    ),
+                                    linkInteractionListener = {
+                                        infoDialog = "Standard Privacy Policy" to "Если своя ссылка не задана, для бота и его Mini App применяется стандартная политика конфиденциальности: пользовательские данные не передаются третьим лицам и используются только для работы команд бота."
+                                    }
+                                )
+                            ) {
+                                append("Standard Privacy Policy for Bots and Mini Apps")
                             }
+                            append(" will be used.")
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("RS256", "ES256", "EdDSA", "ES256K").forEach { alg ->
-                                FilterChip(
-                                    selected = oidc.signingAlgorithm == alg,
-                                    onClick = {
-                                        BotRegistry.updateCustomBot(bot.id) { it.writeExtendedConfig(ext.copy(oidcConfig = oidc.copy(signingAlgorithm = alg))) }
-                                    },
-                                    label = { Text(alg, fontSize = 11.sp) }
+                    }
+                    Text(
+                        text = privacyAnnotated,
+                        color = BfPalette.TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp)
+                            .testTag("bf_settings_standard_privacy_link")
+                    )
+                }
+            }
+
+            // Access
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Access",
+                        color = BfPalette.TextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Restrict bot usage",
+                            checked = ext.restrictBotUsage,
+                            onCheckedChange = { enabled ->
+                                saveExt { it.copy(restrictBotUsage = enabled) }
+                            },
+                            testTag = "bf_settings_restrict_usage_switch"
+                        )
+                        if (ext.restrictBotUsage) {
+                            BfDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clickable { showAllowedUsersSheet = true }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("bf_settings_allowed_users_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Allowed users",
+                                    color = BfPalette.TextPrimary,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = allowedUsersSummary,
+                                    color = BfPalette.TextSecondary,
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Выбрать пользователей",
+                                    tint = BfPalette.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
-                        BfOutlinedField(value = redirectInput, onValueChange = { redirectInput = it }, label = "Redirect URIs", singleLine = false, minLines = 2)
-                        BfOutlinedField(value = androidPkg, onValueChange = { androidPkg = it }, label = "Android Package")
-                        BfOutlinedField(value = iosBundle, onValueChange = { iosBundle = it }, label = "iOS Bundle ID")
-                        Button(
-                            onClick = {
-                                val uris = redirectInput.lines().map { it.trim() }.filter { it.isNotBlank() }
-                                BotRegistry.updateCustomBot(bot.id) {
-                                    it.writeExtendedConfig(ext.copy(oidcConfig = oidc.copy(redirectUris = uris, androidPackage = androidPkg.trim(), iosBundleId = iosBundle.trim())))
-                                }
-                                Toast.makeText(context, "OIDC настройки сохранены", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                        ) { Text("Save OIDC", color = Color.White) }
                     }
                 }
             }
         }
-    }
-}
 
-@Composable
-fun BfServerlessScreen(bot: CustomBot) {
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    var codeInput by remember(bot.id, bot.code) { mutableStateOf(bot.code) }
-    var webhookInput by remember(bot.id, bot.webhookUrl) { mutableStateOf(bot.webhookUrl.orEmpty()) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item { BfSectionHeader("Serverless (beta)") }
-        item {
-            BfCard {
-                BfToggleRow("Enable Serverless Runtime", checked = ext.serverlessEnabled, onCheckedChange = { enabled ->
-                    BotRegistry.updateCustomBot(bot.id) { it.writeExtendedConfig(ext.copy(serverlessEnabled = enabled)) }
-                })
-                BfDivider()
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BfOutlinedField(value = webhookInput, onValueChange = { webhookInput = it }, label = "Webhook Endpoint", placeholder = "https://...")
-                    BfOutlinedField(value = codeInput, onValueChange = { codeInput = it }, label = "Cloud Handler Script", singleLine = false, minLines = 5)
-                    Button(
-                        onClick = {
-                            BotRegistry.updateCustomBot(bot.id) {
-                                it.code = codeInput
-                                it.webhookUrl = webhookInput.trim().ifBlank { null }
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                    ) { Text("Deploy Handler", color = Color.White) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun BfGamesScreen(bot: CustomBot) {
-    val context = LocalContext.current
-    var showCreate by remember { mutableStateOf(false) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item { BfSectionHeader("Games") }
-        item {
-            BfCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clickable { showCreate = true }.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = BfPalette.BlueLight)
-                    Spacer(Modifier.width(12.dp))
-                    Text("Create a New Game", color = BfPalette.BlueLight, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                }
-                bot.games.forEach { g ->
-                    BfDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(g.title, color = BfPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("t.me/${bot.id}?game=${g.shortName}", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                        }
-                        IconButton(onClick = {
-                            BotRegistry.updateCustomBot(bot.id) { target -> target.games.removeAll { it.shortName == g.shortName } }
-                        }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = BfPalette.Red)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (showCreate) {
-        var title by remember { mutableStateOf("") }
-        var shortName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCreate = false },
-            containerColor = BfPalette.Card,
-            title = { Text("New HTML5 Game", color = BfPalette.TextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BfOutlinedField(value = title, onValueChange = { title = it }, label = "Title")
-                    BfOutlinedField(value = shortName, onValueChange = { shortName = it }, label = "Short Name")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val clean = shortName.trim().lowercase()
-                    if (title.isBlank() || !BotFatherProtocol.validateShortName(clean)) {
-                        Toast.makeText(context, "Некорректные данные игры", Toast.LENGTH_SHORT).show()
-                        return@TextButton
-                    }
-                    BotRegistry.updateCustomBot(bot.id) { target ->
-                        target.games.removeAll { it.shortName == clean }
-                        target.games.add(BotGame(shortName = clean, title = title.trim()))
-                    }
-                    showCreate = false
-                }) { Text("Create", color = BfPalette.BlueLight) }
-            },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } }
-        )
-    }
-}
-
-@Composable
-fun BfPaymentsScreen(bot: CustomBot) {
-    val context = LocalContext.current
-    val providers = listOf("Stripe", "YooKassa", "Smart Glocal", "Payme", "Click", "SberPay")
-    var selectedProvider by remember { mutableStateOf<String?>(null) }
-    var tokenInput by remember { mutableStateOf("") }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item { BfSectionHeader("Payment Providers") }
-        item {
-            BfCard {
-                providers.forEachIndexed { idx, provider ->
-                    if (idx > 0) BfDivider()
-                    val connected = bot.paymentProviders.containsKey(provider)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            selectedProvider = provider
-                            tokenInput = bot.paymentProviders[provider].orEmpty()
-                        }.padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(provider, color = BfPalette.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        if (connected) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Check, contentDescription = null, tint = BfPalette.Green, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Connected", color = BfPalette.Green, fontSize = 12.sp)
-                            }
-                        } else {
-                            Text("Connect", color = BfPalette.BlueLight, fontSize = 13.sp)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if (selectedProvider != null) {
-        AlertDialog(
-            onDismissRequest = { selectedProvider = null },
-            containerColor = BfPalette.Card,
-            title = { Text(selectedProvider!!, color = BfPalette.TextPrimary) },
-            text = { BfOutlinedField(value = tokenInput, onValueChange = { tokenInput = it }, label = "Provider Token") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val p = selectedProvider!!
-                    BotRegistry.updateCustomBot(bot.id) { target ->
-                        if (tokenInput.isBlank()) target.paymentProviders.remove(p) else target.paymentProviders[p] = tokenInput.trim()
-                        target.paymentProviderToken = target.paymentProviders.values.firstOrNull()
-                    }
-                    selectedProvider = null
-                    Toast.makeText(context, "Провайдер обновлён", Toast.LENGTH_SHORT).show()
-                }) { Text("Save", color = BfPalette.BlueLight) }
-            },
-            dismissButton = { TextButton(onClick = { selectedProvider = null }) { Text("Cancel") } }
-        )
-    }
-}
-
-@Composable
-fun BfStarsScreen(bot: CustomBot) {
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        BfSectionHeader("Telegram Stars")
-        BfCard {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Available Balance", color = BfPalette.TextSecondary, fontSize = 13.sp)
-                Text("${ext.starsBalance} ★", color = BfPalette.Orange, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Text("Звёзды начисляются за цифровые товары и платные функции внутри ваших Mini Apps.", color = BfPalette.TextSecondary, fontSize = 13.sp)
-            }
-        }
-    }
-}
-
-@Composable
-fun BfTransferOwnershipScreen(bot: CustomBot, onTransferred: () -> Unit) {
-    val context = LocalContext.current
-    var targetUsername by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        BfSectionHeader("Transfer Ownership")
-        BfOutlinedField(value = targetUsername, onValueChange = { targetUsername = it }, label = "New Owner @username", placeholder = "@username")
-        Button(
-            onClick = {
-                val clean = targetUsername.trim().removePrefix("@")
-                if (clean.length < 3) {
-                    Toast.makeText(context, "Укажите корректный username", Toast.LENGTH_SHORT).show()
-                    return@Button
-                }
-                BotRegistry.updateCustomBot(bot.id) { it.ownerUsername = "@$clean" }
-                Toast.makeText(context, "Владелец обновлён: @$clean", Toast.LENGTH_SHORT).show()
-                onTransferred()
-            },
-            enabled = targetUsername.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
+        // Bottom coral error pill matching screenshot 5
+        AnimatedVisibility(
+            visible = errorBannerText != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Text("Transfer Bot", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Surface(
+                onClick = { errorBannerText = null },
+                shape = RoundedCornerShape(16.dp),
+                color = BfSettingCoralOff,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bf_settings_error_banner")
+            ) {
+                Text(
+                    text = errorBannerText.orEmpty(),
+                    color = Color(0xFF141A23),
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                )
+            }
         }
+    }
+
+    if (showAllowedUsersSheet) {
+        BfAllowedUsersBottomSheet(
+            contacts = contacts,
+            initialSelectedIds = ext.allowedUserIds,
+            ownerDisplayName = ownerUsername?.takeIf { it.isNotBlank() } ?: bot.ownerUsername ?: "You",
+            onDismiss = { showAllowedUsersSheet = false },
+            onConfirmSelection = { selected ->
+                saveExt { it.copy(allowedUserIds = selected.distinct()) }
+                showAllowedUsersSheet = false
+            }
+        )
+    }
+
+    infoDialog?.let { (title, body) ->
+        BfSettingsInfoDialog(
+            title = title,
+            body = body,
+            onDismiss = { infoDialog = null }
+        )
     }
 }

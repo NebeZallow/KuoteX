@@ -3,6 +3,7 @@ package com.example.ui.botapi
 import com.example.botapi.BotApiMoshi
 import com.example.botapi.InlineKeyboardButton
 import com.example.botapi.InlineKeyboardMarkup
+import com.example.botapi.WebAppInfo
 import com.example.data.DirectLinkItem
 import com.example.data.MessengerRepository
 import com.example.data.MiniAppConfig
@@ -13,6 +14,7 @@ import com.example.data.isMiniAppLaunchUrl
 import com.example.miniapp.MiniAppLaunchMode
 import com.example.miniapp.MiniAppThemeParams
 import com.example.ui.Chat
+import com.example.ui.GroupMember
 import com.example.ui.Message
 import com.example.utils.MessageSanitizer
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +95,83 @@ data class BotAdditionalUsername(
     val isActive: Boolean = true
 )
 
+data class BotInlineMenuButton(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String = "",
+    val actionType: String = "CALLBACK", // "CALLBACK", "COMMAND", "URL", "MINI_APP", "SWITCH_INLINE"
+    val payload: String = "",
+    val row: Int = 0
+)
+
+object BotAdminRightsCatalog {
+    val GROUP_ADMIN_RIGHTS_13: List<String> = listOf(
+        "Change Group Info",
+        "Delete Messages",
+        "Restrict Users",
+        "Invite New Users",
+        "Pin Messages",
+        "Add New Admins",
+        "Manage Video Chats",
+        "Promote Anonymous Admins",
+        "Manage Topics",
+        "Post stories",
+        "Edit stories",
+        "Delete stories",
+        "Manage Group"
+    )
+
+    val CHANNEL_ADMIN_RIGHTS_13: List<String> = listOf(
+        "Change Channel Info",
+        "Post Messages",
+        "Edit Messages",
+        "Delete Messages",
+        "Restrict Users",
+        "Add New Admins",
+        "Invite New Users",
+        "Manage Live Streams",
+        "Manage direct messages",
+        "Post stories",
+        "Edit stories",
+        "Delete stories",
+        "Manage Channel"
+    )
+
+    fun normalizeGroupRights(raw: List<String>): List<String> {
+        val map = mapOf(
+            "Change Info" to "Change Group Info",
+            "Ban Users" to "Restrict Users",
+            "Invite Users via Link" to "Invite New Users",
+            "Remain Anonymous" to "Promote Anonymous Admins",
+            "Manage Stories" to "Post stories"
+        )
+        return raw.mapNotNull { item ->
+            val mapped = map[item] ?: item
+            mapped.takeIf { it in GROUP_ADMIN_RIGHTS_13 }
+        }.distinct()
+    }
+
+    fun normalizeChannelRights(raw: List<String>): List<String> {
+        val map = mapOf(
+            "Edit Messages of Others" to "Edit Messages",
+            "Delete Messages of Others" to "Delete Messages",
+            "Invite Users via Link" to "Invite New Users",
+            "Manage Direct Messages" to "Manage direct messages",
+            "Post Stories" to "Post stories",
+            "Edit Stories" to "Edit stories",
+            "Delete Stories" to "Delete stories"
+        )
+        return raw.mapNotNull { item ->
+            val mapped = map[item] ?: item
+            mapped.takeIf { it in CHANNEL_ADMIN_RIGHTS_13 }
+        }.distinct()
+    }
+}
+
+fun defaultInlineMenuButtons(): List<BotInlineMenuButton> = listOf(
+    BotInlineMenuButton(id = "menu_start", text = "📋 Меню", actionType = "COMMAND", payload = "/start", row = 0),
+    BotInlineMenuButton(id = "menu_help", text = "ℹ️ Помощь", actionType = "COMMAND", payload = "/help", row = 0)
+)
+
 data class BotExtendedConfig(
     val mainAppMode: String = "COMPACT",
     val mainAppUrl: String? = null,
@@ -109,11 +188,17 @@ data class BotExtendedConfig(
     val secretaryMode: Boolean = false,
     val botToBotMode: Boolean = false,
     val inlineStyleCallbacks: String = "OFF",
+    val inlineFeedbackProbability: String = "0%",
+    val inlineReplyMenuEnabled: Boolean = false,
+    val inlineReplyMenuScope: String = "ALL_REPLIES", // "ALL_REPLIES", "COMMANDS_ONLY"
+    val inlineReplyMenuButtons: List<BotInlineMenuButton> = defaultInlineMenuButtons(),
     val threadedMode: Boolean = false,
     val disallowUserThreads: Boolean = false,
     val sidebarMode: Boolean = false,
-    val groupAdminRights: List<String> = listOf("Change Info", "Delete Messages", "Ban Users", "Invite Users via Link", "Pin Messages"),
-    val channelAdminRights: List<String> = listOf("Post Messages", "Edit Messages of Others", "Delete Messages of Others"),
+    val groupAdminRights: List<String> = BotAdminRightsCatalog.GROUP_ADMIN_RIGHTS_13,
+    val channelAdminRights: List<String> = BotAdminRightsCatalog.CHANNEL_ADMIN_RIGHTS_13,
+    val cachedGroupAdminRights: List<String> = emptyList(),
+    val cachedChannelAdminRights: List<String> = emptyList(),
     val restrictBotUsage: Boolean = false,
     val allowedUserIds: List<String> = emptyList(),
     val oidcConfig: BotOidcConfig = BotOidcConfig(),
@@ -572,6 +657,169 @@ class CustomBot(
         }
         return keys.size
     }
+    fun hasActivePremiumUsername(): Boolean {
+        return readExtendedConfig().additionalUsernames.any { it.isPremium && it.isActive }
+    }
+
+    fun normalizedGroupAdminRights(): List<String> =
+        BotAdminRightsCatalog.normalizeGroupRights(readExtendedConfig().groupAdminRights)
+
+    fun normalizedChannelAdminRights(): List<String> =
+        BotAdminRightsCatalog.normalizeChannelRights(readExtendedConfig().channelAdminRights)
+
+    fun effectiveInlineFeedbackLabel(): String {
+        val ext = readExtendedConfig()
+        if (ext.inlineFeedbackProbability.isNotBlank()) return ext.inlineFeedbackProbability
+        return when (inlineFeedbackPercent) {
+            0 -> "0%"
+            1 -> "1%"
+            10 -> "10%"
+            100 -> "100%"
+            else -> "${inlineFeedbackPercent}%"
+        }
+    }
+
+    fun canUserInteract(senderId: String, senderUsername: String? = null): Boolean {
+        val ext = readExtendedConfig()
+        if (!ext.restrictBotUsage) return true
+        val ownerClean = ownerUsername?.trim()?.removePrefix("@").orEmpty()
+        val senderUserClean = senderUsername?.trim()?.removePrefix("@").orEmpty()
+        if (ownerClean.isNotBlank() && senderUserClean.equals(ownerClean, ignoreCase = true)) {
+            return true
+        }
+        if (senderId == "you" || senderId.isBlank()) return true
+        if (ext.allowedUserIds.any { it == senderId }) return true
+        // Owner's personal account when ownerUsername is not set or matches
+        return ownerClean.isBlank() && ext.allowedUserIds.isEmpty()
+    }
+
+    fun matchesMention(messageText: String): Boolean {
+        val usernames = getOrderedUsernames().map { it.username.removePrefix("@") } + id + name
+        return usernames.filter { it.isNotBlank() }.any { candidate ->
+            messageText.contains("@$candidate", ignoreCase = true)
+        }
+    }
+
+    fun shouldRespondInGroup(
+        messageText: String,
+        isBotGroupMember: Boolean,
+        isReplyToBot: Boolean,
+        isSenderBot: Boolean
+    ): Boolean {
+        val ext = readExtendedConfig()
+        if (isSenderBot && !ext.botToBotMode) return false
+        val isMentioned = matchesMention(messageText)
+        if (!isBotGroupMember) {
+            return ext.guestChatMode && isMentioned
+        }
+        if (!allowGroups) return false
+        if (!privacyModeEnabled) return true
+        return isMentioned || isReplyToBot || messageText.trimStart().startsWith("/")
+    }
+
+    fun applyGroupPermissionsToMember(member: GroupMember): GroupMember {
+        val rights = normalizedGroupAdminRights().toSet()
+        val hasAdminRights = rights.isNotEmpty()
+        return member.copy(
+            isAdmin = hasAdminRights,
+            role = if (hasAdminRights) "admin" else "bot",
+            canChangeChannelInfo = "Change Group Info" in rights || "Manage Group" in rights,
+            canDeleteMessages = "Delete Messages" in rights,
+            canBanUsers = "Restrict Users" in rights,
+            canManageInvites = "Invite New Users" in rights,
+            canAddAdmins = "Add New Admins" in rights,
+            canManageStreams = "Manage Video Chats" in rights,
+            canPostStories = "Post stories" in rights,
+            canEditStories = "Edit stories" in rights,
+            canDeleteStories = "Delete stories" in rights,
+            canReadMessages = !privacyModeEnabled || hasAdminRights,
+            canSendMessages = allowGroups
+        )
+    }
+
+    fun applyChannelPermissionsToMember(member: GroupMember): GroupMember {
+        val rights = normalizedChannelAdminRights().toSet()
+        val hasAdminRights = rights.isNotEmpty()
+        return member.copy(
+            isAdmin = hasAdminRights,
+            role = if (hasAdminRights) "admin" else "bot",
+            canChangeChannelInfo = "Change Channel Info" in rights || "Manage Channel" in rights,
+            canPostMessages = "Post Messages" in rights,
+            canEditMessages = "Edit Messages" in rights,
+            canDeleteMessages = "Delete Messages" in rights,
+            canBanUsers = "Restrict Users" in rights,
+            canAddAdmins = "Add New Admins" in rights,
+            canManageInvites = "Invite New Users" in rights,
+            canManageStreams = "Manage Live Streams" in rights,
+            canAccessDirectMessages = "Manage direct messages" in rights,
+            canPostStories = "Post stories" in rights,
+            canEditStories = "Edit stories" in rights,
+            canDeleteStories = "Delete stories" in rights
+        )
+    }
+
+    fun buildInlineReplyMenuRows(primaryAppUrl: String? = primaryMiniAppForProfile()): List<List<InlineKeyboardButton>> {
+        val ext = readExtendedConfig()
+        if (!ext.inlineReplyMenuEnabled) return emptyList()
+        val configured = ext.inlineReplyMenuButtons.filter { it.text.isNotBlank() }
+        if (configured.isEmpty()) return emptyList()
+        return configured
+            .sortedWith(compareBy<BotInlineMenuButton> { it.row.coerceIn(0, 4) })
+            .groupBy { it.row.coerceIn(0, 4) }
+            .toSortedMap()
+            .values
+            .map { rowButtons ->
+                rowButtons.map { btn ->
+                    when (btn.actionType.uppercase()) {
+                        "COMMAND" -> {
+                            val cmd = "/" + btn.payload.trim().ifBlank { "start" }.removePrefix("/")
+                            InlineKeyboardButton(text = btn.text.trim(), callbackData = "menu_cmd:$cmd")
+                        }
+                        "URL" -> {
+                            val url = btn.payload.trim().ifBlank { "https://t.me/${getPrimaryUsername()}" }
+                            InlineKeyboardButton(text = btn.text.trim(), url = url)
+                        }
+                        "MINI_APP" -> {
+                            val appUrl = btn.payload.trim().ifBlank {
+                                primaryAppUrl ?: miniAppMenuButtonForChat()?.url ?: "internal://$id/main"
+                            }
+                            InlineKeyboardButton(
+                                text = btn.text.trim(),
+                                url = appUrl,
+                                webApp = WebAppInfo(appUrl)
+                            )
+                        }
+                        "SWITCH_INLINE" -> {
+                            val query = btn.payload.trim()
+                            val switchValue = if (query.isBlank()) "@${getPrimaryUsername()} " else "@${getPrimaryUsername()} $query"
+                            InlineKeyboardButton(
+                                text = btn.text.trim(),
+                                switchInlineQueryCurrentChat = switchValue
+                            )
+                        }
+                        else -> {
+                            val data = btn.payload.trim().ifBlank { btn.text.trim() }
+                            InlineKeyboardButton(text = btn.text.trim(), callbackData = "menu_cb:$data")
+                        }
+                    }
+                }
+            }
+    }
+
+    fun buildMergedReplyMarkupJson(
+        commandRows: List<List<InlineKeyboardButton>>,
+        isCommandReply: Boolean
+    ): String? {
+        val ext = readExtendedConfig()
+        val includeMenu = ext.inlineReplyMenuEnabled &&
+            (ext.inlineReplyMenuScope == "ALL_REPLIES" || isCommandReply)
+        val menuRows = if (includeMenu) buildInlineReplyMenuRows() else emptyList()
+        val combined = commandRows + menuRows
+        if (combined.isEmpty()) return null
+        return BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java)
+            .toJson(InlineKeyboardMarkup(combined))
+    }
+
     override suspend fun onCallbackQuery(
         callbackData: String,
         messageId: String,
@@ -600,9 +848,15 @@ class CustomBot(
         stats.interactionRate = if (stats.activeUsers > 0) stats.totalMessages.toFloat() / stats.activeUsers else 0f
         if (monthlyActiveUsers == 0) monthlyActiveUsers = 1
 
-        logs.add(LogEntry(message = "Received message from ${chat.id}: $messageText"))
+        val ext = readExtendedConfig()
+        if (messageIdToEdit != null) {
+            val inlineId = if (ext.inlineStyleCallbacks != "OFF") messageIdToEdit else "none"
+            logs.add(LogEntry(message = "CallbackQuery [inline_style=${ext.inlineStyleCallbacks}, inline_message_id=$inlineId]: $messageText"))
+        } else {
+            logs.add(LogEntry(message = "Received message from ${chat.id}: $messageText"))
+        }
 
-        if (!webhookUrl.isNullOrBlank()) {
+        if (messageIdToEdit == null && !webhookUrl.isNullOrBlank()) {
             logs.add(LogEntry(message = "Dispatching to webhook: $webhookUrl"))
             try {
                 val responseText = withContext(Dispatchers.IO) {
@@ -646,7 +900,13 @@ class CustomBot(
                         }
                     }
                     logs.add(LogEntry(message = "Webhook reply: $reply"))
-                    sendReply(reply, chat.id, repository)
+                    sendCustomReply(
+                        text = reply,
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = false),
+                        messageIdToEdit = null
+                    )
                 }
                 return
             } catch (e: Exception) {
@@ -654,7 +914,31 @@ class CustomBot(
             }
         }
 
-        val trimmed = messageText.trim()
+        val effectiveInput = when {
+            messageText.startsWith("menu_cmd:") -> messageText.removePrefix("menu_cmd:").trim()
+            messageText.startsWith("menu_cb:") -> {
+                val actionLabel = messageText.removePrefix("menu_cb:").trim()
+                val shouldEditInPlace = messageIdToEdit != null && ext.inlineStyleCallbacks != "OFF"
+                val replyBody = "⚡ Выбрано: «$actionLabel»\n🤖 $name (@${getPrimaryUsername()})"
+                sendCustomReply(
+                    text = replyBody,
+                    chatId = chat.id,
+                    repository = repository,
+                    buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = true),
+                    messageIdToEdit = if (shouldEditInPlace) messageIdToEdit else null
+                )
+                return
+            }
+            else -> messageText
+        }
+
+        val editMessageId = if (messageIdToEdit != null && ext.inlineStyleCallbacks != "OFF") {
+            messageIdToEdit
+        } else {
+            null
+        }
+
+        val trimmed = effectiveInput.trim()
         val firstToken = trimmed.substringBefore(" ")
         val normalizedCmd = "/" + firstToken.removePrefix("/").substringBefore("@").lowercase()
         val commandArgs = if (trimmed.contains(" ")) trimmed.substringAfter(" ").trim() else ""
@@ -678,17 +962,16 @@ class CustomBot(
                 .replace("{args}", commandArgs)
         }
 
-        fun buildActionMarkup(cfg: BotCommandConfig?): String? {
+        fun buildActionRows(cfg: BotCommandConfig?): List<List<InlineKeyboardButton>> {
             val btnText = cfg?.actionButtonText?.trim().orEmpty()
-            if (btnText.isBlank()) return null
+            if (btnText.isBlank()) return emptyList()
             val btnUrl = cfg?.actionButtonUrl?.trim().orEmpty()
             val button = if (btnUrl.startsWith("https://", ignoreCase = true) || btnUrl.startsWith("internal://", ignoreCase = true)) {
                 InlineKeyboardButton(text = btnText, url = btnUrl)
             } else {
                 InlineKeyboardButton(text = btnText, callbackData = btnUrl.ifBlank { cfg?.command ?: normalizedCmd })
             }
-            return BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java)
-                .toJson(InlineKeyboardMarkup(listOf(listOf(button))))
+            return listOf(listOf(button))
         }
 
         val ephemeralPrefix = if (matchedConfig?.ephemeral == true && chat.isGroup) {
@@ -701,7 +984,13 @@ class CustomBot(
             normalizedCmd == "/start" -> {
                 if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
                     val textBody = ephemeralPrefix + formatTemplate(matchedConfig.customReply)
-                    sendCustomReply(textBody, chat.id, repository, buildActionMarkup(matchedConfig))
+                    sendCustomReply(
+                        text = textBody,
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
+                        messageIdToEdit = editMessageId
+                    )
                 } else {
                     val locName = localizedName()
                     val intro = localizedDescription().takeIf { it.isNotBlank() }
@@ -715,30 +1004,36 @@ class CustomBot(
                     } else {
                         ""
                     }
-                    val customBtnMarkup = buildActionMarkup(matchedConfig)
+                    val customRows = buildActionRows(matchedConfig)
                     val menuButton = miniAppMenuButtonForChat()
                     val appUrl = menuButton?.url ?: primaryMiniAppForProfile()
-                    val buttonsJson = customBtnMarkup ?: if (appUrl != null) {
-                        val label = menuButton?.title?.takeIf { it.isNotBlank() }
-                            ?: miniAppTitle?.takeIf { it.isNotBlank() }
-                            ?: "Открыть приложение"
-                        val markup = InlineKeyboardMarkup(
+                    val baseRows = customRows.ifEmpty {
+                        if (appUrl != null) {
+                            val label = menuButton?.title?.takeIf { it.isNotBlank() }
+                                ?: miniAppTitle?.takeIf { it.isNotBlank() }
+                                ?: "Открыть приложение"
                             listOf(listOf(InlineKeyboardButton(text = label, url = appUrl)))
-                        )
-                        BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java).toJson(markup)
-                    } else {
-                        null
+                        } else {
+                            emptyList()
+                        }
                     }
-                    sendCustomReply("$ephemeralPrefix$intro$cmdListText", chat.id, repository, buttonsJson)
+                    sendCustomReply(
+                        text = "$ephemeralPrefix$intro$cmdListText",
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(baseRows, isCommandReply = true),
+                        messageIdToEdit = editMessageId
+                    )
                 }
             }
             normalizedCmd == "/help" -> {
                 if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
                     sendCustomReply(
-                        ephemeralPrefix + formatTemplate(matchedConfig.customReply),
-                        chat.id,
-                        repository,
-                        buildActionMarkup(matchedConfig)
+                        text = ephemeralPrefix + formatTemplate(matchedConfig.customReply),
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
+                        messageIdToEdit = editMessageId
                     )
                 } else {
                     val helpBody = if (allCmds.isNotEmpty()) {
@@ -748,7 +1043,13 @@ class CustomBot(
                     } else {
                         "Бот $name (@$id) готов к работе. Отправьте сообщение или настройте команды через @BotFather."
                     }
-                    sendCustomReply("$ephemeralPrefix$helpBody", chat.id, repository, buildActionMarkup(matchedConfig))
+                    sendCustomReply(
+                        text = "$ephemeralPrefix$helpBody",
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
+                        messageIdToEdit = editMessageId
+                    )
                 }
             }
             trimmed.startsWith("/") -> {
@@ -764,19 +1065,32 @@ class CustomBot(
                         "Выполнена команда /$cmdDisplay: $descDisplay"
                     }
                     sendCustomReply(
-                        "$ephemeralPrefix$body",
-                        chat.id,
-                        repository,
-                        buildActionMarkup(matchedConfig)
+                        text = "$ephemeralPrefix$body",
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
+                        messageIdToEdit = editMessageId
                     )
                 } else {
-                    sendCustomReply("Неизвестная команда $normalizedCmd. Используйте /help.", chat.id, repository, null)
+                    sendCustomReply(
+                        text = "Неизвестная команда $normalizedCmd. Используйте /help.",
+                        chatId = chat.id,
+                        repository = repository,
+                        buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = true),
+                        messageIdToEdit = editMessageId
+                    )
                 }
             }
             else -> {
-                val reply = "Echo from $name: $messageText"
+                val reply = "Echo from $name: $trimmed"
                 logs.add(LogEntry(message = "Replied: $reply"))
-                sendReply(reply, chat.id, repository)
+                sendCustomReply(
+                    text = reply,
+                    chatId = chat.id,
+                    repository = repository,
+                    buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = false),
+                    messageIdToEdit = editMessageId
+                )
             }
         }
     }
@@ -785,9 +1099,22 @@ class CustomBot(
         text: String,
         chatId: String,
         repository: MessengerRepository,
-        buttonsData: String?
+        buttonsData: String?,
+        messageIdToEdit: String? = null
     ) {
         val sanitizedText = MessageSanitizer.sanitize(text)
+        if (messageIdToEdit != null) {
+            val existingMsg = repository.getDecryptedMessageById(messageIdToEdit)
+            if (existingMsg != null) {
+                repository.updateMessageEncrypted(
+                    existingMsg.copy(
+                        text = sanitizedText,
+                        buttonsData = buttonsData
+                    )
+                )
+                return
+            }
+        }
         val replyMsg = Message(
             id = UUID.randomUUID().toString(),
             chatId = chatId,

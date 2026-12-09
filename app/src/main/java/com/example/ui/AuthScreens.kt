@@ -390,6 +390,7 @@ fun LoginScreen(
     var resendTrigger by remember { mutableIntStateOf(0) }
 
     val scope = rememberCoroutineScope()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
     LaunchedEffect(verificationId, resendTrigger) {
         if (verificationId != null) {
@@ -469,9 +470,9 @@ fun LoginScreen(
                     isSendingReset = true
                     resetFeedback = null
                     val resetRes = if (viewModel != null) {
-                        viewModel.sendPasswordReset(targetEmail)
+                        viewModel.sendPasswordReset(targetEmail, context)
                     } else {
-                        FirebaseAuthManager.sendPasswordReset(targetEmail)
+                        FirebaseAuthManager.sendPasswordReset(targetEmail, context)
                     }
                     isSendingReset = false
                     resetFeedback = when (resetRes) {
@@ -508,7 +509,7 @@ fun LoginScreen(
                 val result = if (viewModel != null) {
                     viewModel.signInWithEmail(email, password, context)
                 } else {
-                    FirebaseAuthManager.signInWithEmail(email, password)
+                    FirebaseAuthManager.signInWithEmail(email, password, context)
                 }
                 when (result) {
                     is AuthResult.Success -> {
@@ -584,7 +585,7 @@ fun LoginScreen(
                 val result = if (viewModel != null) {
                     viewModel.verifyPhoneCode(currentVerificationId, smsCode, displayName = null, context = context)
                 } else {
-                    FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode)
+                    FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode, context = context)
                 }
                 when (result) {
                     is AuthResult.Success -> {
@@ -720,6 +721,7 @@ fun LoginScreen(
                     AuthMethodSegmentedSwitch(
                         selected = authMethod,
                         onSelect = {
+                            focusManager.clearFocus(force = true)
                             authMethod = it
                             statusMessage = null
                             phoneError = false
@@ -958,7 +960,10 @@ fun LoginScreen(
                                 color = AuthTextSecondary
                             )
                             TextButton(
-                                onClick = onNavigateToRegister,
+                                onClick = {
+                                    focusManager.clearFocus(force = true)
+                                    onNavigateToRegister()
+                                },
                                 modifier = Modifier.testTag("go_to_register_button")
                             ) {
                                 Text(
@@ -1037,6 +1042,7 @@ fun RegistrationScreen(
     var resendTrigger by remember { mutableIntStateOf(0) }
 
     val scope = rememberCoroutineScope()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
     val cleanUsername = username.trim().removePrefix("@").lowercase()
     val usernameInvalid = cleanUsername.isNotEmpty() && !isValidUsernameFormat(cleanUsername)
@@ -1121,7 +1127,7 @@ fun RegistrationScreen(
                         preferredPhotoUri = avatarUri
                     )
                 } else {
-                    FirebaseAuthManager.registerWithEmail(email, password, displayName.trim())
+                    FirebaseAuthManager.registerWithEmail(email, password, displayName.trim(), context)
                 }
                 when (result) {
                     is AuthResult.Success -> {
@@ -1211,7 +1217,7 @@ fun RegistrationScreen(
                         preferredPhotoUri = avatarUri
                     )
                 } else {
-                    FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode, displayName.trim())
+                    FirebaseAuthManager.verifyPhoneCode(currentVerificationId, smsCode, displayName.trim(), context)
                 }
                 when (result) {
                     is AuthResult.Success -> {
@@ -1252,7 +1258,10 @@ fun RegistrationScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable { onNavigateToLogin() }
+                        .clickable {
+                            focusManager.clearFocus(force = true)
+                            onNavigateToLogin()
+                        }
                         .testTag("register_back_button"),
                     shape = CircleShape,
                     color = AuthFieldContainer,
@@ -1312,6 +1321,7 @@ fun RegistrationScreen(
                 AuthMethodSegmentedSwitch(
                     selected = authMethod,
                     onSelect = {
+                        focusManager.clearFocus(force = true)
                         authMethod = it
                         statusMessage = null
                         phoneError = false
@@ -1628,7 +1638,10 @@ fun RegistrationScreen(
                         color = AuthTextSecondary
                     )
                     TextButton(
-                        onClick = onNavigateToLogin,
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            onNavigateToLogin()
+                        },
                         modifier = Modifier.testTag("go_to_login_button")
                     ) {
                         Text(
