@@ -123,12 +123,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge()
-        com.example.config.configureAppCheck(this, intent)
         com.example.utils.CrashReporter.init(this)
         com.example.utils.CrashReporter.logLifecycleEvent("onCreate")
 
         val pendingChatId = intent?.getStringExtra("OPEN_CHAT_ID")
         val pendingStreamHostId = intent?.getStringExtra("OPEN_STREAM_HOST_ID")
+        val launchIntent = intent
         val appCtx = applicationContext
 
         try {
@@ -166,12 +166,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    // Let Frame 1 commit immediately so SurfaceSyncGroup never times out
+                    // Let Frame 1 and WindowManager sync settle immediately so SurfaceSyncGroup never times out
+                    androidx.compose.runtime.withFrameNanos { }
                     androidx.compose.runtime.withFrameNanos { }
                     try {
                         withContext(Dispatchers.IO) {
                             (application as? KuoteXApplication)?.backgroundPrewarmDone?.await()
                             try {
+                                com.example.config.configureAppCheck(appCtx, launchIntent)
                                 val koin = org.koin.core.context.GlobalContext.get()
                                 koin.get<UserPreferencesRepository>()
                                 koin.get<MessengerRepository>()
@@ -180,6 +182,10 @@ class MainActivity : ComponentActivity() {
                                 koin.get<com.example.data.repository.UserDataRepository>()
                                 com.example.di.Injector.get().themeEngine
                                 com.example.di.Injector.get().messengerSandbox
+                                val db = com.example.di.Injector.get().database
+                                com.example.ui.botapi.BotRegistry.init(db.botDao())
+                                // Pre-construct Koin-injected AppViewModel off the main thread
+                                viewModel.hashCode()
                             } catch (t: Throwable) {
                                 Log.w("MainActivity", "Koin IO prewarm notice: ${t.message}")
                             }

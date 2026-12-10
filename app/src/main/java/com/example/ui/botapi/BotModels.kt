@@ -78,14 +78,39 @@ data class BotLaunchScreenConfig(
     val splashIconId: String = "sparkles"
 )
 
+data class BotNativeAndroidApp(
+    val id: String = UUID.randomUUID().toString(),
+    val packageName: String = "",
+    val sha256Fingerprint: String = ""
+)
+
+data class BotNativeIosApp(
+    val id: String = UUID.randomUUID().toString(),
+    val teamId: String = "",
+    val bundleId: String = ""
+)
+
+data class BotOidcLinkBinding(
+    val url: String = "",
+    val targetType: String = "MINI_APP", // "MAIN_APP", "MENU_BUTTON", "DIRECT_LINK", "INTERNAL_APP"
+    val miniAppKey: String = "",
+    val miniAppTitle: String = "",
+    val miniAppUrl: String = ""
+)
+
 data class BotOidcConfig(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val clientId: String = "",
     val clientSecret: String = "",
     val redirectUris: List<String> = emptyList(),
     val trustedOrigins: List<String> = emptyList(),
     val androidPackage: String = "",
+    val androidSha256: String = "",
+    val iosTeamId: String = "",
     val iosBundleId: String = "",
+    val nativeAndroidApps: List<BotNativeAndroidApp> = emptyList(),
+    val nativeIosApps: List<BotNativeIosApp> = emptyList(),
+    val boundMiniAppBindings: List<BotOidcLinkBinding> = emptyList(),
     val signingAlgorithm: String = "RS256"
 )
 
@@ -307,6 +332,14 @@ object BotFatherProtocol {
         return "$numericId:$suffix"
     }
 
+    fun generateClientSecret(): String {
+        return buildString(43) {
+            repeat(43) {
+                append(tokenChars[random.nextInt(tokenChars.length)])
+            }
+        }
+    }
+
     fun parseCommandsText(input: String): List<BotCommand> {
         return input.lines()
             .mapNotNull { rawLine ->
@@ -351,6 +384,28 @@ object BotFatherProtocol {
             candidate = candidate.substring(0, colonIndex)
         }
         return if (domainRegex.matches(candidate)) candidate else null
+    }
+
+    fun extractOrigin(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("internal://", ignoreCase = true)) {
+            val host = trimmed.removePrefix("internal://").substringBefore("/").substringBefore("?").trim()
+            return host.takeIf { it.isNotBlank() }?.let { "internal://$it" }
+        }
+        return try {
+            val withScheme = if ("://" in trimmed) trimmed else "https://$trimmed"
+            val url = URL(withScheme)
+            val proto = url.protocol.lowercase()
+            if ((proto == "https" || proto == "http") && !url.host.isNullOrBlank()) {
+                val portSuffix = if (url.port != -1 && url.port != url.defaultPort) ":${url.port}" else ""
+                "$proto://${url.host}$portSuffix"
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun validateShortName(raw: String): Boolean {
@@ -532,6 +587,100 @@ class CustomBot(
 
     private fun BotWebApp.toDirectLink(id: String = LEGACY_DIRECT_LINK_PREFIX + shortName.lowercase()) =
         DirectLinkItem(id, shortName, url, title, description, photoUrl)
+
+    fun ensureOidcConfig(): BotOidcConfig {
+        val ext = readExtendedConfig()
+        val raw = ext.oidcConfig
+        val resolvedNumericId = if (numericId > 0L) numericId else BotFatherProtocol.generateBotId()
+        val resolvedClientId = raw.clientId.ifBlank { resolvedNumericId.toString() }
+        val resolvedSecret = raw.clientSecret.ifBlank { BotFatherProtocol.generateClientSecret() }
+        val migratedAndroid = if (raw.nativeAndroidApps.isEmpty() && (raw.androidPackage.isNotBlank() || raw.androidSha256.isNotBlank())) {
+            listOf(BotNativeAndroidApp(packageName = raw.androidPackage, sha256Fingerprint = raw.androidSha256))
+        } else {
+            raw.nativeAndroidApps
+        }
+        val migratedIos = if (raw.nativeIosApps.isEmpty() && (raw.iosBundleId.isNotBlank() || raw.iosTeamId.isNotBlank())) {
+            listOf(BotNativeIosApp(teamId = raw.iosTeamId, bundleId = raw.iosBundleId))
+        } else {
+            raw.nativeIosApps
+        }
+        val validAlgs = setOf("RS256", "ES256", "EdDSA", "ES256K")
+        val resolvedAlg = raw.signingAlgorithm.takeIf { it in validAlgs } ?: "RS256"
+        return raw.copy(
+            enabled = true,
+            clientId = resolvedClientId,
+            clientSecret = resolvedSecret,
+            nativeAndroidApps = migratedAndroid,
+            nativeIosApps = migratedIos,
+            signingAlgorithm = resolvedAlg
+        )
+    }
+
+    fun collectAvailableMiniAppTargets(): List<BotOidcLinkBinding> {
+        val miniCfg = readMiniAppConfig()
+        val items = mutableListOf<BotOidcLinkBinding>()
+        val seenKeys = mutableSetOf<String>()
+
+        if (miniCfg.mainApp.enabled && miniCfg.mainApp.url.isNotBlank()) {
+            val url = miniCfg.mainApp.url.trim()
+            items.add(
+                BotOidcLinkBinding(
+                    url = url,
+                    targetType = "MAIN_APP",
+                    miniAppKey = "main_app",
+                    miniAppTitle = "Main App",
+                    miniAppUrl = url
+                )
+            )
+            seenKeys.add("main:${url.lowercase()}")
+        }
+        if (miniCfg.menuButton.enabled && miniCfg.menuButton.url.isNotBlank()) {
+            val url = miniCfg.menuButton.url.trim()
+            val label = miniCfg.menuButton.title.ifBlank { "Menu Button" }
+            items.add(
+                BotOidcLinkBinding(
+                    url = url,
+                    targetType = "MENU_BUTTON",
+                    miniAppKey = "menu_button",
+                    miniAppTitle = "Menu: $label",
+                    miniAppUrl = url
+                )
+            )
+            seenKeys.add("menu:${url.lowercase()}")
+        }
+        miniCfg.directLinks.forEach { link ->
+            val targetUrl = link.targetUrl.trim()
+            if (targetUrl.isNotBlank()) {
+                items.add(
+                    BotOidcLinkBinding(
+                        url = targetUrl,
+                        targetType = "DIRECT_LINK",
+                        miniAppKey = link.slug,
+                        miniAppTitle = "${link.title.ifBlank { link.slug }} (t.me/$id/${link.slug})",
+                        miniAppUrl = targetUrl
+                    )
+                )
+                seenKeys.add("dl:${link.slug.lowercase()}")
+            }
+        }
+        webApps.forEach { app ->
+            val appUrl = app.url.trim()
+            val key = if (app.isInternal) "internal:${app.shortName.lowercase()}" else "dl:${app.shortName.lowercase()}"
+            if (appUrl.isNotBlank() && key !in seenKeys) {
+                items.add(
+                    BotOidcLinkBinding(
+                        url = appUrl,
+                        targetType = if (app.isInternal) "INTERNAL_APP" else "DIRECT_LINK",
+                        miniAppKey = app.shortName,
+                        miniAppTitle = "${app.title.ifBlank { app.shortName }} (t.me/$id/${app.shortName})",
+                        miniAppUrl = appUrl
+                    )
+                )
+                seenKeys.add(key)
+            }
+        }
+        return items
+    }
 
     fun getOrderedUsernames(): List<BotAdditionalUsername> {
         val cfg = readExtendedConfig()

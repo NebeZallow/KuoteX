@@ -429,7 +429,15 @@ fun BotFatherMiniAppSheet(
 
                                 is BfRoute.LoginWidget -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
-                                    if (bot != null) BfLoginWidgetScreen(bot = bot)
+                                    if (bot != null) {
+                                        BfLoginWidgetScreen(
+                                            bot = bot,
+                                            onLaunchMiniApp = { botId, url ->
+                                                onDismiss()
+                                                onLaunchMiniApp(botId, url)
+                                            }
+                                        )
+                                    }
                                 }
 
                                 is BfRoute.Serverless -> {

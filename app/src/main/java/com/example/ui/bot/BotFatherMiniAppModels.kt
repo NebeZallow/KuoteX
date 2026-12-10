@@ -44,7 +44,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,6 +148,7 @@ fun BfTopBar(
     onShowReport: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     Row(
         modifier = Modifier
@@ -255,7 +259,10 @@ fun BfTopBar(
                     text = { Text("Профиль BotFather") },
                     onClick = {
                         menuExpanded = false
-                        onOpenBotProfile()
+                        scope.launch {
+                            delay(120)
+                            onOpenBotProfile()
+                        }
                     }
                 )
                 DropdownMenuItem(
@@ -269,14 +276,20 @@ fun BfTopBar(
                     text = { Text("Условия использования") },
                     onClick = {
                         menuExpanded = false
-                        onShowTerms()
+                        scope.launch {
+                            delay(100)
+                            onShowTerms()
+                        }
                     }
                 )
                 DropdownMenuItem(
                     text = { Text("Пожаловаться", color = BfPalette.Red) },
                     onClick = {
                         menuExpanded = false
-                        onShowReport()
+                        scope.launch {
+                            delay(100)
+                            onShowReport()
+                        }
                     }
                 )
             }

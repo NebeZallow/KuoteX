@@ -204,7 +204,14 @@ fun BfBotDashboardScreen(
                     BfDivider()
                     BfNavigationRow(Icons.Filled.Settings, BfPalette.TextSecondary, "Bot Settings", onClick = { onNavigate(BfRoute.BotSettings(bot.id)) })
                     BfDivider()
-                    BfNavigationRow(Icons.Filled.Key, BfPalette.Orange, "Login Widget", onClick = { onNavigate(BfRoute.LoginWidget(bot.id)) })
+                    BfNavigationRow(
+                        Icons.Filled.Key,
+                        BfPalette.Orange,
+                        "Login Widget",
+                        subtitle = "Redirect URIs, Mini App, Native Login",
+                        trailingText = ext.oidcConfig.signingAlgorithm.ifBlank { "RS256" },
+                        onClick = { onNavigate(BfRoute.LoginWidget(bot.id)) }
+                    )
                     BfDivider()
                     BfNavigationRow(
                         Icons.Filled.Cloud,
