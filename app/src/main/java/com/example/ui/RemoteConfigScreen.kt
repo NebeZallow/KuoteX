@@ -335,6 +335,14 @@ fun RemoteConfigScreen(viewModel: AppViewModel, navController: NavController) {
                             key = FirebaseRemoteConfigManager.KEY_FEATURE_WEB_APPS,
                             enabled = config.isWebAppsEnabled
                         )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                        FeatureFlagRow(
+                            icon = Icons.Filled.Cloud,
+                            name = "Serverless (Mini Apps)",
+                            key = FirebaseRemoteConfigManager.KEY_FEATURE_SERVERLESS,
+                            enabled = config.isServerlessEnabled
+                        )
                     }
                 }
             }

@@ -42,43 +42,6 @@ import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotGame
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
-import java.util.UUID
-
-@Composable
-fun BfServerlessScreen(bot: CustomBot) {
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    var codeInput by remember(bot.id, bot.code) { mutableStateOf(bot.code) }
-    var webhookInput by remember(bot.id, bot.webhookUrl) { mutableStateOf(bot.webhookUrl.orEmpty()) }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item { BfSectionHeader("Serverless (beta)") }
-        item {
-            BfCard {
-                BfToggleRow("Enable Serverless Runtime", checked = ext.serverlessEnabled, onCheckedChange = { enabled ->
-                    BotRegistry.updateCustomBot(bot.id) { it.writeExtendedConfig(ext.copy(serverlessEnabled = enabled)) }
-                })
-                BfDivider()
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    BfOutlinedField(value = webhookInput, onValueChange = { webhookInput = it }, label = "Webhook Endpoint", placeholder = "https://...")
-                    BfOutlinedField(value = codeInput, onValueChange = { codeInput = it }, label = "Cloud Handler Script", singleLine = false, minLines = 5)
-                    Button(
-                        onClick = {
-                            BotRegistry.updateCustomBot(bot.id) {
-                                it.code = codeInput
-                                it.webhookUrl = webhookInput.trim().ifBlank { null }
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-                    ) { Text("Deploy Handler", color = Color.White) }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun BfGamesScreen(bot: CustomBot) {

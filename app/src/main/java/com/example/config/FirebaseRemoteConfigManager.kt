@@ -26,6 +26,7 @@ data class AppConfig(
     val isScheduledMessagesEnabled: Boolean = true,
     val isNeonParticlesEnabled: Boolean = true,
     val isWebAppsEnabled: Boolean = true,
+    val isServerlessEnabled: Boolean = false,
     val isMaintenanceMode: Boolean = false,
     val maintenanceMessage: String = "Приложение находится на плановом обслуживании. Скоро вернемся!",
     val minRequiredVersion: Long = 1,
@@ -53,6 +54,7 @@ object FirebaseRemoteConfigManager {
     const val KEY_FEATURE_SCHEDULED_MESSAGES = "feature_scheduled_messages"
     const val KEY_FEATURE_NEON_PARTICLES = "feature_neon_particles"
     const val KEY_FEATURE_WEB_APPS = "feature_web_apps"
+    const val KEY_FEATURE_SERVERLESS = "feature_serverless_enabled"
 
     // Operational Parameters Keys
     const val KEY_MAINTENANCE_MODE = "maintenance_mode"
@@ -139,6 +141,7 @@ object FirebaseRemoteConfigManager {
             KEY_FEATURE_SCHEDULED_MESSAGES to true,
             KEY_FEATURE_NEON_PARTICLES to true,
             KEY_FEATURE_WEB_APPS to true,
+            KEY_FEATURE_SERVERLESS to false,
             KEY_MAINTENANCE_MODE to false,
             KEY_MAINTENANCE_MESSAGE to "Приложение находится на плановом обслуживании. Скоро вернемся!",
             KEY_MIN_REQUIRED_VERSION to 1L,
@@ -193,6 +196,7 @@ object FirebaseRemoteConfigManager {
             val scheduled = remoteConfig.getBoolean(KEY_FEATURE_SCHEDULED_MESSAGES)
             val neon = remoteConfig.getBoolean(KEY_FEATURE_NEON_PARTICLES)
             val webApps = remoteConfig.getBoolean(KEY_FEATURE_WEB_APPS)
+            val serverless = remoteConfig.getBoolean(KEY_FEATURE_SERVERLESS)
             val maintenance = remoteConfig.getBoolean(KEY_MAINTENANCE_MODE)
             val maintenanceMsg = remoteConfig.getString(KEY_MAINTENANCE_MESSAGE).ifBlank {
                 "Приложение находится на плановом обслуживании. Скоро вернемся!"
@@ -212,6 +216,7 @@ object FirebaseRemoteConfigManager {
                 isScheduledMessagesEnabled = scheduled,
                 isNeonParticlesEnabled = neon,
                 isWebAppsEnabled = webApps,
+                isServerlessEnabled = serverless,
                 isMaintenanceMode = maintenance,
                 maintenanceMessage = maintenanceMsg,
                 minRequiredVersion = minVersion,
@@ -276,6 +281,7 @@ object FirebaseRemoteConfigManager {
             KEY_FEATURE_SCHEDULED_MESSAGES to current.isScheduledMessagesEnabled,
             KEY_FEATURE_NEON_PARTICLES to current.isNeonParticlesEnabled,
             KEY_FEATURE_WEB_APPS to current.isWebAppsEnabled,
+            KEY_FEATURE_SERVERLESS to current.isServerlessEnabled,
             KEY_MAINTENANCE_MODE to current.isMaintenanceMode,
             KEY_MAINTENANCE_MESSAGE to current.maintenanceMessage,
             KEY_MIN_REQUIRED_VERSION to current.minRequiredVersion,

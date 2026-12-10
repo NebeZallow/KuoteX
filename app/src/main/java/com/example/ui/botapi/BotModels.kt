@@ -128,6 +128,19 @@ data class BotInlineMenuButton(
     val row: Int = 0
 )
 
+data class BotServerlessConfig(
+    val waitlistRegistered: Boolean = false,
+    val waitlistRegisteredAt: Long = 0L,
+    val registeredUserId: String = "",
+    val boundMiniAppKey: String = "",
+    val boundMiniAppTitle: String = "",
+    val boundMiniAppUrl: String = "",
+    val autoActivatedOnRelease: Boolean = false,
+    val instantActivatedAt: Long = 0L,
+    val functionRuntime: String = "JavaScript (ES2023)",
+    val sharedLibraries: List<String> = emptyList()
+)
+
 object BotAdminRightsCatalog {
     val GROUP_ADMIN_RIGHTS_13: List<String> = listOf(
         "Change Group Info",
@@ -229,6 +242,7 @@ data class BotExtendedConfig(
     val oidcConfig: BotOidcConfig = BotOidcConfig(),
     val serverlessEnabled: Boolean = false,
     val serverlessWebhookLog: String = "",
+    val serverlessConfig: BotServerlessConfig = BotServerlessConfig(),
     val starsBalance: Long = 0L,
     val miniAppConfig: MiniAppConfig? = null
 ) {

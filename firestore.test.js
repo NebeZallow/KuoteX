@@ -1194,5 +1194,84 @@ test("Signal E2E Key Bundles: owner publish, peer get/OTP consume, anti-poisonin
   );
 });
 
+test("Serverless Waitlist & App Releases: owner-scoped registration, Mini App rebinding, activation, read-only releases", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  const validWaitlistDoc = {
+    userId: ALICE_UID,
+    botId: "my_demo_bot",
+    botName: "Demo Bot",
+    miniAppKey: "main_app",
+    miniAppTitle: "Main App",
+    miniAppUrl: "https://example.com/app",
+    status: "WAITLIST",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").set(validWaitlistDoc)
+  );
+  await assertFails(unauthDb.collection("app_releases").doc("serverless").get());
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").set({
+      ...validWaitlistDoc,
+      userId: BOB_UID,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").set(validWaitlistDoc)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").update({
+      miniAppKey: "shop",
+      miniAppTitle: "Shop Mini App",
+      miniAppUrl: "internal://my_demo_bot/shop",
+      status: "ACTIVE",
+      updatedAt: new Date(Date.now() - 500),
+      activatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").update({
+      createdAt: new Date(Date.now() - 5000),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").update({
+      status: "INVALID_STATUS",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("serverless_waitlist").doc("my_demo_bot").delete()
+  );
+
+  await assertSucceeds(aliceDb.collection("app_releases").doc("serverless").get());
+  await assertFails(aliceDb.collection("app_releases").get());
+  await assertFails(
+    aliceDb.collection("app_releases").doc("serverless").set({
+      released: true,
+      version: "1.0.0",
+      releasedAt: now,
+    })
+  );
+});
+
 
 

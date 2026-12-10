@@ -45,6 +45,7 @@ object BotRegistry {
                         customBots[bot.id] = bot
                     }
                     bumpVersion()
+                    ServerlessWaitlistManager.reconcileWithReleasedState()
                 } catch (e: Exception) {
                     Log.e("BotRegistry", "Failed to load custom bots", e)
                 }

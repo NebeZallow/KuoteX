@@ -442,7 +442,12 @@ fun BotFatherMiniAppSheet(
 
                                 is BfRoute.Serverless -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
-                                    if (bot != null) BfServerlessScreen(bot = bot)
+                                    if (bot != null) {
+                                        BfServerlessScreen(
+                                            bot = bot,
+                                            onOpenMiniApps = { navigateTo(BfRoute.MiniApps(bot.id)) }
+                                        )
+                                    }
                                 }
 
                                 is BfRoute.Games -> {

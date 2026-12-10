@@ -335,6 +335,35 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" }
       },
       "required": ["keyId", "publicKey", "createdAt"]
+    },
+    "ServerlessWaitlistEntry": {
+      "title": "ServerlessWaitlistEntry",
+      "description": "User waitlist application binding Serverless cloud runtime to a bot Mini App.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Applicant Firebase UID" },
+        "botId": { "type": "string", "description": "Bot identifier/username" },
+        "botName": { "type": "string", "description": "Bot display name" },
+        "miniAppKey": { "type": "string", "description": "Bound Mini App identifier (main_app, menu_button, slug)" },
+        "miniAppTitle": { "type": "string", "description": "Bound Mini App title" },
+        "miniAppUrl": { "type": "string", "description": "Bound Mini App URL" },
+        "status": { "type": "string", "enum": ["WAITLIST", "ACTIVE"], "description": "Waitlist or auto-activated release status" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" },
+        "activatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of instant activation on release" }
+      },
+      "required": ["userId", "botId", "botName", "miniAppKey", "miniAppTitle", "miniAppUrl", "status", "createdAt", "updatedAt"]
+    },
+    "AppFeatureRelease": {
+      "title": "AppFeatureRelease",
+      "description": "Server-controlled feature release flag document (read-only for signed-in clients).",
+      "type": "object",
+      "properties": {
+        "released": { "type": "boolean", "description": "Whether the feature is released globally" },
+        "version": { "type": "string", "description": "Release version tag" },
+        "releasedAt": { "type": "string", "format": "date-time", "description": "Server release timestamp" }
+      },
+      "required": ["released"]
     }
   },
   "firestore": {
@@ -409,6 +438,14 @@
     "/e2e_key_bundles/{userId}/one_time_prekeys/{preKeyId}": {
       "schema": "#/entities/E2EOneTimePreKey",
       "description": "Single-use Signal One-Time PreKeys"
+    },
+    "/users/{userId}/serverless_waitlist/{botId}": {
+      "schema": "#/entities/ServerlessWaitlistEntry",
+      "description": "Per-user Serverless waitlist applications bound to Mini Apps"
+    },
+    "/app_releases/{releaseId}": {
+      "schema": "#/entities/AppFeatureRelease",
+      "description": "Global feature release flags (read-only for authenticated users)"
     }
   }
 }

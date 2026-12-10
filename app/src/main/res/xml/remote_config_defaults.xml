@@ -25,6 +25,10 @@
         <key>feature_web_apps</key>
         <value>true</value>
     </entry>
+    <entry>
+        <key>feature_serverless_enabled</key>
+        <value>false</value>
+    </entry>
 
     <!-- Operational App Parameters -->
     <entry>

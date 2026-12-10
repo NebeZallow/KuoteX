@@ -445,6 +445,27 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidServerlessWaitlistEntry(data) {
+      return data.keys().hasAll([
+               'userId', 'botId', 'botName', 'miniAppKey',
+               'miniAppTitle', 'miniAppUrl', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'botId', 'botName', 'miniAppKey',
+               'miniAppTitle', 'miniAppUrl', 'status', 'createdAt', 'updatedAt', 'activatedAt'
+             ]) &&
+             isBoundedString(data.userId, 1, 128) &&
+             isBoundedString(data.botId, 1, 128) &&
+             isBoundedString(data.botName, 1, 120) &&
+             isBoundedString(data.miniAppKey, 1, 128) &&
+             isBoundedString(data.miniAppTitle, 1, 160) &&
+             isBoundedString(data.miniAppUrl, 0, 500) &&
+             data.status in ['WAITLIST', 'ACTIVE'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('activatedAt' in data) || (data.activatedAt is timestamp && data.activatedAt <= request.time));
+    }
+
     // --- Collection Rules ---
 
     // 1. User Ecosystem Accounts (/users/{userId})
@@ -485,6 +506,30 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastActive', 'updatedAt']);
 
         allow delete: if false;
+      }
+
+      // Serverless Waitlist Applications (/users/{userId}/serverless_waitlist/{botId})
+      match /serverless_waitlist/{botId} {
+        allow get, list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(botId) &&
+                         isValidServerlessWaitlistEntry(incoming()) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().botId == botId;
+
+        allow update: if isOwner(userId) &&
+                         isValidId(botId) &&
+                         isValidServerlessWaitlistEntry(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().botId == existing().botId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'botName', 'miniAppKey', 'miniAppTitle', 'miniAppUrl',
+                           'status', 'updatedAt', 'activatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(botId);
       }
     }
 
@@ -922,6 +967,12 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(preKeyId);
       }
+    }
+
+    // 11. Global Feature Releases (/app_releases/{releaseId}) - client read-only
+    match /app_releases/{releaseId} {
+      allow get: if isSignedIn() && isValidId(releaseId);
+      allow list, create, update, delete: if false;
     }
   }
 }

@@ -76,6 +76,11 @@ class KuoteXApplication : Application(), ImageLoaderFactory {
                     Log.w("KuoteXApplication", "FirebaseRemoteConfigManager init: ${e.message}")
                 }
                 try {
+                    com.example.ui.botapi.ServerlessWaitlistManager.init(appContext)
+                } catch (e: Exception) {
+                    Log.w("KuoteXApplication", "ServerlessWaitlistManager init: ${e.message}")
+                }
+                try {
                     FirebaseAnalyticsHelper.init(appContext)
                 } catch (e: Exception) {
                     Log.w("KuoteXApplication", "FirebaseAnalyticsHelper init: ${e.message}")

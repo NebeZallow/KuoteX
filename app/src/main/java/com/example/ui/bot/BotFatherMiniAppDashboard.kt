@@ -58,9 +58,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
+import com.example.ui.botapi.ServerlessWaitlistManager
 
 @Composable
 fun BfBotDashboardScreen(
@@ -75,6 +77,11 @@ fun BfBotDashboardScreen(
     var showRevokeDialog by remember { mutableStateOf(false) }
     var deleteStep by remember { mutableIntStateOf(0) }
     val ext = bot.readExtendedConfig()
+    val serverlessState by ServerlessWaitlistManager.state.collectAsStateWithLifecycle()
+    val serverlessEntry = remember(bot.id, serverlessState) { serverlessState.entryFor(bot.id) }
+    val isServerlessWaitlist = ext.serverlessConfig.waitlistRegistered || serverlessEntry != null
+    val boundMiniAppTitle = serverlessEntry?.miniAppTitle?.takeIf { it.isNotBlank() }
+        ?: ext.serverlessConfig.boundMiniAppTitle
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -217,8 +224,19 @@ fun BfBotDashboardScreen(
                         Icons.Filled.Cloud,
                         BfPalette.Purple,
                         "Serverless",
-                        badgeText = "NEW",
-                        trailingText = if (ext.serverlessEnabled) "On" else "Off",
+                        subtitle = when {
+                            ext.serverlessEnabled && boundMiniAppTitle.isNotBlank() ->
+                                "Активен • $boundMiniAppTitle"
+                            isServerlessWaitlist && boundMiniAppTitle.isNotBlank() ->
+                                "Заявка • $boundMiniAppTitle"
+                            else -> "Облачные JS-функции для Mini Apps"
+                        },
+                        badgeText = "BETA",
+                        trailingText = when {
+                            ext.serverlessEnabled -> "On"
+                            isServerlessWaitlist -> "Waitlist"
+                            else -> "Off"
+                        },
                         onClick = { onNavigate(BfRoute.Serverless(bot.id)) }
                     )
                     BfDivider()
