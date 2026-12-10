@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhoneIphone
@@ -72,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.api.WidgetManager
 import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotNativeAndroidApp
 import com.example.ui.botapi.BotNativeIosApp
@@ -309,26 +309,7 @@ fun BfLoginWidgetScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("Client Secret", color = BfPalette.TextSecondary, fontSize = 12.sp)
-                                if (!bot.oauthToken.isNullOrBlank() && clientSecret == bot.oauthToken) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = BfPalette.Blue.copy(alpha = 0.2f)
-                                    ) {
-                                        Text(
-                                            text = "Bot Token",
-                                            color = BfPalette.BlueLight,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            Text("Client Secret", color = BfPalette.TextSecondary, fontSize = 12.sp)
                             Spacer(Modifier.height(2.dp))
                             BfSpoilerSecretBox(
                                 secret = clientSecret,
@@ -337,12 +318,6 @@ fun BfLoginWidgetScreen(
                                 onToggle = { secretRevealed = !secretRevealed },
                                 modifier = Modifier.fillMaxWidth()
                             )
-                        }
-                        IconButton(
-                            onClick = { showSecretDialog = true },
-                            modifier = Modifier.testTag("login_widget_change_secret_token")
-                        ) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Сменить токен в Client Secret", tint = BfPalette.TextSecondary, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = {
@@ -696,8 +671,8 @@ fun BfLoginWidgetScreen(
 
     if (showSecretDialog) {
         BfClientSecretActionDialog(
-            currentBotToken = bot.oauthToken,
-            currentSecret = clientSecret,
+            clientId = clientId,
+            signingAlgorithm = signingAlgorithm,
             onDismiss = { showSecretDialog = false },
             onGenerateNewSecret = {
                 val next = BotFatherProtocol.generateClientSecret()
@@ -706,28 +681,6 @@ fun BfLoginWidgetScreen(
                 persistOidc(nextSecret = next)
                 showSecretDialog = false
                 Toast.makeText(context, "Новый Client Secret сгенерирован", Toast.LENGTH_SHORT).show()
-            },
-            onRotateBotTokenIntoSecret = {
-                val numId = clientId.toLongOrNull()
-                    ?: if (bot.numericId > 0L) bot.numericId else BotFatherProtocol.generateBotId()
-                val nextToken = BotFatherProtocol.generateTelegramToken(numId)
-                BotRegistry.updateCustomBot(bot.id) {
-                    it.numericId = numId
-                    it.oauthToken = nextToken
-                }
-                clientId = numId.toString()
-                clientSecret = nextToken
-                secretRevealed = true
-                persistOidc(nextClientId = numId.toString(), nextSecret = nextToken)
-                showSecretDialog = false
-                Toast.makeText(context, "Токен бота обновлён и установлен в Client Secret", Toast.LENGTH_SHORT).show()
-            },
-            onApplyCustomSecret = { customValue ->
-                clientSecret = customValue
-                secretRevealed = true
-                persistOidc(nextSecret = customValue)
-                showSecretDialog = false
-                Toast.makeText(context, "Client Secret обновлён", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -749,6 +702,12 @@ fun BfLoginWidgetScreen(
         BfOidcDocsDialog(
             clientId = clientId,
             signingAlgorithm = signingAlgorithm,
+            redirectCount = redirectUris.count { it.isNotBlank() },
+            trustedOriginsCount = trustedOrigins.count { it.isNotBlank() },
+            onCopyConfig = {
+                clipboard.setText(AnnotatedString(WidgetManager.generateOidcIntegrationSnippet(bot)))
+                Toast.makeText(context, "OIDC-конфигурация скопирована", Toast.LENGTH_SHORT).show()
+            },
             onDismiss = { showDocsDialog = false }
         )
     }

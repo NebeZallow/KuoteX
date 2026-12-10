@@ -557,9 +557,57 @@ object TelegramWebAppSdkScript {
       if (typeof cb === 'function') callbackRegistry['contact'] = cb;
       postEvent('web_app_request_phone', {});
     },
+    requestOpenIdToken: function(params, cb) {
+      if (typeof params === 'function') { cb = params; params = {}; }
+      var opts = params || {};
+      var reqId = makeStorageReqId('oidc');
+      if (typeof cb === 'function') callbackRegistry[reqId] = cb;
+      postEvent('web_app_request_oidc_auth', {
+        req_id: reqId,
+        scope: String(opts.scope || 'openid profile'),
+        nonce: String(opts.nonce || ''),
+        state: String(opts.state || ''),
+        redirect_uri: String(opts.redirect_uri || ''),
+        origin: window.location ? String(window.location.origin || '') : '',
+        request_access: Boolean(opts.request_access)
+      });
+    },
     ready: function() { postEvent('web_app_ready', {}); },
     expand: function() { WebApp.isExpanded = true; postEvent('web_app_expand', {}); },
     close: function() { postEvent('web_app_close', {}); }
+  };
+
+  var Login = {
+    auth: function(options, cb) {
+      if (typeof options === 'function') { cb = options; options = {}; }
+      var opts = options || {};
+      var scope = opts.request_access ? 'openid profile phone' : (opts.scope || 'openid profile');
+      WebApp.requestOpenIdToken({
+        scope: scope,
+        nonce: opts.nonce || '',
+        state: opts.state || '',
+        redirect_uri: opts.redirect_uri || '',
+        request_access: Boolean(opts.request_access)
+      }, function(ok, res) {
+        if (typeof cb === 'function') {
+          if (ok && res) {
+            var authResult = Object.assign({}, res.user || {}, {
+              id_token: res.id_token,
+              client_id: res.client_id,
+              signing_algorithm: res.signing_algorithm,
+              issuer: res.issuer,
+              state: res.state,
+              nonce: res.nonce,
+              auth_date: res.auth_date,
+              hash: res.hash
+            });
+            cb(authResult);
+          } else {
+            cb(false);
+          }
+        }
+      });
+    }
   };
 
   var WebView = {
@@ -732,13 +780,18 @@ object TelegramWebAppSdkScript {
           var lgcb = callbackRegistry['loc_get']; delete callbackRegistry['loc_get'];
           if (lgcb) lgcb(data.available ? data : null);
           break;
+        case 'oidcAuthCompleted':
+          var ocb = callbackRegistry[data.req_id];
+          delete callbackRegistry[data.req_id];
+          if (ocb) ocb(Boolean(data.ok), data);
+          break;
       }
       emitLocalEvent(eventType, data);
     }
   };
 
-  window.Telegram = { WebApp: WebApp, WebView: WebView };
-  window.KuoteX = { WebApp: WebApp, WebView: WebView };
+  window.Telegram = { WebApp: WebApp, WebView: WebView, Login: Login };
+  window.KuoteX = { WebApp: WebApp, WebView: WebView, Login: Login };
   if (nativeBridge) {
     nativeBridge.onmessage = receiveBridgeMessage;
     nativeBridge.postMessage('kuotex_bridge_ready');

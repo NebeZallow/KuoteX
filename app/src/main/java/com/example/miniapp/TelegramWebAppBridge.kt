@@ -41,7 +41,9 @@ class MiniAppRuntimeController(
     private val onSwitchInlineQuery: (String) -> Unit,
     private val onRequestLocationPermission: () -> Unit,
     allowedPageUrl: String,
-    sameOriginRestriction: Boolean = true
+    sameOriginRestriction: Boolean = true,
+    private val onValidateOidcRequest: ((MiniAppOidcAuthRequest) -> Boolean)? = null,
+    private val onIssueOidcToken: ((MiniAppOidcAuthRequest) -> JSONObject?)? = null
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     var webView: WebView? = null
@@ -70,6 +72,7 @@ class MiniAppRuntimeController(
     var activePopup by mutableStateOf<MiniAppPopupRequest?>(null)
     var activeQrScan by mutableStateOf<MiniAppQrScanRequest?>(null)
     var activePermissionPrompt by mutableStateOf<MiniAppPermissionPrompt?>(null)
+    var activeOidcRequest by mutableStateOf<MiniAppOidcAuthRequest?>(null)
     var activeDownloadRequest by mutableStateOf<MiniAppDownloadRequest?>(null)
     var showCloseConfirmDialog by mutableStateOf(false)
 
@@ -237,6 +240,34 @@ class MiniAppRuntimeController(
             }
             MiniAppPermissionType.EMOJI_STATUS -> {
                 dispatchEventToJs("emojiStatusAccessRequested", JSONObject().put("status", if (granted) "allowed" else "cancelled"))
+            }
+            MiniAppPermissionType.OIDC_AUTH -> {
+                val oidcReq = activeOidcRequest
+                activeOidcRequest = null
+                if (oidcReq != null) {
+                    if (granted) {
+                        val issued = onIssueOidcToken?.invoke(oidcReq)
+                        if (issued != null) {
+                            dispatchEventToJs("oidcAuthCompleted", issued)
+                        } else {
+                            dispatchEventToJs(
+                                "oidcAuthCompleted",
+                                JSONObject()
+                                    .put("req_id", oidcReq.reqId)
+                                    .put("ok", false)
+                                    .put("error", "oidc_not_configured")
+                            )
+                        }
+                    } else {
+                        dispatchEventToJs(
+                            "oidcAuthCompleted",
+                            JSONObject()
+                                .put("req_id", oidcReq.reqId)
+                                .put("ok", false)
+                                .put("error", "access_denied")
+                        )
+                    }
+                }
             }
         }
     }
@@ -503,6 +534,36 @@ class MiniAppRuntimeController(
                     hardware.emitCurrentLocation()
                 } else {
                     onRequestLocationPermission()
+                }
+            }
+            "web_app_request_oidc_auth" -> {
+                val req = MiniAppOidcAuthRequest(
+                    reqId = data.optString("req_id"),
+                    scope = data.optString("scope", "openid profile").ifBlank { "openid profile" },
+                    nonce = data.optString("nonce"),
+                    state = data.optString("state"),
+                    redirectUri = data.optString("redirect_uri"),
+                    pageOrigin = data.optString("origin").ifBlank { sdkOrigin.orEmpty() },
+                    requestWriteAccess = data.optBoolean("request_access", false)
+                )
+                val allowed = onValidateOidcRequest?.invoke(req) ?: true
+                if (!allowed) {
+                    dispatchEventToJs(
+                        "oidcAuthCompleted",
+                        JSONObject()
+                            .put("req_id", req.reqId)
+                            .put("ok", false)
+                            .put("error", "unauthorized_origin_or_redirect")
+                    )
+                } else {
+                    activeOidcRequest = req
+                    val originDisplay = req.pageOrigin.ifBlank { "kuotex.local" }
+                    activePermissionPrompt = MiniAppPermissionPrompt(
+                        type = MiniAppPermissionType.OIDC_AUTH,
+                        title = "Войти через KuoteX",
+                        message = "Mini App запрашивает OpenID Connect авторизацию (ID-токен) вашего аккаунта.",
+                        summary = "Scope: ${req.scope}\nOrigin: $originDisplay"
+                    )
                 }
             }
         }

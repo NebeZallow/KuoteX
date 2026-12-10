@@ -79,6 +79,7 @@ import com.example.miniapp.MiniAppStorageManager
 import com.example.miniapp.MiniAppSystemDialogs
 import com.example.miniapp.MiniAppThemeParams
 import com.example.miniapp.TelegramWebAppSdkScript
+import com.example.api.WidgetManager
 import com.example.ui.bot.InternalMiniAppTemplates
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
@@ -210,7 +211,29 @@ fun WebAppScreen(
             } else {
                 directLink?.targetUrl ?: url
             },
-            sameOriginRestriction = miniAppConfig?.sameOriginRestriction ?: true
+            sameOriginRestriction = miniAppConfig?.sameOriginRestriction ?: true,
+            onValidateOidcRequest = { req ->
+                val oidc = resolvedBot?.ensureOidcConfig()
+                if (oidc == null || !oidc.enabled) {
+                    false
+                } else {
+                    val originToCheck = req.pageOrigin.ifBlank { url }
+                    val originOk = WidgetManager.isOriginAllowed(oidc, originToCheck)
+                    val redirectOk = req.redirectUri.isBlank() ||
+                        oidc.redirectUris.none { it.isNotBlank() } ||
+                        WidgetManager.isRedirectUriAllowed(oidc, req.redirectUri)
+                    originOk && redirectOk
+                }
+            },
+            onIssueOidcToken = { req ->
+                val oidc = resolvedBot?.ensureOidcConfig() ?: return@MiniAppRuntimeController null
+                WidgetManager.issueMiniAppOidcToken(
+                    account = activeAccount,
+                    bot = resolvedBot,
+                    oidc = oidc,
+                    request = req
+                )
+            }
         )
     }
     SideEffect { controllerRef = controller }
@@ -454,9 +477,14 @@ fun WebAppScreen(
                                             request: WebResourceRequest?
                                         ): WebResourceResponse? {
                                             val requestUrl = request?.url
-                                            if (requestUrl?.scheme == "https" && requestUrl.host == "telegram.org" &&
-                                                requestUrl.path == "/js/telegram-web-app.js"
-                                            ) {
+                                            val isTelegramSdkScript = requestUrl?.scheme == "https" && (
+                                                (requestUrl.host == "telegram.org" &&
+                                                    (requestUrl.path == "/js/telegram-web-app.js" ||
+                                                        requestUrl.path == "/js/telegram-widget.js")) ||
+                                                    (requestUrl.host == "oauth.telegram.org" &&
+                                                        requestUrl.path == "/js/telegram-login.js")
+                                                )
+                                            if (isTelegramSdkScript) {
                                                 return WebResourceResponse(
                                                     "application/javascript",
                                                     "UTF-8",

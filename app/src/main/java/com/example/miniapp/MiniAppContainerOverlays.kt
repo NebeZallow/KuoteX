@@ -664,7 +664,25 @@ fun MiniAppSystemDialogs(
         AlertDialog(
             onDismissRequest = { controller.onPermissionResolved(prompt.type, false) },
             title = { Text(prompt.title, fontWeight = FontWeight.SemiBold) },
-            text = { Text(prompt.message) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(prompt.message)
+                    prompt.summary?.takeIf { it.isNotBlank() }?.let { summary ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF1F2A36),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = summary,
+                                color = Color(0xFF9EB0C5),
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = { controller.onPermissionResolved(prompt.type, true, userPhone) }) {
                     Text("Разрешить", color = Color(0xFF3E88F7), fontWeight = FontWeight.SemiBold)

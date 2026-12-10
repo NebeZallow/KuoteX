@@ -158,13 +158,25 @@ data class MiniAppQrScanRequest(
 enum class MiniAppPermissionType {
     WRITE_ACCESS,
     CONTACT,
-    EMOJI_STATUS
+    EMOJI_STATUS,
+    OIDC_AUTH
 }
 
 data class MiniAppPermissionPrompt(
     val type: MiniAppPermissionType,
     val title: String,
-    val message: String
+    val message: String,
+    val summary: String? = null
+)
+
+data class MiniAppOidcAuthRequest(
+    val reqId: String,
+    val scope: String = "openid profile",
+    val nonce: String = "",
+    val state: String = "",
+    val redirectUri: String = "",
+    val pageOrigin: String = "",
+    val requestWriteAccess: Boolean = false
 )
 
 data class MiniAppDownloadRequest(

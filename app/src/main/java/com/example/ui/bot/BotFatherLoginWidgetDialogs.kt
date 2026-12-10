@@ -26,23 +26,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.api.WidgetManager
 import com.example.ui.botapi.BotOidcLinkBinding
 import kotlin.math.PI
 import kotlin.math.sin
@@ -135,15 +133,11 @@ internal fun BfSpoilerSecretBox(
 
 @Composable
 internal fun BfClientSecretActionDialog(
-    currentBotToken: String?,
-    currentSecret: String,
+    clientId: String,
+    signingAlgorithm: String,
     onDismiss: () -> Unit,
-    onGenerateNewSecret: () -> Unit,
-    onRotateBotTokenIntoSecret: () -> Unit,
-    onApplyCustomSecret: (String) -> Unit
+    onGenerateNewSecret: () -> Unit
 ) {
-    var customInput by remember(currentSecret) { mutableStateOf(currentSecret) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BfPalette.Card,
@@ -152,7 +146,7 @@ internal fun BfClientSecretActionDialog(
                 Icon(Icons.Filled.Key, contentDescription = null, tint = BfPalette.Red, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Client Secret и токен бота",
+                    text = "Перевыпустить Client Secret?",
                     color = BfPalette.TextPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
@@ -162,82 +156,77 @@ internal fun BfClientSecretActionDialog(
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Вы можете перевыпустить криптографический Client Secret, сменить токен бота прямо в Client Secret или указать свой токен вручную.",
+                    text = "Client Secret генерируется и сохраняется один раз для подключения вашего сайта, Mini App или нативного приложения по OpenID Connect.",
                     color = BfPalette.TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
                 )
-
-                Button(
-                    onClick = onGenerateNewSecret,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 46.dp)
-                        .testTag("login_widget_confirm_revoke"),
+                Text(
+                    text = "После перевыпуска предыдущий Client Secret сразу станет недействительным на всех подключённых сервисах.",
+                    color = BfPalette.TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+                Surface(
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Red)
+                    color = BfPalette.InputBg,
+                    border = BorderStroke(0.75.dp, BfPalette.Border),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Revoke & Generate Secret", color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-
-                OutlinedButton(
-                    onClick = onRotateBotTokenIntoSecret,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 46.dp)
-                        .testTag("login_widget_rotate_bot_token"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, BfPalette.Blue.copy(alpha = 0.6f))
-                ) {
-                    Icon(Icons.Filled.Sync, contentDescription = null, tint = BfPalette.BlueLight, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Сменить токен бота в Secret", color = BfPalette.BlueLight, fontWeight = FontWeight.Medium)
-                }
-
-                if (!currentBotToken.isNullOrBlank()) {
-                    TextButton(
-                        onClick = { onApplyCustomSecret(currentBotToken) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("login_widget_use_current_bot_token")
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Подставить текущий токен бота",
-                            color = BfPalette.Green,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                            text = "Issuer: ${WidgetManager.TELEGRAM_OIDC_ISSUER}",
+                            color = BfPalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Client ID: $clientId",
+                            color = BfPalette.TextPrimary,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Signing Alg: $signingAlgorithm",
+                            color = BfPalette.BlueLight,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }
-
-                BfOutlinedField(
-                    value = customInput,
-                    onValueChange = { customInput = it },
-                    label = "Свой токен / Client Secret",
-                    placeholder = "123456:AA..."
-                )
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val trimmed = customInput.trim()
-                    if (trimmed.isNotEmpty()) {
-                        onApplyCustomSecret(trimmed)
-                    }
-                },
-                enabled = customInput.isNotBlank()
+            Button(
+                onClick = onGenerateNewSecret,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("login_widget_confirm_revoke"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = BfPalette.Red)
             ) {
-                Text("Сохранить токен", color = BfPalette.BlueLight, fontWeight = FontWeight.SemiBold)
+                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Revoke & Generate Secret", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("login_widget_cancel_revoke")
+            ) {
                 Text("Отмена", color = BfPalette.TextSecondary)
             }
         }
@@ -348,6 +337,9 @@ internal fun BfMiniAppLinkPickerDialog(
 internal fun BfOidcDocsDialog(
     clientId: String,
     signingAlgorithm: String,
+    redirectCount: Int,
+    trustedOriginsCount: Int,
+    onCopyConfig: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -362,9 +354,12 @@ internal fun BfOidcDocsDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = "Login Widget поддерживает OAuth 2.0 / OpenID Connect для авторизации пользователей на сайте, в Mini App и нативных приложениях.",
+                    text = "Стек OpenID Connect (OAuth 2.0 + PKCE) в KuoteX позволяет авторизовать пользователей на сайте, в Mini App через Telegram.Login.auth / WebApp.requestOpenIdToken и в нативных приложениях.",
                     color = BfPalette.TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 18.sp
@@ -372,9 +367,29 @@ internal fun BfOidcDocsDialog(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = BfPalette.InputBg,
+                    border = BorderStroke(0.75.dp, BfPalette.Border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Issuer: ${WidgetManager.TELEGRAM_OIDC_ISSUER}",
+                            color = BfPalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Discovery: /.well-known/openid-configuration",
+                            color = BfPalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "JWKS: ${WidgetManager.TELEGRAM_OIDC_JWKS_URI}",
+                            color = BfPalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "Client ID: $clientId",
                             color = BfPalette.TextPrimary,
@@ -382,23 +397,39 @@ internal fun BfOidcDocsDialog(
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = "Algorithm: $signingAlgorithm",
+                            text = "Algorithm: $signingAlgorithm • Redirects: $redirectCount • Origins: $trustedOriginsCount",
                             color = BfPalette.BlueLight,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = "Redirect URIs должны точно совпадать с callback URL сайта или привязанного Mini App.",
+                            text = "ID-токен подписывается выбранным алгоритмом; legacy-виджет проверяется через SHA-256 + HMAC-SHA256.",
                             color = BfPalette.TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
                         )
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Понятно", color = BfPalette.BlueLight)
+            TextButton(
+                onClick = onCopyConfig,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("login_widget_copy_oidc_config")
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = BfPalette.BlueLight, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Копировать OIDC конфиг", color = BfPalette.BlueLight, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Понятно", color = BfPalette.TextSecondary)
             }
         }
     )
