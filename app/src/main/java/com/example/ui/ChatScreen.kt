@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import com.example.ui.channel.*
 import com.example.ui.group.*
@@ -91,6 +92,13 @@ import com.example.ui.components.TelegramReplyTypeIcon
 import com.example.ui.components.extractReplyMediaMeta
 import com.example.ui.navigation.AppDestinations
 import com.example.ui.attachments.*
+import coil.compose.AsyncImage
+import com.example.data.BotGameLink
+import com.example.data.BotGameMessage
+import com.example.data.BotGameScore
+import com.example.miniapp.MiniAppGameContext
+import com.example.ui.botapi.BotGameItem
+import com.example.ui.botapi.BotInlineResult
 
 sealed interface ChatTimelineEntry {
     data class Single(val message: Message) : ChatTimelineEntry
@@ -154,7 +162,12 @@ fun Modifier.telegramMessageGestures(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 @androidx.compose.animation.ExperimentalSharedTransitionApi
-fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavController) {
+fun ChatScreen(
+    viewModel: AppViewModel,
+    chatId: String,
+    navController: NavController,
+    onPlayBotGame: (botId: String, gameShortName: String, chatId: String?, messageId: String?, inlineMessageId: String?, gameUrl: String?, gameTitle: String?) -> Unit = { _, _, _, _, _, _, _ -> }
+) {
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val privacyState by com.example.ui.privacy.PrivacySettingsManager.state.collectAsStateWithLifecycle()
     val showGiftIconInComposer = privacyState.rule(com.example.ui.privacy.PrivacyRuleKey.GIFTS).giftsConfig.showGiftIconInChats
@@ -189,7 +202,72 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
         val hasMoreMessages = totalMessageCount > messages.size
     
     var inputText by remember { mutableStateOf("") }
+    var inlineBotResults by remember { mutableStateOf<List<Pair<com.example.ui.botapi.CustomBot, BotInlineResult>>>(emptyList()) }
+    var inlineBotResultSource by remember { mutableStateOf<String?>(null) }
+    var inlineBotQuery by remember { mutableStateOf("") }
+    val currentSenderAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
+    val inlineBotRegistryVersion by com.example.ui.botapi.BotRegistry.botsVersion.collectAsStateWithLifecycle()
     val currentInputText by androidx.compose.runtime.rememberUpdatedState(inputText)
+
+    LaunchedEffect(inputText, inlineBotRegistryVersion, currentSenderAccount?.id) {
+        val match = Regex("^@([A-Za-z][A-Za-z0-9_]{3,31})(?:\\s+(.*))?$").matchEntire(inputText.trim())
+        val account = currentSenderAccount
+        if (match == null || account == null) {
+            inlineBotResults = emptyList()
+            inlineBotResultSource = null
+            inlineBotQuery = ""
+            return@LaunchedEffect
+        }
+        val username = match.groupValues[1]
+        val query = match.groupValues.getOrElse(2) { "" }.trim()
+        val bot = com.example.ui.botapi.BotRegistry.getBot(username) as? com.example.ui.botapi.CustomBot
+        if (bot == null || !bot.isInlineEnabled) {
+            inlineBotResults = emptyList()
+            inlineBotResultSource = null
+            return@LaunchedEffect
+        }
+
+        inlineBotResultSource = bot.id
+        inlineBotQuery = query
+        delay(250L)
+        val webhookResults = com.example.ui.BotService.requestInlineResults(
+            bot = bot,
+            query = query,
+            senderId = account.id,
+            senderUsername = account.username,
+            senderName = account.displayName,
+            chatType = when {
+                chat.isChannel -> "channel"
+                chat.isGroup -> "group"
+                else -> "private"
+            }
+        )
+        if (!isActive) return@LaunchedEffect
+        val results = webhookResults?.map { bot to it } ?: bot.games
+            .asSequence()
+            .filter { com.example.ui.botapi.BotFatherProtocol.validateGameUrl(it.gameUrl) != null }
+            .filter { game ->
+                query.isBlank() || game.title.contains(query, ignoreCase = true) ||
+                    game.description.contains(query, ignoreCase = true) ||
+                    game.shortName.contains(query, ignoreCase = true)
+            }
+            .take(50)
+            .map { game ->
+                bot to BotInlineResult(
+                    id = "game:${game.shortName}",
+                    title = game.title,
+                    description = game.description,
+                    messageText = game.title,
+                    gameShortName = game.shortName
+                )
+            }
+            .toList()
+        if (inputText.trim().startsWith("@$username", ignoreCase = true)) {
+            inlineBotResults = results
+            inlineBotResultSource = bot.id
+            inlineBotQuery = query
+        }
+    }
 
     // Load persisted draft from Room database on entering chat
     androidx.compose.runtime.LaunchedEffect(chatId) {
@@ -291,6 +369,7 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
     val timelineEntries = remember(filteredMessages) {
         groupChatMessagesIntoEntries(filteredMessages)
     }
+    val botGameScores = remember(messages) { messages.mapNotNull(BotGameScore::fromMessage) }
 
     val activeAccount = LocalActiveAccount.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -1535,10 +1614,18 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                     // Inline "/" Bot Command Autocomplete Popup
                     val slashMenuCommands = remember(chatId, chat.isBot, chat.isGroup, isChannelOrGroupAdmin, botsRegistryVersion, inputText) {
                         val trimmed = inputText
-                        if (!chat.isBot || !trimmed.startsWith("/") || trimmed.contains(" ")) {
+                        val prefix = trimmed.removePrefix("/").lowercase()
+                        if (!(chat.isBot || chat.isGroup || chat.isChannel) || !trimmed.startsWith("/") || trimmed.contains(" ")) {
                             emptyList()
+                        } else if (chat.isGroup || chat.isChannel) {
+                            com.example.ui.BotService.commandSuggestions(
+                                members = groupMembers,
+                                isChannel = chat.isChannel,
+                                isAdmin = isChannelOrGroupAdmin
+                            ).filter { command ->
+                                prefix.isEmpty() || command.command.removePrefix("/").lowercase().startsWith(prefix)
+                            }
                         } else {
-                            val prefix = trimmed.removePrefix("/").lowercase()
                             val source = if (currentCustomBot != null) {
                                 currentCustomBot.getEffectiveCommandsForChat(
                                     isGroup = chat.isGroup,
@@ -1602,6 +1689,102 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = inlineBotResults.isNotEmpty() && inlineBotResultSource != null &&
+                            inlineSoundsQuery == null && !isVoiceRecording && !isVideoRecording
+                    ) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("inline_bot_results_popup"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF1A202C).copy(alpha = 0.97f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                        ) {
+                            Column(Modifier.fillMaxWidth().heightIn(max = 390.dp).verticalScroll(rememberScrollState())) {
+                                inlineBotResults.forEachIndexed { index, (bot, result) ->
+                                    if (index > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                                    val selectedGame = result.gameShortName?.let { shortName ->
+                                        bot.games.firstOrNull { it.shortName.equals(shortName, ignoreCase = true) }
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            val account = currentSenderAccount
+                                            if (account == null) return@clickable
+                                            if (selectedGame != null) {
+                                                val payload = BotGameMessage.fromGame(bot.id, selectedGame)
+                                                viewModel.sendMessage(
+                                                    chatId = chatId,
+                                                    senderId = account.id,
+                                                    text = result.title,
+                                                    documentData = payload.toJson(),
+                                                    mediaType = BotGameMessage.MEDIA_TYPE,
+                                                    onSaved = { sentMessage ->
+                                                        coroutineScope.launch {
+                                                            com.example.ui.BotService.reportInlineResultChosen(
+                                                                bot = bot,
+                                                                resultId = result.id,
+                                                                query = inlineBotQuery,
+                                                                senderId = account.id,
+                                                                senderUsername = account.username,
+                                                                senderName = account.displayName,
+                                                                inlineMessageId = null
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            } else {
+                                                val text = result.messageText.ifBlank { result.title }
+                                                viewModel.sendMessage(
+                                                    chatId = chatId,
+                                                    senderId = account.id,
+                                                    text = text,
+                                                    onSaved = {
+                                                        coroutineScope.launch {
+                                                            com.example.ui.BotService.reportInlineResultChosen(
+                                                                bot = bot,
+                                                                resultId = result.id,
+                                                                query = inlineBotQuery,
+                                                                senderId = account.id,
+                                                                senderUsername = account.username,
+                                                                senderName = account.displayName
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            inputText = ""
+                                            inlineBotResults = emptyList()
+                                        }.padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (selectedGame?.coverMediaUri != null) {
+                                            AsyncImage(
+                                                model = selectedGame.coverMediaUri,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Filled.SportsEsports,
+                                                null,
+                                                Modifier.size(42.dp).padding(8.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                            Text(result.title, color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                                            result.description?.takeIf { it.isNotBlank() }?.let {
+                                                Text(it, color = Color.LightGray, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                                            }
+                                        }
+                                        Text(if (selectedGame == null) "Send" else "Play", color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -4394,6 +4577,20 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                                 navController.navigateSafe(AppDestinations.miniApp(targetBotId, clickedUrl))
                                                 return@MessageBubble
                                             }
+                                            val gameLink = BotGameLink.parse(clickedUrl)
+                                            val gameBot = gameLink?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
+                                                as? com.example.ui.botapi.CustomBot
+                                            val linkedGame = gameLink?.let { parsedLink ->
+                                                gameBot?.games?.firstOrNull {
+                                                    it.shortName.equals(parsedLink.gameShortName, ignoreCase = true)
+                                                }
+                                            }
+                                            if (gameBot != null && linkedGame != null &&
+                                                com.example.ui.botapi.BotFatherProtocol.validateGameUrl(linkedGame.gameUrl) != null
+                                            ) {
+                                                onPlayBotGame(gameBot.id, linkedGame.shortName, chatId, null, null, linkedGame.gameUrl, linkedGame.title)
+                                                return@MessageBubble
+                                            }
                                             val link = com.example.data.MiniAppLink.parse(clickedUrl)
                                             val targetBot = link?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
                                             if (link != null && targetBot != null) {
@@ -4418,7 +4615,19 @@ fun ChatScreen(viewModel: AppViewModel, chatId: String, navController: NavContro
                                         },
                                         onOpenVideoNote = {
                                             activeVideoNoteToView = message
-                                        }
+                                        },
+                                        onPlayBotGame = { game, messageId ->
+                                            onPlayBotGame(
+                                                game.botId,
+                                                game.game.shortName,
+                                                chatId,
+                                                messageId,
+                                                game.inlineMessageId,
+                                                game.game.gameUrl,
+                                                game.game.title
+                                            )
+                                        },
+                                        gameScores = botGameScores
                                     )
                                 }
                             }
@@ -6023,8 +6232,97 @@ fun MessageBubble(
     onImageClick: ((LightboxMediaItem) -> Unit)? = null,
     onCommandClick: ((String) -> Unit)? = null,
     onBotLinkClick: ((String) -> Unit)? = null,
-    onOpenVideoNote: (() -> Unit)? = null
+    onOpenVideoNote: (() -> Unit)? = null,
+    onPlayBotGame: ((BotGameMessage, String) -> Unit)? = null,
+    gameScores: List<BotGameScore> = emptyList()
 ) {
+    val gamePayload = remember(message.documentData, message.mediaType) { BotGameMessage.fromMessage(message) }
+    if (gamePayload != null) {
+        val trustedGame = remember(gamePayload.botId, gamePayload.game.shortName, gamePayload.game.gameUrl) {
+            val bot = com.example.ui.botapi.BotRegistry.getBot(gamePayload.botId) as? com.example.ui.botapi.CustomBot
+            bot?.takeIf { it.isInlineEnabled }?.games?.firstOrNull { game ->
+                game.shortName.equals(gamePayload.game.shortName, ignoreCase = true) &&
+                    game.gameUrl == gamePayload.game.gameUrl &&
+                    com.example.ui.botapi.BotFatherProtocol.validateGameUrl(game.gameUrl) != null
+            }
+        }
+        val topScores = remember(gameScores, gamePayload.botId, gamePayload.game.shortName) {
+            gameScores.filter { it.botId.equals(gamePayload.botId, ignoreCase = true) &&
+                it.gameShortName.equals(gamePayload.game.shortName, ignoreCase = true)
+            }.groupBy { it.playerId }
+                .mapNotNull { (_, playerScores) -> playerScores.maxByOrNull { it.score } }
+                .sortedByDescending { it.score }
+                .take(3)
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                .then(
+                    if (isSelectionMode) Modifier.clickable(onClick = onClick)
+                    else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick3s)
+                ),
+            horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+        ) {
+            Surface(
+                color = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.widthIn(max = 340.dp)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                    if (senderName != null && !isMe) {
+                        Text(senderName, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (!gamePayload.game.coverMediaUri.isNullOrBlank()) {
+                        AsyncImage(
+                            model = gamePayload.game.coverMediaUri,
+                            contentDescription = gamePayload.game.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
+                        )
+                    } else {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF273B4E)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.SportsEsports, null, Modifier.size(48.dp), tint = Color(0xFF56A9F5))
+                        }
+                    }
+                    Text(
+                        gamePayload.game.title,
+                        Modifier.padding(top = 8.dp),
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    if (gamePayload.game.description.isNotBlank()) {
+                        Text(gamePayload.game.description, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (topScores.isNotEmpty()) {
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        Text("Top scores", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                        topScores.forEachIndexed { index, score ->
+                            Text("${index + 1}. ${score.playerName} — ${score.score}")
+                        }
+                    }
+                    androidx.compose.material3.Button(
+                        onClick = { onPlayBotGame?.invoke(gamePayload, message.id) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        enabled = onPlayBotGame != null && trustedGame != null
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play")
+                    }
+                    Text(
+                        formatTime(message.timestamp),
+                        Modifier.align(Alignment.End),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
     val stickerPayload = remember(message) {
         MediaExpressionManager.parseStickerFromMessage(message)
     }

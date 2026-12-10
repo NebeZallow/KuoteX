@@ -89,6 +89,7 @@ sealed interface BfRoute {
     data class LoginWidget(val botId: String) : BfRoute
     data class Serverless(val botId: String) : BfRoute
     data class Games(val botId: String) : BfRoute
+    data class GameEditor(val botId: String, val shortName: String? = null) : BfRoute
     data class Payments(val botId: String) : BfRoute
     data class Stars(val botId: String) : BfRoute
     data class TransferOwnership(val botId: String) : BfRoute

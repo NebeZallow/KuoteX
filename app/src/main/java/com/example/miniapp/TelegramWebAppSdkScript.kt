@@ -18,7 +18,9 @@ object TelegramWebAppSdkScript {
         safeArea: MiniAppSafeAreaInset,
         contentSafeArea: MiniAppSafeAreaInset,
         allowedOrigin: String? = null,
-        initBundle: MiniAppInitBundle? = null
+        initBundle: MiniAppInitBundle? = null,
+        isGame: Boolean = false,
+        gameContext: MiniAppGameContext? = null
     ): String {
         val escapedInitData = JSONObject.quote(initBundle?.rawInitData.orEmpty())
         val unsafeInitDataJson = JSONObject.quote(initBundle?.initDataUnsafeJson ?: "{}")
@@ -27,6 +29,7 @@ object TelegramWebAppSdkScript {
         val safeJson = safeArea.toJson().toString()
         val contentSafeJson = contentSafeArea.toJson().toString()
         val colorSchemeLit = JSONObject.quote(colorScheme)
+        val gameContextLiteral = gameContext?.toJsJson()?.toString() ?: "null"
 
         return """
 (function() {
@@ -98,6 +101,8 @@ object TelegramWebAppSdkScript {
   var nativeBridge = allowedOrigin === null ? null : window.KuoteXNative;
   var fallbackPort = null;
   var queuedMessages = [];
+  var gameContext = $gameContextLiteral;
+  var gameHandlers = Object.create(null);
 
   function postEvent(eventType, eventData) {
     var payload = eventData || {};
@@ -126,9 +131,51 @@ object TelegramWebAppSdkScript {
       WebApp.initData = packet.initData;
       WebApp.initDataUnsafe = packet.initDataUnsafe;
       if (wasEmpty) emitLocalEvent('initDataChanged', {});
+      if ($isGame && !gameContext && packet.gameContext) {
+        gameContext = packet.gameContext;
+        receiveGameEvent('game_context_changed', gameContext);
+      }
     } else if (packet.type === 'event') {
       WebView.receiveEvent(packet.eventType, packet.payload);
+      if ($isGame) receiveGameEvent(packet.eventType, packet.payload);
     }
+  }
+
+  function getGameInitParams() {
+    function decode(value) {
+      try { return decodeURIComponent(value.replace(/\+/g, ' ')); } catch (e) { return value; }
+    }
+    var hash = window.location.hash.slice(1);
+    var params = Object.create(null);
+    var queryIndex = hash.indexOf('?');
+    if (queryIndex >= 0) {
+      params._path = decode(hash.slice(0, queryIndex));
+      hash = hash.slice(queryIndex + 1);
+    } else if (hash && hash.indexOf('=') < 0) {
+      params._path = decode(hash);
+      hash = '';
+    }
+    new URLSearchParams(hash).forEach(function(value, key) { params[key] = value; });
+    return Object.assign(params, gameContext);
+  }
+
+  function receiveGameEvent(type, data) {
+    var handlers = gameHandlers[type] || [];
+    handlers.slice().forEach(function(fn) {
+      try { fn(type, data); } catch (e) { console.error('[TelegramGameProxy]', e); }
+    });
+  }
+
+  function shareGameScore() {
+    if (window.navigator.userActivation && !window.navigator.userActivation.isActive) return;
+    postEvent('share_score', {});
+  }
+
+  function setGameScore(score) {
+    if (!Number.isInteger(score) || score < 0 || score > 2147483647) {
+      throw new TypeError('Score must be an integer from 0 to 2147483647');
+    }
+    postEvent('set_game_score', {score: score});
   }
 
   function attachFallbackPort(event) {
@@ -792,6 +839,24 @@ object TelegramWebAppSdkScript {
 
   window.Telegram = { WebApp: WebApp, WebView: WebView, Login: Login };
   window.KuoteX = { WebApp: WebApp, WebView: WebView, Login: Login };
+  if ($isGame) {
+    window.TelegramGameProxy = {
+      get gameContext() { return gameContext; },
+      get initParams() { return getGameInitParams(); },
+      shareScore: shareGameScore,
+      setGameScore: setGameScore,
+      receiveEvent: receiveGameEvent,
+      onEvent: function(type, fn) {
+        var handlers = gameHandlers[type] || (gameHandlers[type] = []);
+        if (typeof fn === 'function' && handlers.indexOf(fn) < 0) handlers.push(fn);
+      },
+      offEvent: function(type, fn) {
+        var handlers = gameHandlers[type];
+        if (handlers) gameHandlers[type] = handlers.filter(function(handler) { return handler !== fn; });
+      }
+    };
+    window.TelegramGameProxy_receiveEvent = receiveGameEvent;
+  }
   if (nativeBridge) {
     nativeBridge.onmessage = receiveBridgeMessage;
     nativeBridge.postMessage('kuotex_bridge_ready');

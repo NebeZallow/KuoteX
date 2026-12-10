@@ -2,7 +2,7 @@ package com.example.data
 
 import androidx.room.TypeConverter
 import com.example.ui.botapi.BotCommand
-import com.example.ui.botapi.BotGame
+import com.example.ui.botapi.BotGameItem
 import com.example.ui.botapi.BotStats
 import com.example.ui.botapi.BotWebApp
 import com.example.ui.botapi.CodeSnapshot
@@ -112,16 +112,16 @@ class BotConverters {
     }
 
     @TypeConverter
-    fun fromBotGameList(value: MutableList<BotGame>?): String {
+    fun fromBotGameList(value: MutableList<BotGameItem>?): String {
         if (value == null) return "[]"
-        val type = Types.newParameterizedType(MutableList::class.java, BotGame::class.java)
-        return moshi.adapter<MutableList<BotGame>>(type).toJson(value)
+        val type = Types.newParameterizedType(MutableList::class.java, BotGameItem::class.java)
+        return moshi.adapter<MutableList<BotGameItem>>(type).toJson(value)
     }
 
     @TypeConverter
-    fun toBotGameList(value: String): MutableList<BotGame> {
+    fun toBotGameList(value: String): MutableList<BotGameItem> {
         if (value.isBlank()) return mutableListOf()
-        val type = Types.newParameterizedType(MutableList::class.java, BotGame::class.java)
-        return moshi.adapter<MutableList<BotGame>>(type).fromJson(value) ?: mutableListOf()
+        val type = Types.newParameterizedType(MutableList::class.java, BotGameItem::class.java)
+        return moshi.adapter<MutableList<BotGameItem>>(type).fromJson(value) ?: mutableListOf()
     }
 }

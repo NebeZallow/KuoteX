@@ -924,16 +924,16 @@ class BotFather : Bot {
                     return
                 }
                 val draft = pendingGameDrafts.remove(chat.id) ?: GameDraft()
-                val game = BotGame(
+                val game = BotGameItem(
                     shortName = trimmed,
                     title = draft.title.ifBlank { trimmed },
                     description = draft.description,
-                    photoUrl = draft.photoUrl
+                    coverMediaUri = draft.photoUrl
                 )
                 bot.games.add(game)
                 states[chat.id] = BotFatherState.ManagingGames(bot.id)
                 sendInlineReply(
-                    text = "Done! Game '${game.title}' is ready.\nShare link: https://t.me/${bot.id}?game=${game.shortName}",
+                    text = "Game '${game.title}' was created. Add its HTTPS URL in the game editor.\nShare link: ${game.shareUrl(bot.id)}",
                     rows = listOf(
                         listOf(InlineKeyboardButton("« Back to Games", callbackData = "bf:games:${bot.id}"))
                     ),
@@ -960,7 +960,15 @@ class BotFather : Bot {
                 val updated = when (currentState.field) {
                     "title" -> current.copy(title = trimmed.take(64))
                     "desc" -> current.copy(description = if (normalizedLower == "/empty") "" else trimmed.take(256))
-                    "photo" -> current.copy(photoUrl = if (normalizedLower == "/empty") null else trimmed)
+                    "photo" -> current.copy(coverMediaUri = if (normalizedLower == "/empty") null else trimmed)
+                    "url" -> {
+                        val url = BotFatherProtocol.validateGameUrl(trimmed)
+                        if (url == null) {
+                            sendInlineReply("Enter a valid HTTPS game URL:", emptyList(), chat.id, repository, messageIdToEdit)
+                            return
+                        }
+                        current.copy(gameUrl = url)
+                    }
                     else -> current
                 }
                 bot.games[idx] = updated
@@ -1869,7 +1877,7 @@ class BotFather : Bot {
         val listText = if (bot.games.isEmpty()) {
             "This bot has no games yet."
         } else {
-            bot.games.joinToString("\n") { "• ${it.title} (${it.shortName}) — https://t.me/${bot.id}?game=${it.shortName}" }
+            bot.games.joinToString("\n") { "• ${it.title} (${it.shortName}) — ${it.shareUrl(bot.id)}" }
         }
         val gameButtons = bot.games.map { game ->
             listOf(
@@ -1897,7 +1905,7 @@ class BotFather : Bot {
             sendGamesMenu(bot, chatId, repository, messageIdToEdit)
             return
         }
-        val msg = "Game: ${game.title} (${game.shortName})\nDescription: ${game.description.ifBlank { "none" }}"
+        val msg = "Game: ${game.title} (${game.shortName})\nDescription: ${game.description.ifBlank { "none" }}\nURL: ${game.gameUrl.ifBlank { "not set" }}"
         val rows = listOf(
             listOf(
                 InlineKeyboardButton("Edit Title", callbackData = "bf:game_field:${bot.id}:${game.shortName}:title"),
@@ -1905,6 +1913,9 @@ class BotFather : Bot {
             ),
             listOf(
                 InlineKeyboardButton("Edit Photo", callbackData = "bf:game_field:${bot.id}:${game.shortName}:photo"),
+                InlineKeyboardButton("Edit URL", callbackData = "bf:game_field:${bot.id}:${game.shortName}:url")
+            ),
+            listOf(
                 InlineKeyboardButton("Delete Game", callbackData = "bf:game_del:${bot.id}:${game.shortName}")
             ),
             listOf(InlineKeyboardButton("« Back to Games", callbackData = "bf:games:${bot.id}"))

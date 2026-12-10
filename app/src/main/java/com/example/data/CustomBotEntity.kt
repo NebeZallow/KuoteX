@@ -3,7 +3,7 @@ package com.example.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.ui.botapi.BotCommand
-import com.example.ui.botapi.BotGame
+import com.example.ui.botapi.BotGameItem
 import com.example.ui.botapi.BotStats
 import com.example.ui.botapi.BotWebApp
 import com.example.ui.botapi.CodeSnapshot
@@ -52,7 +52,7 @@ data class CustomBotEntity(
     val menuButtonUrl: String? = null,
     val ownerUsername: String? = null,
     val webApps: MutableList<BotWebApp> = mutableListOf(),
-    val games: MutableList<BotGame> = mutableListOf(),
+    val games: MutableList<BotGameItem> = mutableListOf(),
     val monthlyActiveUsers: Int = 0,
     val extendedConfigJson: String? = null
 ) {

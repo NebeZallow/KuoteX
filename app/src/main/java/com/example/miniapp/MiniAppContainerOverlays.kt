@@ -176,7 +176,8 @@ fun MiniAppHeaderBar(
     onReload: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onAddToHomeScreen: () -> Unit,
-    onCopyLink: () -> Unit
+    onCopyLink: () -> Unit,
+    onShareGameScore: (() -> Unit)? = null
 ) {
     val contentColor = if (headerColor.luminance() < 0.5f) Color.White else Color(0xFF111827)
     var showMenu by remember { mutableStateOf(false) }
@@ -320,6 +321,15 @@ fun MiniAppHeaderBar(
                         text = { Text("Копировать ссылку") },
                         onClick = { showMenu = false; onCopyLink() }
                     )
+                    if (onShareGameScore != null) {
+                        DropdownMenuItem(
+                            text = { Text("Поделиться результатом") },
+                            onClick = {
+                                showMenu = false
+                                onShareGameScore()
+                            }
+                        )
+                    }
                 }
             }
         }

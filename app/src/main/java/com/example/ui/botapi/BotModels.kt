@@ -17,9 +17,8 @@ import com.example.ui.Chat
 import com.example.ui.GroupMember
 import com.example.ui.Message
 import com.example.utils.MessageSanitizer
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
+import com.squareup.moshi.Json
+import java.net.URI
 import java.net.URL
 import java.security.SecureRandom
 import java.util.UUID
@@ -258,13 +257,22 @@ data class BotExtendedConfig(
     }
 }
 
-data class BotGame(
+data class BotGameItem(
     val shortName: String,
     val title: String,
     val description: String = "",
-    val photoUrl: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
-)
+    @Json(name = "photoUrl") val coverMediaUri: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val gameUrl: String = ""
+) {
+    fun shareUrl(botUsername: String): String = shareUrlPrefix(botUsername) + shortName
+
+    companion object {
+        fun shareUrlPrefix(botUsername: String): String = "https://kuotex.me/${botUsername.trim().removePrefix("@")}?game="
+    }
+}
+
+typealias BotGame = BotGameItem
 
 data class LogEntry(
     val timestamp: Long = System.currentTimeMillis(),
@@ -386,6 +394,14 @@ object BotFatherProtocol {
         }
     }
 
+    fun validateGameUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        return trimmed.takeIf {
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null
+        }
+    }
+
     fun normalizeDomain(raw: String): String? {
         var candidate = raw.trim().lowercase()
         candidate = candidate.removePrefix("https://").removePrefix("http://")
@@ -467,7 +483,7 @@ class CustomBot(
     var menuButtonUrl: String? = null,
     var ownerUsername: String? = null,
     val webApps: MutableList<BotWebApp> = mutableListOf(),
-    val games: MutableList<BotGame> = mutableListOf(),
+    val games: MutableList<BotGameItem> = mutableListOf(),
     var monthlyActiveUsers: Int = 0,
     var extendedConfigJson: String? = null
 ) : Bot {
@@ -857,9 +873,10 @@ class CustomBot(
     }
 
     fun matchesMention(messageText: String): Boolean {
-        val usernames = getOrderedUsernames().map { it.username.removePrefix("@") } + id + name
+        val usernames = getOrderedUsernames().filter { it.isActive }.map { it.username.removePrefix("@") } + id
         return usernames.filter { it.isNotBlank() }.any { candidate ->
-            messageText.contains("@$candidate", ignoreCase = true)
+            Regex("(?<![a-z0-9_@])@${Regex.escape(candidate)}(?![a-z0-9_])", RegexOption.IGNORE_CASE)
+                .containsMatchIn(messageText)
         }
     }
 
@@ -881,7 +898,7 @@ class CustomBot(
     }
 
     fun applyGroupPermissionsToMember(member: GroupMember): GroupMember {
-        val rights = normalizedGroupAdminRights().toSet()
+        val rights = if (member.isAdmin) normalizedGroupAdminRights().toSet() else emptySet()
         val hasAdminRights = rights.isNotEmpty()
         return member.copy(
             isAdmin = hasAdminRights,
@@ -901,7 +918,7 @@ class CustomBot(
     }
 
     fun applyChannelPermissionsToMember(member: GroupMember): GroupMember {
-        val rights = normalizedChannelAdminRights().toSet()
+        val rights = if (member.isAdmin) normalizedChannelAdminRights().toSet() else emptySet()
         val hasAdminRights = rights.isNotEmpty()
         return member.copy(
             isAdmin = hasAdminRights,
@@ -1000,11 +1017,23 @@ class CustomBot(
         handleInput(messageText, chat, repository, null)
     }
 
+    internal suspend fun handleRoutedMessage(
+        messageText: String,
+        chat: Chat,
+        repository: MessengerRepository,
+        isSenderAdmin: Boolean,
+        publishReply: suspend (String, String?) -> Unit
+    ) {
+        handleInput(messageText, chat, repository, null, isSenderAdmin, publishReply)
+    }
+
     private suspend fun handleInput(
         messageText: String,
         chat: Chat,
         repository: MessengerRepository,
-        messageIdToEdit: String?
+        messageIdToEdit: String?,
+        isSenderAdmin: Boolean = true,
+        publishReply: (suspend (String, String?) -> Unit)? = null
     ) {
         stats.totalMessages++
         stats.activeUsers = (stats.activeUsers + 1).coerceAtMost(1000)
@@ -1019,61 +1048,15 @@ class CustomBot(
             logs.add(LogEntry(message = "Received message from ${chat.id}: $messageText"))
         }
 
-        if (messageIdToEdit == null && !webhookUrl.isNullOrBlank()) {
-            logs.add(LogEntry(message = "Dispatching to webhook: $webhookUrl"))
-            try {
-                val responseText = withContext(Dispatchers.IO) {
-                    val url = URL(webhookUrl)
-                    val conn = url.openConnection() as HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.setRequestProperty("Content-Type", "application/json")
-                    conn.doOutput = true
-
-                    val payload = org.json.JSONObject().apply {
-                        put("update_type", "message")
-                        put("bot_id", id)
-                        put(
-                            "message",
-                            org.json.JSONObject().apply {
-                                put("text", messageText)
-                                put("chat_id", chat.id)
-                            }
-                        )
-                    }.toString()
-
-                    conn.outputStream.use { os ->
-                        val input = payload.toByteArray(Charsets.UTF_8)
-                        os.write(input, 0, input.size)
-                    }
-
-                    val responseCode = conn.responseCode
-                    if (responseCode in 200..299) {
-                        conn.inputStream.bufferedReader().readText()
-                    } else {
-                        null
-                    }
-                }
-                logs.add(LogEntry(message = "Webhook dispatched successfully."))
-                if (!responseText.isNullOrBlank()) {
-                    var reply = responseText
-                    if (responseText.contains("\"text\":")) {
-                        val textMatch = "\"text\"\\s*:\\s*\"([^\"]+)\"".toRegex().find(responseText)
-                        if (textMatch != null) {
-                            reply = textMatch.groupValues[1]
-                        }
-                    }
-                    logs.add(LogEntry(message = "Webhook reply: $reply"))
-                    sendCustomReply(
-                        text = reply,
-                        chatId = chat.id,
-                        repository = repository,
-                        buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = false),
-                        messageIdToEdit = null
-                    )
-                }
-                return
-            } catch (e: Exception) {
-                logs.add(LogEntry(level = "ERROR", message = "Webhook failed: ${e.message}"))
+        suspend fun reply(
+            text: String,
+            buttonsData: String?,
+            targetMessageId: String? = messageIdToEdit
+        ) {
+            if (publishReply != null) {
+                publishReply(text, buttonsData)
+            } else {
+                sendCustomReply(text, chat.id, repository, buttonsData, targetMessageId)
             }
         }
 
@@ -1083,12 +1066,10 @@ class CustomBot(
                 val actionLabel = messageText.removePrefix("menu_cb:").trim()
                 val shouldEditInPlace = messageIdToEdit != null && ext.inlineStyleCallbacks != "OFF"
                 val replyBody = "⚡ Выбрано: «$actionLabel»\n🤖 $name (@${getPrimaryUsername()})"
-                sendCustomReply(
+                reply(
                     text = replyBody,
-                    chatId = chat.id,
-                    repository = repository,
                     buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = true),
-                    messageIdToEdit = if (shouldEditInPlace) messageIdToEdit else null
+                    targetMessageId = if (shouldEditInPlace) messageIdToEdit else null
                 )
                 return
             }
@@ -1102,18 +1083,16 @@ class CustomBot(
         }
 
         val trimmed = effectiveInput.trim()
-        val firstToken = trimmed.substringBefore(" ")
-        val normalizedCmd = "/" + firstToken.removePrefix("/").substringBefore("@").lowercase()
-        val commandArgs = if (trimmed.contains(" ")) trimmed.substringAfter(" ").trim() else ""
+        val invocation = BotCommandInvocation.parse(trimmed)
+        val normalizedCmd = invocation?.let { "/${it.name}" }.orEmpty()
+        val commandArgs = trimmed.dropWhile { !it.isWhitespace() }.trim()
         val effectiveCmds = getEffectiveCommandsForChat(
-            isGroup = chat.isGroup,
-            isAdmin = true
+            isGroup = chat.isGroup || chat.isChannel,
+            isAdmin = isSenderAdmin
         )
-        val allCmds = (effectiveCmds.map { BotCommand(it.command, it.description) } + commands + customCommands)
+        val allCmds = (effectiveCmds.map { BotCommand(it.command, it.description) } + commands)
             .distinctBy { "/" + it.command.removePrefix("/").lowercase() }
         val matchedConfig = effectiveCmds.find {
-            "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
-        } ?: getCommandsForLanguage("").find {
             "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
         }
 
@@ -1147,12 +1126,10 @@ class CustomBot(
             normalizedCmd == "/start" -> {
                 if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
                     val textBody = ephemeralPrefix + formatTemplate(matchedConfig.customReply)
-                    sendCustomReply(
+                    reply(
                         text = textBody,
-                        chatId = chat.id,
-                        repository = repository,
                         buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
-                        messageIdToEdit = editMessageId
+                        targetMessageId = editMessageId
                     )
                 } else {
                     val locName = localizedName()
@@ -1180,23 +1157,19 @@ class CustomBot(
                             emptyList()
                         }
                     }
-                    sendCustomReply(
+                    reply(
                         text = "$ephemeralPrefix$intro$cmdListText",
-                        chatId = chat.id,
-                        repository = repository,
                         buttonsData = buildMergedReplyMarkupJson(baseRows, isCommandReply = true),
-                        messageIdToEdit = editMessageId
+                        targetMessageId = editMessageId
                     )
                 }
             }
             normalizedCmd == "/help" -> {
                 if (matchedConfig != null && matchedConfig.customReply.isNotBlank()) {
-                    sendCustomReply(
+                    reply(
                         text = ephemeralPrefix + formatTemplate(matchedConfig.customReply),
-                        chatId = chat.id,
-                        repository = repository,
                         buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
-                        messageIdToEdit = editMessageId
+                        targetMessageId = editMessageId
                     )
                 } else {
                     val helpBody = if (allCmds.isNotEmpty()) {
@@ -1206,16 +1179,14 @@ class CustomBot(
                     } else {
                         "Бот $name (@$id) готов к работе. Отправьте сообщение или настройте команды через @BotFather."
                     }
-                    sendCustomReply(
+                    reply(
                         text = "$ephemeralPrefix$helpBody",
-                        chatId = chat.id,
-                        repository = repository,
                         buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
-                        messageIdToEdit = editMessageId
+                        targetMessageId = editMessageId
                     )
                 }
             }
-            trimmed.startsWith("/") -> {
+            invocation != null -> {
                 val matched = allCmds.find {
                     "/" + it.command.removePrefix("/").lowercase() == normalizedCmd
                 }
@@ -1227,32 +1198,26 @@ class CustomBot(
                         val descDisplay = matchedConfig?.description ?: matched?.description.orEmpty()
                         "Выполнена команда /$cmdDisplay: $descDisplay"
                     }
-                    sendCustomReply(
+                    reply(
                         text = "$ephemeralPrefix$body",
-                        chatId = chat.id,
-                        repository = repository,
                         buttonsData = buildMergedReplyMarkupJson(buildActionRows(matchedConfig), isCommandReply = true),
-                        messageIdToEdit = editMessageId
+                        targetMessageId = editMessageId
                     )
                 } else {
-                    sendCustomReply(
+                    reply(
                         text = "Неизвестная команда $normalizedCmd. Используйте /help.",
-                        chatId = chat.id,
-                        repository = repository,
                         buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = true),
-                        messageIdToEdit = editMessageId
+                        targetMessageId = editMessageId
                     )
                 }
             }
             else -> {
                 val reply = "Echo from $name: $trimmed"
                 logs.add(LogEntry(message = "Replied: $reply"))
-                sendCustomReply(
+                reply(
                     text = reply,
-                    chatId = chat.id,
-                    repository = repository,
                     buttonsData = buildMergedReplyMarkupJson(emptyList(), isCommandReply = false),
-                    messageIdToEdit = editMessageId
+                    targetMessageId = editMessageId
                 )
             }
         }

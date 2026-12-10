@@ -3781,7 +3781,7 @@ fun GroupAdminScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                                     chatId = chatId,
                                     userId = bot.id,
                                     userName = bot.name,
-                                    isAdmin = customBot?.normalizedGroupAdminRights()?.isNotEmpty() == true
+                                    isAdmin = false
                                 )
                                 showAddBotDialog = false
                             }

@@ -43,11 +43,13 @@ class MiniAppRuntimeController(
     allowedPageUrl: String,
     sameOriginRestriction: Boolean = true,
     private val onValidateOidcRequest: ((MiniAppOidcAuthRequest) -> Boolean)? = null,
-    private val onIssueOidcToken: ((MiniAppOidcAuthRequest) -> JSONObject?)? = null
+    private val onIssueOidcToken: ((MiniAppOidcAuthRequest) -> JSONObject?)? = null,
+    private val gameContext: MiniAppGameContext? = null,
+    private val onGameScore: (MiniAppGameContext, Int) -> Unit = { _, _ -> }
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     var webView: WebView? = null
-    val sdkOrigin: String? = if (sameOriginRestriction) webOrigin(allowedPageUrl).orEmpty() else null
+    val sdkOrigin: String? = if (sameOriginRestriction || gameContext != null) webOrigin(allowedPageUrl).orEmpty() else null
     private var hasScopedBridge = false
     private var hasDocumentStartScript = false
     private var replyProxy: JavaScriptReplyProxy? = null
@@ -75,6 +77,8 @@ class MiniAppRuntimeController(
     var activeOidcRequest by mutableStateOf<MiniAppOidcAuthRequest?>(null)
     var activeDownloadRequest by mutableStateOf<MiniAppDownloadRequest?>(null)
     var showCloseConfirmDialog by mutableStateOf(false)
+    var showGameScoreShareConfirmation by mutableStateOf(false)
+        private set
 
     val hardware = MiniAppHardwareBridge(
         context = context,
@@ -94,7 +98,7 @@ class MiniAppRuntimeController(
         val allowedOrigins = setOf(origin)
         hasScopedBridge = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         if (!hasScopedBridge) return
-        val initMessage = initBundle.toBridgeMessage()
+        val initMessage = initBundle.toBridgeMessage(gameContext)
         WebViewCompat.addWebMessageListener(view, "KuoteXNative", allowedOrigins) { sender, message, sourceOrigin, isMainFrame, reply ->
             if (sender !== webView || !isMainFrame || webOrigin(sourceOrigin.toString()) != origin ||
                 message.type != WebMessageCompat.TYPE_STRING
@@ -120,6 +124,7 @@ class MiniAppRuntimeController(
         // A scoped reply proxy stays bound to the document that created it. A new
         // document's handshake replaces it without depending on callback order.
         closeFallbackPort()
+        showGameScoreShareConfirmation = false
     }
 
     fun injectSdk(view: WebView, pageUrl: String?, sdkScript: String, initBundle: MiniAppInitBundle) {
@@ -144,7 +149,7 @@ class MiniAppRuntimeController(
                     }
                 }
             })
-            view.postWebMessage(WebMessage(initBundle.toBridgeMessage(), arrayOf(pagePort)), Uri.parse(origin))
+            view.postWebMessage(WebMessage(initBundle.toBridgeMessage(gameContext), arrayOf(pagePort)), Uri.parse(origin))
         }
     }
 
@@ -153,6 +158,25 @@ class MiniAppRuntimeController(
         closeFallbackPort()
         webView = null
     }
+
+    fun resolveGameScoreSharing(confirmed: Boolean, share: (MiniAppGameContext) -> Unit) {
+        if (!showGameScoreShareConfirmation) return
+        showGameScoreShareConfirmation = false
+        val game = gameContext ?: return
+        val result = if (confirmed && isOnGameOrigin()) {
+            share(game)
+            "share_started"
+        } else {
+            "cancelled"
+        }
+        dispatchEventToJs("share_score", JSONObject().put("status", result))
+    }
+
+    fun requestGameScoreSharing() {
+        if (gameContext != null && isOnGameOrigin()) showGameScoreShareConfirmation = true
+    }
+
+    private fun isOnGameOrigin(): Boolean = sdkOrigin != null && sdkOrigin.isNotEmpty() && webOrigin(webView?.url) == sdkOrigin
 
     private fun closeFallbackPort() {
         fallbackPort?.close()
@@ -349,6 +373,15 @@ class MiniAppRuntimeController(
 
     private fun handlePostEvent(eventType: String, data: JSONObject) {
         when (eventType) {
+            "share_score" -> requestGameScoreSharing()
+            "set_game_score" -> {
+                val game = gameContext ?: return
+                if (!isOnGameOrigin()) return
+                val score = (data.opt("score") as? Number)?.toDouble() ?: return
+                if (score in 0.0..Int.MAX_VALUE.toDouble() && score.toInt().toDouble() == score) {
+                    onGameScore(game, score.toInt())
+                }
+            }
             "web_app_ready" -> isReady = true
             "web_app_expand" -> {
                 if (launchMode == MiniAppLaunchMode.COMPACT) {
@@ -645,10 +678,11 @@ class MiniAppRuntimeController(
             "${it.scheme}://$host" + if (it.port == defaultPort) "" else ":${it.port}"
         }
 
-        fun MiniAppInitBundle.toBridgeMessage(): String = JSONObject()
+        fun MiniAppInitBundle.toBridgeMessage(game: MiniAppGameContext?): String = JSONObject()
             .put("type", "init")
             .put("initData", rawInitData)
             .put("initDataUnsafe", JSONObject(initDataUnsafeJson))
+            .put("gameContext", game?.toJsJson())
             .toString()
     }
 }

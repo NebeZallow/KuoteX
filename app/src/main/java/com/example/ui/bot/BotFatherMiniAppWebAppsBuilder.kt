@@ -187,9 +187,11 @@ fun BfMiniAppsScreen(
             }
         }
         items(config.directLinks, key = { it.id }) { link ->
-            BfDirectLinkRow(
-                link = link,
-                botId = bot.id,
+            BfMediaLinkRow(
+                title = link.title,
+                shareUrl = link.shareUrl(bot.id),
+                cover = link.coverMediaUri,
+                optionsLabel = "Direct Link options",
                 onEdit = { onOpenDirectLink(link.id) },
                 onDelete = {
                     updateMiniAppConfig(bot.id) { current ->
@@ -263,9 +265,17 @@ fun BfMiniAppsScreen(
 }
 
 @Composable
-private fun BfDirectLinkRow(link: DirectLinkItem, botId: String, onEdit: () -> Unit, onDelete: () -> Unit) {
+internal fun BfMediaLinkRow(
+    title: String,
+    shareUrl: String,
+    cover: String?,
+    optionsLabel: String,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    thumbnailModifier: Modifier = Modifier.size(44.dp),
+    placeholderIcon: @Composable () -> Unit = { MiniAppSquareOutlineIcon(tint = BfPalette.BlueLight, size = 20.dp) }
+) {
     val context = LocalContext.current
-    val shareUrl = link.shareUrl(botId)
     var menuOpen by remember { mutableStateOf(false) }
     BfCard {
         Row(
@@ -273,18 +283,18 @@ private fun BfDirectLinkRow(link: DirectLinkItem, botId: String, onEdit: () -> U
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(BfPalette.HeaderPill),
+                modifier = thumbnailModifier.clip(RoundedCornerShape(8.dp)).background(BfPalette.HeaderPill),
                 contentAlignment = Alignment.Center
             ) {
-                if (link.coverMediaUri == null) {
-                    MiniAppSquareOutlineIcon(tint = BfPalette.BlueLight, size = 20.dp)
+                if (cover.isNullOrBlank()) {
+                    placeholderIcon()
                 } else {
-                    AsyncImage(link.coverMediaUri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
             }
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Text(
-                    link.title,
+                    title,
                     color = BfPalette.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -300,7 +310,7 @@ private fun BfDirectLinkRow(link: DirectLinkItem, botId: String, onEdit: () -> U
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Filled.MoreHoriz, "Direct Link options", tint = BfPalette.TextSecondary)
+                    Icon(Icons.Filled.MoreHoriz, optionsLabel, tint = BfPalette.TextSecondary)
                 }
                 DropdownMenu(
                     expanded = menuOpen,
@@ -313,7 +323,7 @@ private fun BfDirectLinkRow(link: DirectLinkItem, botId: String, onEdit: () -> U
                         onClick = {
                             menuOpen = false
                             context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText(link.title, shareUrl))
+                                .setPrimaryClip(ClipData.newPlainText(title, shareUrl))
                         }
                     )
                     DropdownMenuItem(
@@ -778,32 +788,8 @@ fun BfDirectLinkEditorScreen(bot: CustomBot, linkId: String?, onSaved: () -> Uni
         BfCard { MiniAppField(url, { url = it }, "Enter URL", keyboardType = KeyboardType.Uri) }
         MiniAppHeading("Metadata")
         BfCard {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = BfPalette.HeaderPill
-                ) {
-                    Row(Modifier.height(IntrinsicSize.Min)) {
-                        Box(Modifier.width(3.dp).fillMaxHeight().background(BfPalette.BlueLight))
-                        Column(
-                            modifier = Modifier.weight(1f).padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            DirectLinkCover(cover) { picker.launch(arrayOf("image/*")) }
-                            Text(title.ifBlank { "Title" }, color = BfPalette.TextPrimary, fontWeight = FontWeight.Bold)
-                            Text(description.ifBlank { "Description" }, color = BfPalette.TextPrimary)
-                        }
-                    }
-                }
-                MiniAppMediaButton("Set Photo or GIF") { picker.launch(arrayOf("image/*")) }
-                if (cover != null) {
-                    TextButton(onClick = { cover = null }) { Text("Remove Cover", color = BfPalette.TextSecondary) }
-                }
+            MiniAppMetadataPreview(title, description, cover, onRemove = { cover = null }) {
+                picker.launch(arrayOf("image/*"))
             }
             BfDivider()
             MiniAppField(title, { title = it }, "Title")
@@ -827,14 +813,45 @@ fun BfDirectLinkEditorScreen(bot: CustomBot, linkId: String?, onSaved: () -> Uni
 }
 
 @Composable
-private fun DirectLinkCover(cover: String?, onPick: () -> Unit) {
+internal fun MiniAppMetadataPreview(title: String, description: String, cover: String?, onRemove: () -> Unit, onPick: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = BfPalette.HeaderPill
+        ) {
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                Box(Modifier.width(3.dp).fillMaxHeight().background(BfPalette.BlueLight))
+                Column(
+                    modifier = Modifier.weight(1f).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    MiniAppCover(cover, onPick)
+                    Text(title.ifBlank { "Title" }, color = BfPalette.TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(description.ifBlank { "Description" }, color = BfPalette.TextPrimary)
+                }
+            }
+        }
+        MiniAppMediaButton("Set Photo or GIF", onPick)
+        if (!cover.isNullOrBlank()) {
+            TextButton(onClick = onRemove) { Text("Remove Cover", color = BfPalette.TextSecondary) }
+        }
+    }
+}
+
+@Composable
+private fun MiniAppCover(cover: String?, onPick: () -> Unit) {
     Box(
         modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).clickable(
             onClickLabel = "Set Photo or GIF", onClick = onPick
         ),
         contentAlignment = Alignment.Center
     ) {
-        if (cover == null) {
+        if (cover.isNullOrBlank()) {
             val outline = BfPalette.BlueLight
             Canvas(Modifier.fillMaxSize()) {
                 val inset = 1.dp.toPx()
@@ -854,7 +871,7 @@ private fun DirectLinkCover(cover: String?, onPick: () -> Unit) {
 }
 
 @Composable
-private fun MiniAppEditor(
+internal fun MiniAppEditor(
     title: String,
     action: String = "Save",
     saving: Boolean = false,
@@ -884,7 +901,7 @@ private fun MiniAppEditor(
 }
 
 @Composable
-private fun MiniAppHeading(title: String) {
+internal fun MiniAppHeading(title: String) {
     Text(
         title, Modifier.padding(start = 12.dp, bottom = 6.dp),
         color = BfPalette.TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold
@@ -897,17 +914,19 @@ private fun MiniAppHint(text: String) {
 }
 
 @Composable
-private fun MiniAppField(
+internal fun MiniAppField(
     value: String,
     onChange: (String) -> Unit,
     placeholder: String,
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
-    prefix: @Composable (() -> Unit)? = null
+    prefix: @Composable (() -> Unit)? = null,
+    readOnly: Boolean = false
 ) {
     TextField(
         value = value,
         onValueChange = onChange,
+        readOnly = readOnly,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).semantics { contentDescription = placeholder },
         placeholder = { Text(placeholder, color = BfPalette.TextSecondary) },
         prefix = prefix,
@@ -956,7 +975,7 @@ private fun updateMiniAppConfig(botId: String, transform: (MiniAppConfig) -> Min
 private fun parsePreviewColor(hex: String?, fallback: Color): Color =
     hex?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: fallback
 
-private suspend fun storePickedMedia(context: Context, source: String?, previous: String?): String? {
+internal suspend fun storePickedMedia(context: Context, source: String?, previous: String?): String? {
     if (source == null || source == previous) return source
     val uri = Uri.parse(source)
     if (uri.scheme != "content") return source

@@ -105,6 +105,7 @@ fun BotFatherMiniAppSheet(
         is BfRoute.LoginWidget -> currentRoute.botId
         is BfRoute.Serverless -> currentRoute.botId
         is BfRoute.Games -> currentRoute.botId
+        is BfRoute.GameEditor -> currentRoute.botId
         is BfRoute.Payments -> currentRoute.botId
         is BfRoute.Stars -> currentRoute.botId
         is BfRoute.TransferOwnership -> currentRoute.botId
@@ -452,7 +453,16 @@ fun BotFatherMiniAppSheet(
 
                                 is BfRoute.Games -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
-                                    if (bot != null) BfGamesScreen(bot = bot)
+                                    if (bot != null) {
+                                        BfGamesScreen(bot = bot, onOpenGame = { navigateTo(BfRoute.GameEditor(bot.id, it)) })
+                                    }
+                                }
+
+                                is BfRoute.GameEditor -> {
+                                    val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
+                                    if (bot != null) {
+                                        BfGameEditorScreen(bot = bot, shortName = route.shortName, onSaved = { popRoute() })
+                                    }
                                 }
 
                                 is BfRoute.Payments -> {

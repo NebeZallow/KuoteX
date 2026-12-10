@@ -1,5 +1,8 @@
 package com.example.ui.navigation
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -20,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import androidx.navigation.NavHostController
@@ -29,11 +33,16 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.NavType
+import com.example.data.BotGameLink
+import com.example.miniapp.MiniAppGameContext
 import com.example.ui.*
 import com.example.ui.channel.*
 import com.example.ui.group.*
 import com.example.ui.auth.AuthViewModel
+import com.example.ui.botapi.BotFatherProtocol
+import com.example.ui.botapi.BotGameItem
 import com.example.ui.botapi.BotFatherViewModel
+import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 
 /**
@@ -89,6 +98,7 @@ object AppDestinations {
     const val BROADCAST_STREAM = "broadcast/{streamId}"
     const val BOT_DASHBOARD = "dashboard/{botId}"
     const val MINI_APP = "mini_app/{botId}?url={url}&directLinkId={directLinkId}&sourceChatId={sourceChatId}"
+    const val BOT_GAME = "bot_game/{botId}/{gameShortName}?chatId={chatId}&messageId={messageId}&inlineMessageId={inlineMessageId}&gameUrl={gameUrl}&gameTitle={gameTitle}"
     const val MY_PROFILE = "my_profile"
     const val PROFILE = "profile/{chatId}"
     const val GIFTS_MARKETPLACE = "gifts_marketplace?userId={userId}&userName={userName}"
@@ -127,6 +137,27 @@ object AppDestinations {
         append("mini_app/${android.net.Uri.encode(botId)}?url=${android.net.Uri.encode(url)}")
         directLinkId?.let { append("&directLinkId=${android.net.Uri.encode(it)}") }
         sourceChatId?.let { append("&sourceChatId=${android.net.Uri.encode(it)}") }
+    }
+    fun botGame(
+        botId: String,
+        gameShortName: String,
+        chatId: String? = null,
+        messageId: String? = null,
+        inlineMessageId: String? = null,
+        gameUrl: String? = null,
+        gameTitle: String? = null
+    ): String {
+        val route = "bot_game/${Uri.encode(botId)}/${Uri.encode(gameShortName)}"
+        val query = listOf(
+            "chatId" to chatId,
+            "messageId" to messageId,
+            "inlineMessageId" to inlineMessageId,
+            "gameUrl" to gameUrl,
+            "gameTitle" to gameTitle
+        )
+            .mapNotNull { (key, value) -> value?.takeIf { it.isNotBlank() }?.let { "$key=${Uri.encode(it)}" } }
+            .joinToString("&")
+        return if (query.isBlank()) route else "$route?$query"
     }
     fun broadcast(streamId: String? = null) = if (streamId != null) "broadcast/$streamId" else "broadcast"
     fun profile(chatId: String) = "profile/$chatId"
@@ -638,7 +669,12 @@ fun MainAppNavGraph(
                     ChatScreen(
                         viewModel = viewModel,
                         chatId = chatId,
-                        navController = navController
+                        navController = navController,
+                        onPlayBotGame = { botId, gameShortName, sourceChatId, messageId, inlineMessageId, gameUrl, gameTitle ->
+                            navController.navigateSafe(
+                                AppDestinations.botGame(botId, gameShortName, sourceChatId, messageId, inlineMessageId, gameUrl, gameTitle)
+                            )
+                        }
                     )
                 }
             }
@@ -757,6 +793,10 @@ fun MainAppNavGraph(
                     },
                     onOpenTelegramLink = { rawLink ->
                         val normalized = rawLink.trim()
+                        BotGameLink.parse(normalized, allowRelative = true)?.let { game ->
+                            navController.navigateSafe(AppDestinations.botGame(game.botUsername, game.gameShortName, sourceChatId))
+                            return@WebAppScreen
+                        }
                         val link = com.example.data.MiniAppLink.parse(normalized, allowRelative = true)
                         val targetBot = link?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
                         if (link != null && targetBot != null) {
@@ -790,6 +830,86 @@ fun MainAppNavGraph(
                     },
                     onClose = { navController.popBackStack() }
                 )
+            }
+        }
+        composable(
+            route = AppDestinations.BOT_GAME,
+            arguments = listOf(
+                navArgument("botId") { type = NavType.StringType },
+                navArgument("gameShortName") { type = NavType.StringType }
+            ) + listOf("chatId", "messageId", "inlineMessageId", "gameUrl", "gameTitle").map { argument ->
+                navArgument(argument) {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            }
+        ) { entry ->
+            val args = entry.arguments
+            val botId = args?.getString("botId").orEmpty()
+            val shortName = args?.getString("gameShortName").orEmpty()
+            val activeAccount by viewModel.activeAccount.collectAsState()
+            val game = activeAccount?.let { account ->
+                MiniAppGameContext(
+                    botId = botId,
+                    userId = account.id,
+                    chatId = args?.getString("chatId"),
+                    messageId = args?.getString("messageId"),
+                    inlineMessageId = args?.getString("inlineMessageId"),
+                    gameShortName = shortName,
+                    gameUrl = args?.getString("gameUrl"),
+                    gameTitle = args?.getString("gameTitle")
+                )
+            }
+            var definition by remember(game) { mutableStateOf<BotGameItem?>(null) }
+            var loaded by remember(game) { mutableStateOf(false) }
+            LaunchedEffect(game) {
+                definition = game?.let { viewModel.resolveBotGame(it) }
+                loaded = true
+            }
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val gameUrl = definition?.gameUrl?.let(BotFatherProtocol::validateGameUrl)
+            when {
+                game != null && gameUrl != null -> WebAppScreen(
+                    url = gameUrl,
+                    initData = "",
+                    botId = botId,
+                    activeAccount = activeAccount,
+                    chatId = game.chatId.orEmpty(),
+                    gameContext = game,
+                    gameTitle = definition?.title,
+                    onGameScore = viewModel::setBotGameScore,
+                    onShareGameScore = { launchedGame ->
+                        scope.launch {
+                            val score = viewModel.readBotGameScore(launchedGame)
+                            if (score == null) {
+                                Toast.makeText(context, "Сначала сыграйте и сохраните результат", Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
+                            val link = BotGameLink(launchedGame.botId, launchedGame.gameShortName).toUrl()
+                            val title = definition?.title ?: launchedGame.gameShortName
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "$title · $score\n$link")
+                            }
+                            context.startActivity(Intent.createChooser(share, null))
+                        }
+                    },
+                    onClose = { navController.popBackStack() }
+                )
+                else -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (loaded) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Игра недоступна")
+                                TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
+                            }
+                        } else {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
             }
         }
         composable(AppDestinations.PROFILE) { backStackEntry ->

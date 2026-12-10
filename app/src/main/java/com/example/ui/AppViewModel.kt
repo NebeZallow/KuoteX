@@ -1545,6 +1545,77 @@ class AppViewModel(
     fun getMessageCountForChat(chatId: String): Flow<Int> = repository.getMessageCountForChat(chatId)
 
     fun getMessages(chatId: String) = repository.getMessages(chatId)
+
+    suspend fun resolveBotGame(game: com.example.miniapp.MiniAppGameContext): com.example.ui.botapi.BotGameItem? {
+        val bot = com.example.ui.botapi.BotRegistry.getBot(game.botId) as? com.example.ui.botapi.CustomBot
+            ?: return null
+        if (!bot.isInlineEnabled) return null
+        return bot.games.firstOrNull { localGame ->
+            localGame.shortName.equals(game.gameShortName, ignoreCase = true) &&
+                com.example.ui.botapi.BotFatherProtocol.validateGameUrl(localGame.gameUrl) != null &&
+                (game.gameUrl.isNullOrBlank() || localGame.gameUrl == game.gameUrl)
+        }
+    }
+
+    fun setBotGameScore(game: com.example.miniapp.MiniAppGameContext, score: Int) {
+        if (score < 0 || activeAccount.value?.id != game.userId) return
+        viewModelScope.launch {
+            val gameItem = resolveBotGame(game) ?: return@launch
+            val scoreStore = runCatching {
+                com.example.di.Injector.get().context.getSharedPreferences("bot_game_scores", Context.MODE_PRIVATE)
+            }.getOrNull()
+            val gameKey = "${game.botId.lowercase()}:${game.gameShortName.lowercase()}"
+            val globalKey = "global:${game.userId.lowercase()}:$gameKey"
+            val sourceChatId = game.chatId?.takeIf { it.isNotBlank() }
+            val chatKey = sourceChatId
+                ?.let { "chat:${it.lowercase()}:${game.userId.lowercase()}:$gameKey" }
+            val oldGlobalScore = scoreStore?.getInt(globalKey, -1) ?: -1
+            if (score > oldGlobalScore) {
+                scoreStore?.edit()?.putInt(globalKey, score)?.apply()
+            }
+            if (chatKey != null && score > (scoreStore?.getInt(chatKey, -1) ?: -1)) {
+                val account = activeAccount.value ?: return@launch
+                val gameScore = com.example.data.BotGameScore(
+                    botId = game.botId,
+                    gameShortName = gameItem.shortName,
+                    playerId = account.id,
+                    playerName = account.username.takeIf { it.isNotBlank() }
+                        ?.let { "@$it" } ?: account.displayName.ifBlank { account.id },
+                    score = score
+                )
+                scoreStore?.edit()?.putInt(chatKey, score)?.apply()
+                sendMessage(
+                    chatId = sourceChatId,
+                    senderId = account.id,
+                    text = "${gameScore.playerName} — $score",
+                    documentData = gameScore.toJson(),
+                    replyToMessageId = game.messageId,
+                    mediaType = com.example.data.BotGameScore.MEDIA_TYPE
+                )
+            }
+        }
+    }
+
+    suspend fun readBotGameScore(game: com.example.miniapp.MiniAppGameContext): Int? {
+        if (activeAccount.value?.id != game.userId) return null
+        val gameKey = "${game.botId.lowercase()}:${game.gameShortName.lowercase()}"
+        val globalKey = "global:${game.userId.lowercase()}:$gameKey"
+        val accountKey = runCatching {
+            com.example.di.Injector.get().context
+                .getSharedPreferences("bot_game_scores", Context.MODE_PRIVATE)
+                .getInt(globalKey, -1)
+        }.getOrNull()?.takeIf { it >= 0 }
+        if (accountKey != null) return accountKey
+
+        val chatId = game.chatId?.takeIf { it.isNotBlank() } ?: return null
+        return repository.getMessages(chatId).firstOrNull().orEmpty()
+            .mapNotNull(com.example.data.BotGameScore::fromMessage)
+            .filter { it.botId.equals(game.botId, ignoreCase = true) &&
+                it.gameShortName.equals(game.gameShortName, ignoreCase = true) &&
+                it.playerId == game.userId
+            }
+            .maxOfOrNull { it.score }
+    }
     fun getGroupMembers(chatId: String) = repository.getGroupMembers(chatId)
 
     fun updateAdminStatus(chatId: String, userId: String, isAdmin: Boolean) {
@@ -1834,6 +1905,7 @@ class AppViewModel(
         viewModelScope.launch {
             val bot = com.example.ui.botapi.BotRegistry.getBot(userId) as? com.example.ui.botapi.CustomBot
             val targetChat = repository.getChatById(chatId)
+            val newMember = repository.getGroupMemberSync(chatId, userId) == null
             if (bot != null && targetChat?.isGroup == true && !targetChat.isChannel && !bot.allowGroups) {
                 _moderationAlertMessage.value = "Бот @${bot.id} запретил добавление в группы (настройка Allow Groups выключена)."
                 return@launch
@@ -1854,7 +1926,9 @@ class AppViewModel(
                 else -> baseMember
             }
             repository.insertGroupMember(resolvedMember)
-            if (!isAdmin && role == "subscriber") {
+            if (newMember && targetChat != null && com.example.ui.botapi.BotRegistry.getBot(userId) != null) {
+                BotService.handleJoinGroup(userId, targetChat, repository, activeAccount.value)
+            } else if (newMember && !isAdmin && role == "subscriber") {
                 com.example.ui.channel.ChannelCustomizationManager.consumeGreetingMessagesForNewMember(chatId, userId)
             }
         }
@@ -2011,7 +2085,13 @@ class AppViewModel(
 
     fun removeGroupMember(chatId: String, userId: String) {
         viewModelScope.launch {
+            val member = repository.getGroupMemberSync(chatId, userId)
             repository.removeMember(chatId, userId)
+            if (member != null) {
+                repository.getChatById(chatId)?.let { chat ->
+                    BotService.handleLeaveGroup(userId, chat, repository, member, activeAccount.value)
+                }
+            }
         }
     }
 
@@ -2262,7 +2342,18 @@ class AppViewModel(
                 _moderationAlertMessage.value = "Доступ к боту @${bot.id} ограничен владельцем."
                 return@launch
             }
-            if (bot != null) {
+            if (bot is com.example.ui.botapi.CustomBot) {
+                BotService.handleCallbackQuery(
+                    bot = bot,
+                    callbackData = buttonText,
+                    messageId = messageId,
+                    chat = resolvedChat,
+                    repository = repository,
+                    senderId = account?.id.orEmpty(),
+                    senderUsername = account?.username,
+                    senderName = account?.displayName.orEmpty()
+                )
+            } else if (bot != null) {
                 bot.onCallbackQuery(buttonText, messageId, resolvedChat, repository)
             } else if (chatId == "botfather") {
                 val bf = com.example.ui.botapi.BotRegistry.getBot("botfather") as? com.example.ui.botapi.BotFather
@@ -2451,7 +2542,8 @@ class AppViewModel(
         replyAuthorName: String? = null,
         replySourceChatId: String? = null,
         replySourceChatTitle: String? = null,
-        replyIsFragmentQuote: Boolean = false
+        replyIsFragmentQuote: Boolean = false,
+        onSaved: ((Message) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val sendStartTime = System.currentTimeMillis()
@@ -2517,6 +2609,7 @@ class AppViewModel(
                     }
                     repository.updateDraft(chatId, null)
                     com.example.ui.rating.UserRatingManager.recordMessageActivity(firebaseUid)
+                    fsResult.getOrNull()?.let { onSaved?.invoke(it) }
                     return@launch
                 }
             }
@@ -2580,6 +2673,7 @@ class AppViewModel(
             )
             repository.insertMessageAndUpdateChat(msg, sanitizedText, resolvedDisplayName ?: "You")
             repository.updateDraft(chatId, null)
+            onSaved?.invoke(msg)
             com.example.ui.rating.UserRatingManager.recordMessageActivity(
                 senderId.ifBlank { activeAccount.value?.id ?: "me" }
             )
@@ -2688,7 +2782,7 @@ class AppViewModel(
                 
                 val chat = repository.allChats.firstOrNull()?.find { it.id == chatId }
                 if (chat != null) {
-                    if (chat.isBot || chat.isGroup) {
+                    if (chat.isBot || chat.isGroup || chat.isChannel) {
                         var botMessageText = sanitizedText
                         if (botMessageText.isBlank() && documentData != null) {
                             try {
@@ -2699,16 +2793,15 @@ class AppViewModel(
                         if (botMessageText.isBlank() && !mediaPath.isNullOrBlank()) {
                             botMessageText = mediaPath
                         }
-                        val replyTargetSenderId = replyToMessageId?.let { targetId ->
-                            existingMessages.find { it.id == targetId }?.senderId
+                        val replyTarget = replyToMessageId?.let { targetId ->
+                            existingMessages.find { it.id == targetId } ?: repository.getDecryptedMessageById(targetId)
                         }
                         BotService.handleMessage(
-                            messageText = botMessageText,
+                            message = msg.copy(text = botMessageText),
                             chat = chat,
                             repository = repository,
-                            senderId = senderId,
                             senderUsername = activeAcc?.username,
-                            replyToSenderId = replyTargetSenderId
+                            replyTo = replyTarget
                         )
                     }
                 }
@@ -4691,6 +4784,32 @@ class AppViewModel(
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     onComplete(true)
                 }
+            }
+
+            val dispatchChat = linkedGroupId?.let { repository.getChatById(it) } ?: channelChat
+            if (dispatchChat != null && post != null) {
+                val inbound = Message(
+                    id = comment.mirroredGroupReplyId ?: comment.id,
+                    chatId = dispatchChat.id,
+                    senderId = comment.senderId,
+                    senderDisplayName = comment.senderName,
+                    text = cleanText,
+                    mediaPath = mediaPath,
+                    mediaType = mediaType,
+                    documentData = documentData,
+                    timestamp = comment.timestamp
+                )
+                val repliedMessage = replyToComment?.let { parent ->
+                    Message(
+                        id = parent.mirroredGroupReplyId ?: parent.id,
+                        chatId = dispatchChat.id,
+                        senderId = parent.senderId,
+                        senderDisplayName = parent.senderName,
+                        text = parent.text,
+                        timestamp = parent.timestamp
+                    )
+                } ?: post
+                BotService.handleMessage(inbound, dispatchChat, repository, active?.username, repliedMessage, comment)
             }
         }
     }

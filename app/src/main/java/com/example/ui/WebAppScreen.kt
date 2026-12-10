@@ -42,8 +42,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,7 +70,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.data.BotGameLink
 import com.example.miniapp.MiniAppBottomButtonsBar
+import com.example.miniapp.MiniAppGameContext
 import com.example.miniapp.MiniAppHeaderBar
 import com.example.miniapp.MiniAppInitBundle
 import com.example.miniapp.MiniAppInitDataBuilder
@@ -99,6 +104,10 @@ fun WebAppScreen(
     onOpenBotProfile: () -> Unit = {},
     onOpenTelegramLink: (String) -> Unit = {},
     onSwitchInlineQuery: (String) -> Unit = {},
+    gameContext: MiniAppGameContext? = null,
+    gameTitle: String? = null,
+    onGameScore: (MiniAppGameContext, Int) -> Unit = { _, _ -> },
+    onShareGameScore: (MiniAppGameContext) -> Unit = {},
     onClose: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -139,14 +148,16 @@ fun WebAppScreen(
         (isMenuApp && extendedConfig?.miniAppConfig != null)
     val launchScreen = miniAppConfig?.launchScreen?.takeIf { usesBotLaunchSettings }
 
-    val appTitle = directLink?.title?.takeIf { it.isNotBlank() }
+    val appTitle = gameTitle?.takeIf { it.isNotBlank() }
+        ?: directLink?.title?.takeIf { it.isNotBlank() }
         ?: resolvedApp?.title?.takeIf { it.isNotBlank() }
         ?: miniAppConfig?.menuButton?.title?.takeIf { isMenuApp && !isMainApp }
         ?: resolvedBot?.menuButtonText?.takeIf { !usesBotLaunchSettings && it.isNotBlank() }
         ?: rawBot?.name
         ?: "Mini App"
-    val appHandle = (resolvedBot?.id ?: rawBot?.id)?.let { "@$it" } ?: "Mini App"
-    val initialLaunchMode = miniAppConfig?.mainApp?.launchMode?.takeIf { usesBotLaunchSettings }
+    val appHandle = (gameContext?.botId ?: resolvedBot?.id ?: rawBot?.id)?.let { "@$it" } ?: "Mini App"
+    val initialLaunchMode = MiniAppLaunchMode.FULLSCREEN.takeIf { gameContext != null }
+        ?: miniAppConfig?.mainApp?.launchMode?.takeIf { usesBotLaunchSettings }
         ?: MiniAppLaunchMode.fromRaw(resolvedApp?.launchMode ?: extendedConfig?.mainAppMode)
 
     val defaultTheme = remember(isDark, resolvedApp) {
@@ -188,7 +199,8 @@ fun WebAppScreen(
         controllerRef?.onLocationPermissionResult(granted)
     }
 
-    val controller = remember(url, candidateBotId, activeAccount?.id) {
+    val submitScore by rememberUpdatedState(onGameScore)
+    val controller = remember(url, candidateBotId, activeAccount?.id, gameContext) {
         MiniAppRuntimeController(
             context = context,
             storage = storageManager,
@@ -206,7 +218,9 @@ fun WebAppScreen(
                     )
                 )
             },
-            allowedPageUrl = if (InternalMiniAppTemplates.isInternalUrl(url) || resolvedApp?.isInternal == true) {
+            allowedPageUrl = if (gameContext != null) {
+                url
+            } else if (InternalMiniAppTemplates.isInternalUrl(url) || resolvedApp?.isInternal == true) {
                 internalBaseUrl
             } else {
                 directLink?.targetUrl ?: url
@@ -233,7 +247,9 @@ fun WebAppScreen(
                     oidc = oidc,
                     request = req
                 )
-            }
+            },
+            gameContext = gameContext,
+            onGameScore = { game, score -> submitScore(game, score) }
         )
     }
     SideEffect { controllerRef = controller }
@@ -289,11 +305,13 @@ fun WebAppScreen(
     var viewportCssHeight by remember { mutableIntStateOf(640) }
     val sdkOrigin = controller.sdkOrigin
     val (sdkScript, protectedSdkScript) = remember(
-        initBundle, sdkOrigin, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea
+        initBundle, sdkOrigin, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea, gameContext
     ) {
         fun buildScript(bundle: MiniAppInitBundle?) = TelegramWebAppSdkScript.buildSdkScript(
             allowedOrigin = sdkOrigin,
             initBundle = bundle,
+            isGame = gameContext != null,
+            gameContext = gameContext.takeIf { bundle != null },
             colorScheme = if (isDark) "dark" else "light",
             themeParams = defaultTheme,
             viewportHeightPx = viewportCssHeight.toFloat(),
@@ -308,6 +326,24 @@ fun WebAppScreen(
     val currentSdkScript by rememberUpdatedState(sdkScript)
     val currentSafeArea by rememberUpdatedState(safeArea)
     val currentContentSafeArea by rememberUpdatedState(contentSafeArea)
+
+    if (controller.showGameScoreShareConfirmation) {
+        AlertDialog(
+            onDismissRequest = { controller.resolveGameScoreSharing(false, onShareGameScore) },
+            title = { Text("Поделиться результатом?") },
+            text = { Text("Результат и ссылку на игру можно отправить через меню Android.") },
+            confirmButton = {
+                TextButton(onClick = { controller.resolveGameScoreSharing(true, onShareGameScore) }) {
+                    Text("Поделиться")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { controller.resolveGameScoreSharing(false, onShareGameScore) }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 
     LaunchedEffect(safeArea, contentSafeArea) {
         controller.emitSafeAreas(safeArea, contentSafeArea)
@@ -410,8 +446,10 @@ fun WebAppScreen(
                             controller.dispatchEventToJs("homeScreenAdded")
                             Toast.makeText(context, "Mini App добавлено на главный экран", Toast.LENGTH_SHORT).show()
                         },
+                        onShareGameScore = if (gameContext != null) controller::requestGameScoreSharing else null,
                         onCopyLink = {
                             val shareLink = when {
+                                gameContext != null -> BotGameLink(gameContext.botId, gameContext.gameShortName).toUrl()
                                 directLink != null && resolvedBot != null -> directLink.shareUrl(resolvedBot.id)
                                 resolvedApp != null && resolvedBot != null -> "https://t.me/${resolvedBot.id}/${resolvedApp.shortName}"
                                 else -> url
@@ -480,7 +518,8 @@ fun WebAppScreen(
                                             val isTelegramSdkScript = requestUrl?.scheme == "https" && (
                                                 (requestUrl.host == "telegram.org" &&
                                                     (requestUrl.path == "/js/telegram-web-app.js" ||
-                                                        requestUrl.path == "/js/telegram-widget.js")) ||
+                                                        requestUrl.path == "/js/telegram-widget.js" ||
+                                                        (gameContext != null && requestUrl.path == "/js/games.js"))) ||
                                                     (requestUrl.host == "oauth.telegram.org" &&
                                                         requestUrl.path == "/js/telegram-login.js")
                                                 )
@@ -574,27 +613,38 @@ fun WebAppScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                onClick = {
-                                    if (controller.backButtonVisible) {
-                                        controller.dispatchEventToJs("backButtonClicked")
-                                    } else {
-                                        controller.requestCloseAttempt()
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.56f),
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("webapp_fullscreen_close_button")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (controller.backButtonVisible) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
-                                        contentDescription = if (controller.backButtonVisible) "Назад" else "Закрыть",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(19.dp)
-                                    )
+                                Surface(
+                                    onClick = {
+                                        if (controller.backButtonVisible) {
+                                            controller.dispatchEventToJs("backButtonClicked")
+                                        } else {
+                                            controller.requestCloseAttempt()
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.56f),
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("webapp_fullscreen_close_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (controller.backButtonVisible) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
+                                            contentDescription = if (controller.backButtonVisible) "Назад" else "Закрыть",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                if (gameContext != null) {
+                                    Column {
+                                        Text(appTitle, color = Color.White, maxLines = 1)
+                                        Text(appHandle, color = Color.White.copy(alpha = 0.68f), maxLines = 1)
+                                    }
                                 }
                             }
 

@@ -235,7 +235,7 @@ object FirebaseMessageSyncManager {
         repository: MessengerRepository
     ) {
         val chat = repository.allChats.firstOrNull()?.find { it.id == queued.chatId } ?: return
-        if (chat.isBot || (chat.isGroup && queued.text.contains("@"))) {
+        if (chat.isBot || chat.isGroup || chat.isChannel) {
             var botMessageText = queued.text
             if (botMessageText.isBlank() && queued.documentData != null) {
                 try {
@@ -243,7 +243,16 @@ object FirebaseMessageSyncManager {
                     botMessageText = json.optString("uri", "")
                 } catch (e: Exception) {}
             }
-            BotService.handleMessage(botMessageText, chat, repository)
+            val saved = repository.getDecryptedMessageById(queued.id) ?: return
+            val account = repository.activeAccountFlow.firstOrNull()?.takeIf { it.id == queued.senderId }
+            val reply = queued.replyToMessageId?.let { repository.getDecryptedMessageById(it) }
+            BotService.handleMessage(
+                message = saved.copy(text = botMessageText.ifBlank { queued.mediaPath.orEmpty() }),
+                chat = chat,
+                repository = repository,
+                senderUsername = account?.username,
+                replyTo = reply
+            )
         }
     }
 }

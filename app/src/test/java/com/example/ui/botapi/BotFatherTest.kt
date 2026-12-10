@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.data.AppDatabase
+import com.example.data.BotConverters
 import com.example.data.CustomBotEntity
 import com.example.data.MessengerRepository
 import com.example.data.NetworkModule
@@ -277,7 +278,14 @@ class BotFatherTest {
             monthlyActiveUsers = 420
         ).apply {
             webApps.add(BotWebApp("dash", "Dashboard", "Analytics", "https://kuotex.io/dash"))
-            games.add(BotGame("tetris", "Tetris", "Classic puzzle"))
+            games.add(BotGameItem(
+                shortName = "tetris",
+                title = "Tetris",
+                description = "Classic puzzle",
+                coverMediaUri = "https://kuotex.io/tetris.gif",
+                gameUrl = "https://kuotex.io/tetris",
+                createdAt = 123L
+            ))
         }
 
         val restored = CustomBotEntity.fromCustomBot(original).toCustomBot()
@@ -299,6 +307,22 @@ class BotFatherTest {
         assertEquals(1, restored.webApps.size)
         assertEquals("dash", restored.webApps.first().shortName)
         assertEquals(1, restored.games.size)
-        assertEquals("tetris", restored.games.first().shortName)
+        assertEquals(original.games.single(), restored.games.single())
+    }
+
+    @Test
+    fun botGameConverter_readsLegacyPhotoUrlAndPreservesGameUrl() {
+        val converter = BotConverters()
+        val legacy = converter.toBotGameList(
+            """[{"shortName":"space_dash","title":"Space Dash","photoUrl":"https://kuotex.io/cover.gif","createdAt":123}]"""
+        ).single()
+
+        assertEquals("https://kuotex.io/cover.gif", legacy.coverMediaUri)
+        assertEquals("", legacy.gameUrl)
+        assertEquals(123L, legacy.createdAt)
+
+        val configured = legacy.copy(gameUrl = "https://kuotex.io/space-dash")
+        val serialized = converter.fromBotGameList(mutableListOf(configured))
+        assertEquals(configured, converter.toBotGameList(serialized).single())
     }
 }
