@@ -24,22 +24,22 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.AddHome
+import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -143,8 +143,10 @@ fun BfTopBar(
     selectedBot: CustomBot?,
     onBack: () -> Unit,
     onClose: () -> Unit,
+    onMinimize: () -> Unit,
     onOpenBotProfile: () -> Unit,
     onRefresh: () -> Unit,
+    onCreateShortcut: () -> Unit,
     onShowTerms: () -> Unit,
     onShowReport: () -> Unit
 ) {
@@ -161,7 +163,9 @@ fun BfTopBar(
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = BfPalette.HeaderPill,
-            modifier = Modifier.heightIn(min = 38.dp)
+            modifier = Modifier
+                .heightIn(min = 38.dp)
+                .testTag(if (canGoBack) "bf_miniapp_back" else "bf_miniapp_close")
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -177,16 +181,12 @@ fun BfTopBar(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (canGoBack) "Назад" else "BotFather",
+                    text = if (canGoBack) "Назад" else "Закрыть",
                     color = BfPalette.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                     maxLines = 1
                 )
-                if (!canGoBack) {
-                    Spacer(Modifier.width(5.dp))
-                    TelegramVerifiedBadge(size = 15.dp)
-                }
             }
         }
 
@@ -225,7 +225,7 @@ fun BfTopBar(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onClose,
+                        onClick = onMinimize,
                         modifier = Modifier
                             .size(38.dp)
                             .testTag("bf_miniapp_minimize")
@@ -254,27 +254,96 @@ fun BfTopBar(
             }
             DropdownMenu(
                 expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
+                onDismissRequest = { menuExpanded = false },
+                containerColor = Color(0xFF1F2631),
+                shape = RoundedCornerShape(14.dp)
             ) {
                 DropdownMenuItem(
-                    text = { Text("Профиль BotFather") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.SmartToy,
+                            contentDescription = null,
+                            tint = BfPalette.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Показать бота",
+                            color = BfPalette.TextPrimary,
+                            fontSize = 15.sp
+                        )
+                    },
+                    modifier = Modifier.testTag("bf_menu_show_bot"),
                     onClick = {
                         menuExpanded = false
                         scope.launch {
-                            delay(120)
+                            delay(100)
                             onOpenBotProfile()
                         }
                     }
                 )
                 DropdownMenuItem(
-                    text = { Text("Обновить страницу") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            tint = BfPalette.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Обновить страницу",
+                            color = BfPalette.TextPrimary,
+                            fontSize = 15.sp
+                        )
+                    },
+                    modifier = Modifier.testTag("bf_menu_refresh"),
                     onClick = {
                         menuExpanded = false
                         onRefresh()
                     }
                 )
                 DropdownMenuItem(
-                    text = { Text("Условия использования") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.AddHome,
+                            contentDescription = null,
+                            tint = BfPalette.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Создать ярлык",
+                            color = BfPalette.TextPrimary,
+                            fontSize = 15.sp
+                        )
+                    },
+                    modifier = Modifier.testTag("bf_menu_create_shortcut"),
+                    onClick = {
+                        menuExpanded = false
+                        onCreateShortcut()
+                    }
+                )
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Article,
+                            contentDescription = null,
+                            tint = BfPalette.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Условия использования",
+                            color = BfPalette.TextPrimary,
+                            fontSize = 15.sp
+                        )
+                    },
+                    modifier = Modifier.testTag("bf_menu_terms"),
                     onClick = {
                         menuExpanded = false
                         scope.launch {
@@ -284,7 +353,22 @@ fun BfTopBar(
                     }
                 )
                 DropdownMenuItem(
-                    text = { Text("Пожаловаться", color = BfPalette.Red) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = BfPalette.TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "Пожаловаться",
+                            color = BfPalette.TextPrimary,
+                            fontSize = 15.sp
+                        )
+                    },
+                    modifier = Modifier.testTag("bf_menu_report"),
                     onClick = {
                         menuExpanded = false
                         scope.launch {
@@ -382,6 +466,10 @@ fun BfNavigationRow(
     trailingText: String? = null,
     badgeText: String? = null,
     titleColor: Color = BfPalette.TextPrimary,
+    flatIcon: Boolean = false,
+    badgeContainerColor: Color = BfPalette.Blue.copy(alpha = 0.22f),
+    badgeTextColor: Color = BfPalette.BlueLight,
+    leadingIconContent: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -392,17 +480,37 @@ fun BfNavigationRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(iconTint.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        when {
+            leadingIconContent != null -> {
+                Box(
+                    modifier = Modifier.size(if (flatIcon) 26.dp else 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    leadingIconContent()
+                }
+                Spacer(Modifier.width(if (flatIcon) 14.dp else 12.dp))
             }
-            Spacer(Modifier.width(12.dp))
+            icon != null && flatIcon -> {
+                Box(
+                    modifier = Modifier.size(26.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(14.dp))
+            }
+            icon != null -> {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(iconTint.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(12.dp))
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -415,17 +523,17 @@ fun BfNavigationRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!badgeText.isNullOrBlank()) {
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = BfPalette.Blue.copy(alpha = 0.22f)
+                        color = badgeContainerColor
                     ) {
                         Text(
                             text = badgeText,
-                            color = BfPalette.BlueLight,
+                            color = badgeTextColor,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -540,103 +648,3 @@ fun BfOutlinedField(
     )
 }
 
-@Composable
-fun BfLearnMoreDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BfPalette.Card,
-        title = { Text("Платформа ботов KuoteX", color = BfPalette.TextPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Text(
-                text = "BotFather позволяет создавать ботов, настраивать команды, права в группах и каналах, монетизацию и собственные внутренние Mini Apps с мгновенным запуском прямо внутри мессенджера.",
-                color = BfPalette.TextSecondary,
-                fontSize = 14.sp
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Понятно", color = BfPalette.BlueLight)
-            }
-        }
-    )
-}
-
-@Composable
-fun BfTermsDialog(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BfPalette.Card,
-        title = { Text("Условия использования Mini Apps", color = BfPalette.TextPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Text(
-                text = "Внутренние и внешние Mini Apps работают в изолированной среде KuoteX. Пользовательские данные передаются боту только по явному действию пользователя (например, sendData).",
-                color = BfPalette.TextSecondary,
-                fontSize = 14.sp
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Закрыть", color = BfPalette.BlueLight)
-            }
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun BfReportSheet(
-    onDismiss: () -> Unit,
-    onSubmit: (String) -> Unit
-) {
-    val reasons = listOf(
-        "Спам",
-        "Мошенничество или фишинг",
-        "Вредоносный контент",
-        "Нарушение авторских прав",
-        "Другое"
-    )
-    var selected by remember { mutableStateOf(reasons.first()) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = BfPalette.Card
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 10.dp)
-        ) {
-            Text(
-                text = "Пожаловаться",
-                color = BfPalette.TextPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            reasons.forEach { reason ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selected = reason }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(selected = selected == reason, onClick = { selected = reason })
-                    Spacer(Modifier.width(8.dp))
-                    Text(reason, color = BfPalette.TextPrimary, fontSize = 15.sp)
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            androidx.compose.material3.Button(
-                onClick = { onSubmit(selected) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = BfPalette.Blue)
-            ) {
-                Text("Отправить жалобу", fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(18.dp))
-        }
-    }
-}

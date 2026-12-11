@@ -455,6 +455,8 @@ fun ChatScreen(
     var showBotAutoDeleteDialog by remember { mutableStateOf(false) }
     var botAutoDeletePeriod by remember { mutableStateOf<String?>(null) }
     var showBotFatherMiniApp by remember { mutableStateOf(false) }
+    var isBotFatherMiniAppMinimized by remember { mutableStateOf(false) }
+    var minimizedBotFatherSubBot by remember { mutableStateOf<com.example.ui.botapi.CustomBot?>(null) }
     val allContactsList by viewModel.contacts.collectAsStateWithLifecycle()
 
     // Custom notification settings states
@@ -2103,6 +2105,7 @@ fun ChatScreen(
                                                     focusManager.clearFocus()
                                                     keyboardController?.hide()
                                                     if (isBotFatherChat) {
+                                                        isBotFatherMiniAppMinimized = false
                                                         showBotFatherMiniApp = true
                                                     } else if (leftMiniAppUrl != null) {
                                                         navController.navigateSafe(AppDestinations.miniApp(chat.id, leftMiniAppUrl))
@@ -2659,6 +2662,28 @@ fun ChatScreen(
                                 navController.navigate(com.example.ui.navigation.AppDestinations.SETTINGS_STICKERS_EMOJI)
                             },
                             onDismiss = { showMediaPanel = false }
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showBotFatherMiniApp && isBotFatherMiniAppMinimized,
+                        enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                        exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
+                    ) {
+                        com.example.ui.bot.BotFatherMiniAppDockBar(
+                            title = "BotFather",
+                            subtitle = minimizedBotFatherSubBot?.let { "${it.name} (@${it.id})" },
+                            includeNavigationBarsPadding = showMediaPanel,
+                            onExpand = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                isBotFatherMiniAppMinimized = false
+                            },
+                            onClose = {
+                                showBotFatherMiniApp = false
+                                isBotFatherMiniAppMinimized = false
+                                minimizedBotFatherSubBot = null
+                            }
                         )
                     }
                 }
@@ -5317,24 +5342,7 @@ fun ChatScreen(
             )
         }
 
-        if (showBotFatherMiniApp) {
-            com.example.ui.bot.BotFatherMiniAppSheet(
-                ownerUsername = activeAccount?.username,
-                contacts = allContactsList,
-                onDismiss = { showBotFatherMiniApp = false },
-                onEnsureBotChat = { newBotChat -> viewModel.addBot(newBotChat) },
-                onDeleteBotChat = { deletedBotId -> viewModel.deleteChat(deletedBotId) },
-                onOpenBotChat = { targetBotId ->
-                    navController.navigateSafe(AppDestinations.chat(targetBotId))
-                },
-                onOpenBotProfile = {
-                    navController.navigateSafe(AppDestinations.profile("botfather"))
-                },
-                onLaunchMiniApp = { targetBotId, appUrl ->
-                    navController.navigateSafe(AppDestinations.miniApp(targetBotId, appUrl))
-                }
-            )
-        }
+        // BotFather Mini App sheet is mounted above Scaffold in root Box to support full-screen transitions & bottom-dock minimization.
 
         // --- Notifications: Duration Picker Bottom Sheet ---
         if (showMuteDurationPicker) {
@@ -6261,6 +6269,48 @@ fun ChatScreen(
                     }
             )
         }
+        }
+
+        if (showBotFatherMiniApp) {
+            com.example.ui.bot.BotFatherMiniAppSheet(
+                ownerUsername = activeAccount?.username,
+                contacts = allContactsList,
+                isMinimized = isBotFatherMiniAppMinimized,
+                onMinimizeChange = { isBotFatherMiniAppMinimized = it },
+                onSelectedBotChanged = { minimizedBotFatherSubBot = it },
+                onDismiss = {
+                    showBotFatherMiniApp = false
+                    isBotFatherMiniAppMinimized = false
+                    minimizedBotFatherSubBot = null
+                },
+                onEnsureBotChat = { newBotChat -> viewModel.addBot(newBotChat) },
+                onDeleteBotChat = { deletedBotId -> viewModel.deleteChat(deletedBotId) },
+                onOpenBotChat = { targetBotId ->
+                    navController.navigateSafe(AppDestinations.chat(targetBotId))
+                },
+                onOpenBotProfile = { targetBotId ->
+                    val resolvedProfileId = targetBotId?.takeIf { it.isNotBlank() } ?: "botfather"
+                    navController.navigateSafe(AppDestinations.profile(resolvedProfileId))
+                },
+                onSubmitReport = { targetBot, reason, comment ->
+                    val targetId = targetBot?.id ?: "botfather"
+                    val targetName = targetBot?.name ?: "BotFather"
+                    val targetHandle = targetBot?.let { "@${it.getPrimaryUsername()}" } ?: "@BotFather"
+                    viewModel.submitContentReport(
+                        messageId = "miniapp_${targetId}_${System.currentTimeMillis()}",
+                        chatId = targetId,
+                        senderId = targetId,
+                        senderDisplayName = targetName,
+                        senderUsername = targetHandle,
+                        messageText = "[Жалоба из BotFather Mini App]: ${targetBot?.description ?: "BotFather Mini App"}",
+                        reasonCategory = reason,
+                        userComment = comment
+                    )
+                },
+                onLaunchMiniApp = { targetBotId, appUrl ->
+                    navController.navigateSafe(AppDestinations.miniApp(targetBotId, appUrl))
+                }
+            )
         }
     }
 }

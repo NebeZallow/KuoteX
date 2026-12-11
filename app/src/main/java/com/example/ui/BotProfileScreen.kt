@@ -6,10 +6,16 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -152,6 +158,8 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
     var showQrDialog by remember { mutableStateOf(false) }
     var showAutoDeleteDialog by remember { mutableStateOf(false) }
     var showBotFatherStudio by remember { mutableStateOf(false) }
+    var isBotFatherStudioMinimized by remember { mutableStateOf(false) }
+    var minimizedBotFatherSubBot by remember { mutableStateOf<CustomBot?>(null) }
     var currentAutoDeletePeriod by remember { mutableStateOf<String?>(null) }
     var selectedSharedTab by remember { mutableIntStateOf(0) }
 
@@ -483,7 +491,10 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                             BotActionItem(
                                 icon = Icons.Filled.Tune,
                                 label = "Studio",
-                                onClick = { showBotFatherStudio = true }
+                                onClick = {
+                                    isBotFatherStudioMinimized = false
+                                    showBotFatherStudio = true
+                                }
                             )
                         } else {
                             BotActionItem(
@@ -606,7 +617,10 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
                 if (isBotFather) {
                     item {
                         Button(
-                            onClick = { showBotFatherStudio = true },
+                            onClick = {
+                                isBotFatherStudioMinimized = false
+                                showBotFatherStudio = true
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
@@ -1002,19 +1016,73 @@ fun BotProfileScreen(viewModel: AppViewModel, chatId: String, navController: Nav
         }
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+    ) {
+        AnimatedVisibility(
+            visible = showBotFatherStudio && isBotFatherStudioMinimized,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(animationSpec = tween(220)) { it } + fadeIn(animationSpec = tween(180)),
+            exit = slideOutVertically(animationSpec = tween(180)) { it } + fadeOut(animationSpec = tween(140))
+        ) {
+            com.example.ui.bot.BotFatherMiniAppDockBar(
+                title = "BotFather",
+                subtitle = minimizedBotFatherSubBot?.let { "${it.name} (@${it.id})" },
+                includeNavigationBarsPadding = true,
+                onExpand = { isBotFatherStudioMinimized = false },
+                onClose = {
+                    showBotFatherStudio = false
+                    isBotFatherStudioMinimized = false
+                    minimizedBotFatherSubBot = null
+                }
+            )
+        }
+    }
+
     if (showBotFatherStudio) {
         val activeAcc by viewModel.activeAccount.collectAsStateWithLifecycle()
         val contactsList by viewModel.contacts.collectAsStateWithLifecycle()
         com.example.ui.bot.BotFatherMiniAppSheet(
             ownerUsername = activeAcc?.username,
             contacts = contactsList,
-            onDismiss = { showBotFatherStudio = false },
+            isMinimized = isBotFatherStudioMinimized,
+            onMinimizeChange = { isBotFatherStudioMinimized = it },
+            onSelectedBotChanged = { minimizedBotFatherSubBot = it },
+            onDismiss = {
+                showBotFatherStudio = false
+                isBotFatherStudioMinimized = false
+                minimizedBotFatherSubBot = null
+            },
             onEnsureBotChat = { newBotChat -> viewModel.addBot(newBotChat) },
             onDeleteBotChat = { deletedBotId -> viewModel.deleteChat(deletedBotId) },
             onOpenBotChat = { targetBotId ->
                 navController.navigate(AppDestinations.chat(targetBotId))
             },
-            onOpenBotProfile = { showBotFatherStudio = false },
+            onOpenBotProfile = { targetBotId ->
+                val resolvedProfileId = targetBotId?.takeIf { it.isNotBlank() } ?: "botfather"
+                if (resolvedProfileId.equals(chatId, ignoreCase = true)) {
+                    isBotFatherStudioMinimized = true
+                } else {
+                    navController.navigate(AppDestinations.profile(resolvedProfileId))
+                }
+            },
+            onSubmitReport = { targetBot, reason, comment ->
+                val targetId = targetBot?.id ?: "botfather"
+                val targetName = targetBot?.name ?: "BotFather"
+                val targetHandle = targetBot?.let { "@${it.getPrimaryUsername()}" } ?: "@BotFather"
+                viewModel.submitContentReport(
+                    messageId = "miniapp_${targetId}_${System.currentTimeMillis()}",
+                    chatId = targetId,
+                    senderId = targetId,
+                    senderDisplayName = targetName,
+                    senderUsername = targetHandle,
+                    messageText = "[Жалоба из BotFather Mini App]: ${targetBot?.description ?: "BotFather Mini App"}",
+                    reasonCategory = reason,
+                    userComment = comment
+                )
+            },
             onLaunchMiniApp = { targetBotId, appUrl ->
                 navController.navigate(AppDestinations.miniApp(targetBotId, appUrl))
             }

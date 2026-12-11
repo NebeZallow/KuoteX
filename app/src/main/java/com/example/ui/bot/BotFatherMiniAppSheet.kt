@@ -2,7 +2,14 @@ package com.example.ui.bot
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -21,34 +29,42 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.Chat
 import com.example.ui.Contact
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun BotFatherMiniAppSheet(
     ownerUsername: String? = null,
     contacts: List<Contact> = emptyList(),
     initialRoute: BfRoute = BfRoute.Home,
+    isMinimized: Boolean = false,
+    onMinimizeChange: (Boolean) -> Unit = {},
+    onSelectedBotChanged: (CustomBot?) -> Unit = {},
     onDismiss: () -> Unit,
     onEnsureBotChat: (Chat) -> Unit = {},
     onDeleteBotChat: (String) -> Unit = {},
     onOpenBotChat: (String) -> Unit,
-    onOpenBotProfile: () -> Unit = {},
+    onOpenBotProfile: (String?) -> Unit = {},
+    onSubmitReport: (targetBot: CustomBot?, reason: String, comment: String) -> Unit = { _, _, _ -> },
     onLaunchMiniApp: (botId: String, url: String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val botsVersion by BotRegistry.botsVersion.collectAsStateWithLifecycle()
     val customBots = remember(botsVersion) {
         BotRegistry.getCustomBots().filterIsInstance<CustomBot>().sortedBy { it.id.lowercase() }
@@ -62,9 +78,24 @@ fun BotFatherMiniAppSheet(
     var showLearnMore by remember { mutableStateOf(false) }
     var showTerms by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
+    var entered by remember { mutableStateOf(false) }
+    var isClosing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        entered = true
+    }
 
     val editInfoDrafts = remember { mutableStateMapOf<String, BfEditInfoDraft>() }
     val selectedCommandLangs = remember { mutableStateMapOf<String, String>() }
+
+    fun closeSmoothly() {
+        if (isClosing) return
+        isClosing = true
+        scope.launch {
+            delay(220)
+            onDismiss()
+        }
+    }
 
     fun navigateTo(route: BfRoute) {
         if (route is BfRoute.EditInfo) {
@@ -81,7 +112,7 @@ fun BotFatherMiniAppSheet(
             val removedRoute = backStack.removeAt(backStack.lastIndex)
             if (removedRoute is BfRoute.MainAppEditor) mainAppDrafts.removeState(removedRoute.botId)
         } else {
-            onDismiss()
+            closeSmoothly()
         }
     }
 
@@ -114,49 +145,94 @@ fun BotFatherMiniAppSheet(
     val selectedBot = selectedBotId?.let { id ->
         customBots.find { it.id.equals(id, ignoreCase = true) }
     }
+    LaunchedEffect(selectedBot?.id, selectedBot?.name) {
+        onSelectedBotChanged(selectedBot)
+    }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    val sheetVisible = entered && !isMinimized && !isClosing
+    BackHandler(enabled = sheetVisible && !showTerms && !showReport && !showLearnMore) {
+        popRoute()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(60f)
     ) {
-        BackHandler { popRoute() }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .statusBarsPadding()
-                .padding(top = 8.dp)
+        AnimatedVisibility(
+            visible = sheetVisible,
+            enter = fadeIn(animationSpec = tween(220)),
+            exit = fadeOut(animationSpec = tween(200))
         ) {
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .testTag("botfather_miniapp_container"),
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                color = BfPalette.Bg
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = sheetVisible,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+            ) { fullHeight -> fullHeight } + fadeIn(animationSpec = tween(180)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            ) { fullHeight -> fullHeight } + fadeOut(animationSpec = tween(160))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(top = 8.dp)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    BfTopBar(
-                        canGoBack = backStack.size > 1,
-                        selectedBot = selectedBot,
-                        onBack = { popRoute() },
-                        onClose = onDismiss,
-                        onOpenBotProfile = {
-                            onDismiss()
-                            onOpenBotProfile()
-                        },
-                        onRefresh = {
-                            refreshTick++
-                            Toast.makeText(context, "Обновлено", Toast.LENGTH_SHORT).show()
-                        },
-                        onShowTerms = { showTerms = true },
-                        onShowReport = { showReport = true }
-                    )
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .testTag("botfather_miniapp_container"),
+                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                    color = BfPalette.Bg
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        BfTopBar(
+                            canGoBack = backStack.size > 1,
+                            selectedBot = selectedBot,
+                            onBack = { popRoute() },
+                            onClose = { closeSmoothly() },
+                            onMinimize = { onMinimizeChange(true) },
+                            onOpenBotProfile = {
+                                onMinimizeChange(true)
+                                onOpenBotProfile(selectedBot?.id)
+                            },
+                            onRefresh = {
+                                refreshTick++
+                                Toast.makeText(context, "Страница обновлена", Toast.LENGTH_SHORT).show()
+                            },
+                            onCreateShortcut = {
+                                val targetBot = selectedBot
+                                val shortcutChatId = targetBot?.id ?: "botfather"
+                                val shortcutName = targetBot?.name ?: "BotFather"
+                                val shortcutHandle = targetBot?.let { "@${it.getPrimaryUsername()}" } ?: "@BotFather"
+                                createBotShortcut(
+                                    context = context,
+                                    chatId = shortcutChatId,
+                                    botName = shortcutName,
+                                    botUsername = shortcutHandle,
+                                    avatarUrl = targetBot?.botPicUri
+                                )
+                            },
+                            onShowTerms = { showTerms = true },
+                            onShowReport = { showReport = true }
+                        )
 
                     key(refreshTick) {
                         Crossfade(
@@ -490,6 +566,7 @@ fun BotFatherMiniAppSheet(
             }
         }
     }
+    }
 
     if (showLearnMore) {
         BfLearnMoreDialog(onDismiss = { showLearnMore = false })
@@ -499,9 +576,11 @@ fun BotFatherMiniAppSheet(
     }
     if (showReport) {
         BfReportSheet(
+            targetBot = selectedBot,
             onDismiss = { showReport = false },
-            onSubmit = { reason ->
+            onSubmit = { reason, comment ->
                 showReport = false
+                onSubmitReport(selectedBot, reason, comment)
                 Toast.makeText(context, "Жалоба «$reason» отправлена", Toast.LENGTH_SHORT).show()
             }
         )
