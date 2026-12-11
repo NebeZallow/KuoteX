@@ -171,6 +171,7 @@ fun MiniAppHeaderBar(
     hasBotProfile: Boolean,
     onBackClick: () -> Unit,
     onCloseClick: () -> Unit,
+    onMinimizeClick: () -> Unit = onCloseClick,
     onSettingsClick: () -> Unit,
     onOpenBotProfile: () -> Unit,
     onReload: () -> Unit,
@@ -264,12 +265,14 @@ fun MiniAppHeaderBar(
                             }
                         }
                         IconButton(
-                            onClick = onCloseClick,
-                            modifier = Modifier.size(34.dp)
+                            onClick = onMinimizeClick,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("webapp_minimize_button")
                         ) {
                             Icon(
                                 Icons.Filled.KeyboardArrowDown,
-                                contentDescription = "Свернуть",
+                                contentDescription = "Свернуть Mini App",
                                 tint = contentColor,
                                 modifier = Modifier.size(20.dp)
                             )

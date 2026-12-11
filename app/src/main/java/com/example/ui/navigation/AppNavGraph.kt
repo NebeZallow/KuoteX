@@ -770,66 +770,11 @@ fun MainAppNavGraph(
             val url = backStackEntry.arguments?.getString("url")
             val directLinkId = backStackEntry.arguments?.getString("directLinkId")
             val sourceChatId = backStackEntry.arguments?.getString("sourceChatId") ?: botId
-            if (!url.isNullOrBlank()) {
-                val activeAccount = viewModel.activeAccount.collectAsState().value
-                val context = androidx.compose.ui.platform.LocalContext.current
-                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                WebAppScreen(
-                    url = url,
-                    initData = "bot_id=$botId",
-                    botId = botId,
-                    activeAccount = activeAccount,
-                    chatId = sourceChatId,
-                    directLinkId = directLinkId,
-                    onSendData = { payload ->
-                        if (botId.isNotBlank()) {
-                            viewModel.sendMessage(botId, activeAccount?.id ?: "", payload, null, null)
-                        }
-                    },
-                    onOpenBotProfile = {
-                        if (botId.isNotBlank()) {
-                            navController.navigateSafe(AppDestinations.profile(botId))
-                        }
-                    },
-                    onOpenTelegramLink = { rawLink ->
-                        val normalized = rawLink.trim()
-                        BotGameLink.parse(normalized, allowRelative = true)?.let { game ->
-                            navController.navigateSafe(AppDestinations.botGame(game.botUsername, game.gameShortName, sourceChatId))
-                            return@WebAppScreen
-                        }
-                        val link = com.example.data.MiniAppLink.parse(normalized, allowRelative = true)
-                        val targetBot = link?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
-                        if (link != null && targetBot != null) {
-                            val target = (targetBot as? com.example.ui.botapi.CustomBot)?.let { link.resolve(it) }
-                            if (target != null) {
-                                navController.navigateSafe(AppDestinations.miniApp(targetBot.id, target.url, target.directLinkId, sourceChatId))
-                                return@WebAppScreen
-                            }
-                            viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
-                            navController.popBackStack()
-                            navController.navigateSafe(AppDestinations.chat(targetBot.id))
-                        } else {
-                            val resolvedUri = if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
-                                normalized
-                            } else {
-                                "https://t.me/${normalized.trimStart('/')}"
-                            }
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(resolvedUri))
-                                )
-                            }
-                        }
-                    },
-                    onSwitchInlineQuery = { query ->
-                        val inlineDraft = if (botId.isNotBlank()) "@${botId.removePrefix("@")} $query".trim() else query
-                        if (inlineDraft.isNotBlank()) {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(inlineDraft))
-                            android.widget.Toast.makeText(context, "Inline-запрос скопирован: $inlineDraft", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onClose = { navController.popBackStack() }
-                )
+            LaunchedEffect(botId, url, directLinkId, sourceChatId) {
+                if (!url.isNullOrBlank()) {
+                    viewModel.openMiniApp(botId, url, directLinkId, sourceChatId)
+                }
+                navController.popBackStack()
             }
         }
         composable(

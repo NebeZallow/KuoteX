@@ -359,7 +359,7 @@ fun BfMenuButtonEditorScreen(bot: CustomBot, onSaved: () -> Unit) {
     MiniAppEditor("Menu Button", onSave = {
         val savedUrl = settingsUrl(bot, url)
         if (savedUrl == null) {
-            Toast.makeText(context, "Enter a valid HTTPS URL or select an internal Mini App.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Введите корректный HTTP/HTTPS URL или выберите внутренний Mini App.", Toast.LENGTH_SHORT).show()
         } else {
             updateMiniAppConfig(bot.id) {
                 it.copy(
@@ -416,7 +416,7 @@ fun BfMainAppEditorScreen(bot: CustomBot, onOpenLaunchScreen: () -> Unit, onSave
     MiniAppEditor("Main App", onSave = {
         val savedUrl = settingsUrl(bot, url)
         if (savedUrl == null) {
-            Toast.makeText(context, "Enter a valid HTTPS URL or select an internal Mini App.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Введите корректный HTTP/HTTPS URL или выберите внутренний Mini App.", Toast.LENGTH_SHORT).show()
         } else {
             updateMiniAppConfig(bot.id) {
                 it.copy(mainApp = MiniAppMainAppConfig(enabled = savedUrl.isNotEmpty(), url = savedUrl, launchMode = launchMode))
@@ -964,7 +964,7 @@ private fun settingsUrl(bot: CustomBot, input: String): String? {
         url.isEmpty() -> url
         InternalMiniAppTemplates.isInternalUrl(url) ->
             bot.webApps.firstOrNull { it.isInternal && it.url.equals(url, ignoreCase = true) }?.url
-        else -> BotFatherProtocol.validateHttpsUrl(url)?.takeIf(::isMiniAppLaunchUrl)
+        else -> BotFatherProtocol.validateWebAppUrl(url)?.takeIf(::isMiniAppLaunchUrl)
     }
 }
 

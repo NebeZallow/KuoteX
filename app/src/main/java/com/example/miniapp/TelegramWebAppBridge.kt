@@ -49,7 +49,8 @@ class MiniAppRuntimeController(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     var webView: WebView? = null
-    val sdkOrigin: String? = if (sameOriginRestriction || gameContext != null) webOrigin(allowedPageUrl).orEmpty() else null
+    val allowedOrigins: List<String>? = buildAllowedOrigins(allowedPageUrl, sameOriginRestriction, gameContext)
+    val sdkOrigin: String? = allowedOrigins?.firstOrNull()
     private var hasScopedBridge = false
     private var hasDocumentStartScript = false
     private var replyProxy: JavaScriptReplyProxy? = null
@@ -88,39 +89,42 @@ class MiniAppRuntimeController(
 
     fun attachToWebView(view: WebView, protectedSdkScript: String, initBundle: MiniAppInitBundle) {
         webView = view
-        val origin = sdkOrigin
-        if (origin == null) {
-            view.addJavascriptInterface(createJsInterface(), "Android")
-            return
-        }
-        if (origin.isEmpty()) return
+        hasScopedBridge = false
+        hasDocumentStartScript = false
+        runCatching { view.removeJavascriptInterface("Android") }
+        view.addJavascriptInterface(createJsInterface(), "Android")
 
-        val allowedOrigins = setOf(origin)
-        hasScopedBridge = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-        if (!hasScopedBridge) return
-        val initMessage = initBundle.toBridgeMessage(gameContext)
-        WebViewCompat.addWebMessageListener(view, "KuoteXNative", allowedOrigins) { sender, message, sourceOrigin, isMainFrame, reply ->
-            if (sender !== webView || !isMainFrame || webOrigin(sourceOrigin.toString()) != origin ||
-                message.type != WebMessageCompat.TYPE_STRING
-            ) {
-                return@addWebMessageListener
-            }
-            if (message.data == BRIDGE_READY) {
-                replyProxy = reply
-                reply.postMessage(initMessage)
-            } else {
-                handleBridgeMessage(message.data)
-            }
+        val originRules = allowedOrigins?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("*")
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            val initMessage = initBundle.toBridgeMessage(gameContext)
+            val attached = runCatching {
+                WebViewCompat.addWebMessageListener(view, "KuoteXNative", originRules) { sender, message, sourceOrigin, isMainFrame, reply ->
+                    if (sender !== webView || !isMainFrame || !isOriginAllowed(sourceOrigin.toString()) ||
+                        message.type != WebMessageCompat.TYPE_STRING
+                    ) {
+                        return@addWebMessageListener
+                    }
+                    if (message.data == BRIDGE_READY) {
+                        replyProxy = reply
+                        reply.postMessage(initMessage)
+                    } else {
+                        handleBridgeMessage(message.data)
+                    }
+                }
+            }.isSuccess
+            hasScopedBridge = attached
         }
-        hasDocumentStartScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-        if (hasDocumentStartScript) {
-            WebViewCompat.addDocumentStartJavaScript(view, protectedSdkScript, allowedOrigins)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            hasDocumentStartScript = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(view, protectedSdkScript, originRules)
+            }.isSuccess
         }
     }
 
     fun onNavigationStarted(view: WebView) {
         if (webView !== view) return
         navigationVersion++
+        replyProxy = null
         // A scoped reply proxy stays bound to the document that created it. A new
         // document's handshake replaces it without depending on callback order.
         closeFallbackPort()
@@ -128,28 +132,31 @@ class MiniAppRuntimeController(
     }
 
     fun injectSdk(view: WebView, pageUrl: String?, sdkScript: String, initBundle: MiniAppInitBundle) {
-        if (view !== webView || hasDocumentStartScript) return
-        val origin = sdkOrigin
-        if (origin != null && (webOrigin(pageUrl) != origin || webOrigin(view.url) != origin)) return
+        if (view !== webView) return
+        val candidateUrl = pageUrl ?: view.url
+        if (!isOriginAllowed(candidateUrl)) return
 
         val currentNavigation = navigationVersion
         view.evaluateJavascript(sdkScript) {
+            val targetOrigin = webOrigin(view.url ?: candidateUrl)
             // WebMessage targets the current main frame using WebView's actual origin.
-            if (origin == null || hasScopedBridge || fallbackPort != null || view !== webView ||
-                currentNavigation != navigationVersion || webOrigin(view.url) != origin
+            if (targetOrigin == null || hasScopedBridge || fallbackPort != null || view !== webView ||
+                currentNavigation != navigationVersion || !isOriginAllowed(targetOrigin)
             ) {
                 return@evaluateJavascript
             }
-            val (localPort, pagePort) = view.createWebMessageChannel()
-            fallbackPort = localPort
-            localPort.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
-                override fun onMessage(port: WebMessagePort?, message: WebMessage?) {
-                    if (port === fallbackPort && webView === view && webOrigin(view.url) == origin) {
-                        handleBridgeMessage(message?.data)
+            runCatching {
+                val (localPort, pagePort) = view.createWebMessageChannel()
+                fallbackPort = localPort
+                localPort.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
+                    override fun onMessage(port: WebMessagePort?, message: WebMessage?) {
+                        if (port === fallbackPort && webView === view && isOriginAllowed(view.url)) {
+                            handleBridgeMessage(message?.data)
+                        }
                     }
-                }
-            })
-            view.postWebMessage(WebMessage(initBundle.toBridgeMessage(gameContext), arrayOf(pagePort)), Uri.parse(origin))
+                })
+                view.postWebMessage(WebMessage(initBundle.toBridgeMessage(gameContext), arrayOf(pagePort)), Uri.parse(targetOrigin))
+            }
         }
     }
 
@@ -176,7 +183,13 @@ class MiniAppRuntimeController(
         if (gameContext != null && isOnGameOrigin()) showGameScoreShareConfirmation = true
     }
 
-    private fun isOnGameOrigin(): Boolean = sdkOrigin != null && sdkOrigin.isNotEmpty() && webOrigin(webView?.url) == sdkOrigin
+    private fun isOnGameOrigin(): Boolean = allowedOrigins != null && isOriginAllowed(webView?.url)
+
+    private fun isOriginAllowed(urlOrOrigin: String?): Boolean {
+        val origins = allowedOrigins ?: return true
+        val resolved = webOrigin(urlOrOrigin) ?: return false
+        return resolved in origins
+    }
 
     private fun closeFallbackPort() {
         fallbackPort?.close()
@@ -186,10 +199,16 @@ class MiniAppRuntimeController(
     fun dispatchEventToJs(eventType: String, payload: JSONObject = JSONObject()) {
         mainHandler.post {
             val view = webView ?: return@post
-            if (sdkOrigin != null) {
-                if (webOrigin(view.url) != sdkOrigin) return@post
-                val message = JSONObject().put("type", "event").put("eventType", eventType).put("payload", payload).toString()
-                replyProxy?.postMessage(message) ?: fallbackPort?.postMessage(WebMessage(message))
+            if (!isOriginAllowed(view.url)) return@post
+            val message = JSONObject().put("type", "event").put("eventType", eventType).put("payload", payload).toString()
+            val activeReply = replyProxy
+            if (activeReply != null) {
+                activeReply.postMessage(message)
+                return@post
+            }
+            val activePort = fallbackPort
+            if (activePort != null) {
+                activePort.postMessage(WebMessage(message))
                 return@post
             }
             val js = "window.Telegram && window.Telegram.WebView && window.Telegram.WebView.receiveEvent(" +
@@ -671,6 +690,37 @@ class MiniAppRuntimeController(
 
     private companion object {
         const val BRIDGE_READY = "kuotex_bridge_ready"
+
+        fun buildAllowedOrigins(
+            allowedPageUrl: String,
+            sameOriginRestriction: Boolean,
+            gameContext: MiniAppGameContext?
+        ): List<String>? {
+            if (!sameOriginRestriction && gameContext == null) return null
+            val parsed = allowedPageUrl.toHttpUrlOrNull() ?: return null
+            val host = parsed.host
+            val formattedHost = if (':' in host) "[$host]" else host
+            val defaultPort = if (parsed.isHttps) 443 else 80
+            val portSuffix = if (parsed.port == defaultPort) "" else ":${parsed.port}"
+            val result = linkedSetOf("${parsed.scheme}://$formattedHost$portSuffix")
+            if (!parsed.isHttps) {
+                val httpsDefaultSuffix = if (parsed.port == 80 || parsed.port == 443) "" else ":${parsed.port}"
+                result.add("https://$formattedHost$httpsDefaultSuffix")
+            }
+            if (':' !in host && '.' in host && !Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(host)) {
+                val altHost = if (host.startsWith("www.", ignoreCase = true)) {
+                    host.substring(4)
+                } else {
+                    "www.$host"
+                }
+                result.add("${parsed.scheme}://$altHost$portSuffix")
+                if (!parsed.isHttps) {
+                    val httpsDefaultSuffix = if (parsed.port == 80 || parsed.port == 443) "" else ":${parsed.port}"
+                    result.add("https://$altHost$httpsDefaultSuffix")
+                }
+            }
+            return result.toList()
+        }
 
         fun webOrigin(url: String?): String? = url?.toHttpUrlOrNull()?.let {
             val host = if (':' in it.host) "[${it.host}]" else it.host

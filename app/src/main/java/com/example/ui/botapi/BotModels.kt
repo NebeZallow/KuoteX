@@ -394,11 +394,38 @@ object BotFatherProtocol {
         }
     }
 
+    fun validateWebAppUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        val candidate = if ("://" in trimmed) {
+            trimmed
+        } else {
+            val hostOnly = trimmed.substringBefore("/").substringBefore("?").substringBefore("#").substringBefore(":")
+            val isLocalOrIp = hostOnly.equals("localhost", ignoreCase = true) ||
+                hostOnly.startsWith("127.") ||
+                hostOnly.startsWith("10.") ||
+                hostOnly.startsWith("192.168.") ||
+                Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\..*").matches(hostOnly) ||
+                Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(hostOnly)
+            if (isLocalOrIp) "http://$trimmed" else "https://$trimmed"
+        }
+        val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        if (uri.userInfo != null) return null
+        val isLocal = host.equals("localhost", ignoreCase = true) ||
+            Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(host)
+        if (!isLocal && !host.contains(".")) return null
+        return candidate
+    }
+
     fun validateGameUrl(raw: String): String? {
         val trimmed = raw.trim()
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase()
         return trimmed.takeIf {
-            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank() && uri.userInfo == null
+            (scheme == "https" || scheme == "http") && !uri.host.isNullOrBlank() && uri.userInfo == null
         }
     }
 

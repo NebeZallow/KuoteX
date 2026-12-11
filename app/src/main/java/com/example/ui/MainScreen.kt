@@ -770,6 +770,109 @@ fun MainAppNavigation(
                     }
                 }
 
+                // Persistent Mini App Overlay (kept alive when minimized downward)
+                val activeMiniAppSession by viewModel.activeMiniAppSession.collectAsStateWithLifecycle()
+                activeMiniAppSession?.let { miniApp ->
+                    val clipboardManager = LocalClipboardManager.current
+                    key(miniApp.sessionKey) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(65f)
+                        ) {
+                            WebAppScreen(
+                                url = miniApp.url,
+                                initData = "bot_id=${miniApp.botId}",
+                                botId = miniApp.botId,
+                                activeAccount = activeAccount,
+                                chatId = miniApp.sourceChatId ?: miniApp.botId,
+                                directLinkId = miniApp.directLinkId,
+                                isMinimized = miniApp.isMinimized,
+                                onMinimize = { viewModel.minimizeMiniApp() },
+                                onSendData = { payload ->
+                                    if (miniApp.botId.isNotBlank()) {
+                                        viewModel.sendMessage(miniApp.botId, activeAccount?.id ?: "", payload, null, null)
+                                    }
+                                },
+                                onOpenBotProfile = {
+                                    if (miniApp.botId.isNotBlank()) {
+                                        viewModel.minimizeMiniApp()
+                                        mainNavController.navigate(AppDestinations.profile(miniApp.botId)) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onOpenTelegramLink = { rawLink ->
+                                    val normalized = rawLink.trim()
+                                    val sourceChatId = miniApp.sourceChatId ?: miniApp.botId
+                                    com.example.data.BotGameLink.parse(normalized, allowRelative = true)?.let { game ->
+                                        viewModel.minimizeMiniApp()
+                                        mainNavController.navigate(
+                                            AppDestinations.botGame(game.botUsername, game.gameShortName, sourceChatId)
+                                        ) { launchSingleTop = true }
+                                        return@WebAppScreen
+                                    }
+                                    val link = com.example.data.MiniAppLink.parse(normalized, allowRelative = true)
+                                    val targetBot = link?.let { com.example.ui.botapi.BotRegistry.getBot(it.botUsername) }
+                                    if (link != null && targetBot != null) {
+                                        val target = (targetBot as? com.example.ui.botapi.CustomBot)?.let { link.resolve(it) }
+                                        if (target != null) {
+                                            viewModel.openMiniApp(targetBot.id, target.url, target.directLinkId, sourceChatId)
+                                            return@WebAppScreen
+                                        }
+                                        viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
+                                        viewModel.minimizeMiniApp()
+                                        mainNavController.navigate(AppDestinations.chat(targetBot.id)) { launchSingleTop = true }
+                                    } else {
+                                        val resolvedUri = if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
+                                            normalized
+                                        } else {
+                                            "https://t.me/${normalized.trimStart('/')}"
+                                        }
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(resolvedUri))
+                                            )
+                                        }
+                                    }
+                                },
+                                onSwitchInlineQuery = { query ->
+                                    val inlineDraft = if (miniApp.botId.isNotBlank()) {
+                                        "@${miniApp.botId.removePrefix("@")} $query".trim()
+                                    } else {
+                                        query
+                                    }
+                                    if (inlineDraft.isNotBlank()) {
+                                        clipboardManager.setText(AnnotatedString(inlineDraft))
+                                        Toast.makeText(context, "Inline-запрос скопирован: $inlineDraft", Toast.LENGTH_SHORT).show()
+                                    }
+                                    viewModel.minimizeMiniApp()
+                                },
+                                onClose = { viewModel.closeMiniApp() }
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = activeMiniAppSession?.isMinimized == true && currentRoute != "chat",
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .zIndex(66f)
+                ) {
+                    activeMiniAppSession?.let { miniApp ->
+                        com.example.ui.bot.BotFatherMiniAppDockBar(
+                            title = miniApp.title ?: "Mini App",
+                            subtitle = miniApp.subtitle,
+                            includeNavigationBarsPadding = true,
+                            onExpand = { viewModel.expandMiniApp() },
+                            onClose = { viewModel.closeMiniApp() }
+                        )
+                    }
+                }
+
                 // Fullscreen WebRTC Call Overlay
                 AnimatedVisibility(
                     visible = activeCallState != null && activeCallState?.displayMode == com.example.webrtc.CallDisplayMode.FULLSCREEN,

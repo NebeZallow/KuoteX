@@ -615,10 +615,10 @@ class BotFather : Bot {
                     sendBackToSettingsReply("Webhook cleared for @${bot.id}.", bot.id, chat.id, repository, messageIdToEdit)
                     return
                 }
-                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                val validUrl = BotFatherProtocol.validateWebAppUrl(trimmed)
                 if (validUrl == null) {
                     sendInlineReply(
-                        text = "Webhook URL must be a valid HTTPS address (e.g. https://api.kuotex.msg/webhook) or send /empty to clear:",
+                        text = "Webhook URL must be a valid HTTP/HTTPS address (e.g. https://api.kuotex.msg/webhook) or send /empty to clear:",
                         rows = listOf(listOf(InlineKeyboardButton("« Back to Settings", callbackData = "bf:settings:${bot.id}"))),
                         chatId = chat.id,
                         repository = repository,
@@ -640,10 +640,10 @@ class BotFather : Bot {
                     sendBackToSettingsReply("Menu button reset to default.", bot.id, chat.id, repository, messageIdToEdit)
                     return
                 }
-                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                val validUrl = BotFatherProtocol.validateWebAppUrl(trimmed)
                 if (validUrl == null) {
                     sendInlineReply(
-                        text = "Menu button Web App URL must start with https:// (e.g. https://app.example.com) or send /empty to reset.",
+                        text = "Menu button Web App URL must start with http:// or https:// (e.g. https://app.example.com) or send /empty to reset.",
                         rows = listOf(listOf(InlineKeyboardButton("Reset to default", callbackData = "bf:menu_reset:${bot.id}"))),
                         chatId = chat.id,
                         repository = repository,
@@ -692,10 +692,10 @@ class BotFather : Bot {
 
             is BotFatherState.WaitingForAppUrl -> {
                 val bot = findCustomBot(currentState.botId) ?: return
-                val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                val validUrl = BotFatherProtocol.validateWebAppUrl(trimmed)
                 if (validUrl == null) {
                     sendInlineReply(
-                        text = "Web App URL must be a valid HTTPS URL (e.g. https://kuotex.io/app). Try again or send /cancel:",
+                        text = "Web App URL must be a valid HTTP/HTTPS URL (e.g. https://kuotex.io/app). Try again or send /cancel:",
                         rows = emptyList(),
                         chatId = chat.id,
                         repository = repository,
@@ -831,9 +831,9 @@ class BotFather : Bot {
                 val current = bot.webApps[idx]
                 val updated = when (currentState.field) {
                     "url" -> {
-                        val validUrl = BotFatherProtocol.validateHttpsUrl(trimmed)
+                        val validUrl = BotFatherProtocol.validateWebAppUrl(trimmed)
                         if (validUrl == null) {
-                            sendInlineReply("URL must start with https://. Try again:", emptyList(), chat.id, repository, messageIdToEdit)
+                            sendInlineReply("URL must start with http:// or https://. Try again:", emptyList(), chat.id, repository, messageIdToEdit)
                             return
                         }
                         current.copy(url = validUrl)

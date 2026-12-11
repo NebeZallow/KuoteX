@@ -472,6 +472,7 @@ fun ChatScreen(
     var showBotFatherMiniApp by remember { mutableStateOf(false) }
     var isBotFatherMiniAppMinimized by remember { mutableStateOf(false) }
     var minimizedBotFatherSubBot by remember { mutableStateOf<com.example.ui.botapi.CustomBot?>(null) }
+    val activeMiniAppSession by viewModel.activeMiniAppSession.collectAsStateWithLifecycle()
     val allContactsList by viewModel.contacts.collectAsStateWithLifecycle()
 
     // Custom notification settings states
@@ -2197,7 +2198,7 @@ fun ChatScreen(
                                                         isBotFatherMiniAppMinimized = false
                                                         showBotFatherMiniApp = true
                                                     } else if (leftMiniAppUrl != null) {
-                                                        navController.navigateSafe(AppDestinations.miniApp(chat.id, leftMiniAppUrl))
+                                                        viewModel.openMiniApp(chat.id, leftMiniAppUrl, sourceChatId = chat.id)
                                                     }
                                                 },
                                                 shape = RoundedCornerShape(actionCircleSize / 2),
@@ -2824,6 +2825,28 @@ fun ChatScreen(
                                 minimizedBotFatherSubBot = null
                             }
                         )
+                    }
+
+                    AnimatedVisibility(
+                        visible = activeMiniAppSession?.isMinimized == true && !(showBotFatherMiniApp && isBotFatherMiniAppMinimized),
+                        enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                        exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
+                    ) {
+                        activeMiniAppSession?.let { miniApp ->
+                            com.example.ui.bot.BotFatherMiniAppDockBar(
+                                title = miniApp.title ?: "Mini App",
+                                subtitle = miniApp.subtitle,
+                                includeNavigationBarsPadding = showMediaPanel || isBotAwaitingStart,
+                                onExpand = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    viewModel.expandMiniApp()
+                                },
+                                onClose = {
+                                    viewModel.closeMiniApp()
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -4790,7 +4813,7 @@ fun ChatScreen(
                                         onBotLinkClick = { clickedUrl ->
                                             if (clickedUrl.startsWith("internal://", ignoreCase = true)) {
                                                 val targetBotId = clickedUrl.removePrefix("internal://").substringBefore("/").ifBlank { chat.id }
-                                                navController.navigateSafe(AppDestinations.miniApp(targetBotId, clickedUrl))
+                                                viewModel.openMiniApp(targetBotId, clickedUrl, sourceChatId = chatId)
                                                 return@MessageBubble
                                             }
                                             val gameLink = BotGameLink.parse(clickedUrl)
@@ -4812,7 +4835,7 @@ fun ChatScreen(
                                             if (link != null && targetBot != null) {
                                                 val target = (targetBot as? com.example.ui.botapi.CustomBot)?.let { link.resolve(it) }
                                                 if (target != null) {
-                                                    navController.navigateSafe(AppDestinations.miniApp(targetBot.id, target.url, target.directLinkId, chatId))
+                                                    viewModel.openMiniApp(targetBot.id, target.url, target.directLinkId, chatId)
                                                     return@MessageBubble
                                                 }
                                                 viewModel.addBot(Chat(id = targetBot.id, title = targetBot.name, isBot = true, lastMessage = ""))
@@ -6435,7 +6458,7 @@ fun ChatScreen(
                     )
                 },
                 onLaunchMiniApp = { targetBotId, appUrl ->
-                    navController.navigateSafe(AppDestinations.miniApp(targetBotId, appUrl))
+                    viewModel.openMiniApp(targetBotId, appUrl, sourceChatId = chatId)
                 }
             )
         }

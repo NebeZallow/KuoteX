@@ -1,5 +1,6 @@
 package com.example.miniapp
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -17,14 +18,14 @@ object TelegramWebAppSdkScript {
         isFullscreen: Boolean,
         safeArea: MiniAppSafeAreaInset,
         contentSafeArea: MiniAppSafeAreaInset,
-        allowedOrigin: String? = null,
+        allowedOrigins: Collection<String>? = null,
         initBundle: MiniAppInitBundle? = null,
         isGame: Boolean = false,
         gameContext: MiniAppGameContext? = null
     ): String {
         val escapedInitData = JSONObject.quote(initBundle?.rawInitData.orEmpty())
         val unsafeInitDataJson = JSONObject.quote(initBundle?.initDataUnsafeJson ?: "{}")
-        val originLiteral = allowedOrigin?.let { JSONObject.quote(it) } ?: "null"
+        val originsArrayLiteral = allowedOrigins?.let { list -> JSONArray(list.distinct()).toString() } ?: "null"
         val themeJson = themeParams.toJson().toString()
         val safeJson = safeArea.toJson().toString()
         val contentSafeJson = contentSafeArea.toJson().toString()
@@ -33,8 +34,8 @@ object TelegramWebAppSdkScript {
 
         return """
 (function() {
-  var allowedOrigin = $originLiteral;
-  if (allowedOrigin !== null && (window !== window.top || window.location.origin !== allowedOrigin)) {
+  var allowedOrigins = $originsArrayLiteral;
+  if (allowedOrigins !== null && (window !== window.top || allowedOrigins.indexOf(window.location.origin) === -1)) {
     return;
   }
   if (window.__kuotexTelegramWebAppInitialized && window.Telegram && window.Telegram.WebApp) {
@@ -98,7 +99,7 @@ object TelegramWebAppSdkScript {
     }
   }
 
-  var nativeBridge = allowedOrigin === null ? null : window.KuoteXNative;
+  var nativeBridge = window.KuoteXNative || null;
   var fallbackPort = null;
   var queuedMessages = [];
   var gameContext = $gameContextLiteral;
@@ -106,19 +107,21 @@ object TelegramWebAppSdkScript {
 
   function postEvent(eventType, eventData) {
     var payload = eventData || {};
-    if (allowedOrigin === null) {
-      var legacyBridge = window.Android;
-      if (legacyBridge && typeof legacyBridge.postEvent === 'function') {
-        legacyBridge.postEvent(String(eventType), JSON.stringify(payload));
-      }
-      return;
-    }
     var message = JSON.stringify({eventType: String(eventType), payload: payload});
     if (nativeBridge && typeof nativeBridge.postMessage === 'function') {
       nativeBridge.postMessage(message);
-    } else if (fallbackPort) {
+      return;
+    }
+    if (fallbackPort) {
       fallbackPort.postMessage(message);
-    } else if (queuedMessages.length < 100) {
+      return;
+    }
+    var legacyBridge = window.Android;
+    if (legacyBridge && typeof legacyBridge.postEvent === 'function') {
+      legacyBridge.postEvent(String(eventType), JSON.stringify(payload));
+      return;
+    }
+    if (queuedMessages.length < 100) {
       queuedMessages.push(message);
     }
   }
@@ -857,10 +860,10 @@ object TelegramWebAppSdkScript {
     };
     window.TelegramGameProxy_receiveEvent = receiveGameEvent;
   }
-  if (nativeBridge) {
+  if (nativeBridge && typeof nativeBridge.postMessage === 'function') {
     nativeBridge.onmessage = receiveBridgeMessage;
     nativeBridge.postMessage('kuotex_bridge_ready');
-  } else if (allowedOrigin !== null) {
+  } else if (allowedOrigins !== null) {
     window.addEventListener('message', attachFallbackPort);
   }
   function applyCurrentCss() {

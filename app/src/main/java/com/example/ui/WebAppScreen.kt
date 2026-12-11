@@ -5,8 +5,17 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.net.http.SslError
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -17,33 +26,49 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,7 +85,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -68,8 +97,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.api.WidgetManager
 import com.example.data.BotGameLink
 import com.example.miniapp.MiniAppBottomButtonsBar
 import com.example.miniapp.MiniAppGameContext
@@ -84,12 +118,27 @@ import com.example.miniapp.MiniAppStorageManager
 import com.example.miniapp.MiniAppSystemDialogs
 import com.example.miniapp.MiniAppThemeParams
 import com.example.miniapp.TelegramWebAppSdkScript
-import com.example.api.WidgetManager
 import com.example.ui.bot.InternalMiniAppTemplates
+import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+
+private data class MiniAppLoadError(
+    val title: String,
+    val message: String,
+    val failingUrl: String
+)
+
+private sealed interface MiniAppJsDialog {
+    val message: String
+
+    data class Alert(override val message: String, val result: JsResult) : MiniAppJsDialog
+    data class Confirm(override val message: String, val result: JsResult) : MiniAppJsDialog
+    data class Prompt(override val message: String, val defaultValue: String, val result: JsPromptResult) : MiniAppJsDialog
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -100,6 +149,8 @@ fun WebAppScreen(
     activeAccount: UserAccount? = null,
     chatId: String = "",
     directLinkId: String? = null,
+    isMinimized: Boolean = false,
+    onMinimize: (() -> Unit)? = null,
     onSendData: (String) -> Unit = {},
     onOpenBotProfile: () -> Unit = {},
     onOpenTelegramLink: (String) -> Unit = {},
@@ -116,10 +167,18 @@ fun WebAppScreen(
     val layoutDirection = LocalLayoutDirection.current
     val isDark = isSystemInDarkTheme()
 
-    val candidateBotId = remember(botId, url) {
+    val effectiveUrl = remember(url) {
+        if (InternalMiniAppTemplates.isInternalUrl(url)) {
+            url
+        } else {
+            BotFatherProtocol.validateWebAppUrl(url) ?: url.trim()
+        }
+    }
+
+    val candidateBotId = remember(botId, effectiveUrl) {
         botId.ifBlank {
-            if (InternalMiniAppTemplates.isInternalUrl(url)) {
-                url.removePrefix("internal://").substringBefore("/")
+            if (InternalMiniAppTemplates.isInternalUrl(effectiveUrl)) {
+                effectiveUrl.removePrefix("internal://").substringBefore("/")
             } else {
                 ""
             }
@@ -135,15 +194,15 @@ fun WebAppScreen(
             !it.isInternal && it.shortName.equals(link.slug, ignoreCase = true) && it.url == link.targetUrl
         }
     }
-    val resolvedApp = remember(candidateBotId, url, resolvedBot, directLink, legacyDirectApp) {
-        if (directLink == null || InternalMiniAppTemplates.isInternalUrl(url)) {
-            InternalMiniAppTemplates.resolveWebAppByUrl(candidateBotId, url)
+    val resolvedApp = remember(candidateBotId, effectiveUrl, resolvedBot, directLink, legacyDirectApp) {
+        if (directLink == null || InternalMiniAppTemplates.isInternalUrl(effectiveUrl)) {
+            InternalMiniAppTemplates.resolveWebAppByUrl(candidateBotId, effectiveUrl)
         } else {
             legacyDirectApp
         }
     }
-    val isMainApp = miniAppConfig?.mainApp?.let { it.enabled && matchesLaunchUrl(it.url, url) } == true
-    val isMenuApp = miniAppConfig?.menuButton?.let { it.enabled && matchesLaunchUrl(it.url, url) } == true
+    val isMainApp = miniAppConfig?.mainApp?.let { it.enabled && matchesLaunchUrl(it.url, effectiveUrl) } == true
+    val isMenuApp = miniAppConfig?.menuButton?.let { it.enabled && matchesLaunchUrl(it.url, effectiveUrl) } == true
     val usesBotLaunchSettings = isMainApp || (directLink != null && legacyDirectApp == null) ||
         (isMenuApp && extendedConfig?.miniAppConfig != null)
     val launchScreen = miniAppConfig?.launchScreen?.takeIf { usesBotLaunchSettings }
@@ -172,13 +231,13 @@ fun WebAppScreen(
     val defaultSplashTheme = remember(isDark, defaultTheme, usesSavedLaunchScreen) {
         if (usesSavedLaunchScreen) MiniAppThemeParams.create(isDark = isDark) else defaultTheme
     }
-    val initBundle = remember(activeAccount?.id, candidateBotId, chatId, url, initData) {
+    val initBundle = remember(activeAccount?.id, candidateBotId, chatId, effectiveUrl, initData) {
         MiniAppInitDataBuilder.build(
             account = activeAccount,
             bot = rawBot,
             botId = candidateBotId,
             chatId = chatId,
-            url = url,
+            url = effectiveUrl,
             fallbackInitData = initData
         )
     }
@@ -200,7 +259,8 @@ fun WebAppScreen(
     }
 
     val submitScore by rememberUpdatedState(onGameScore)
-    val controller = remember(url, candidateBotId, activeAccount?.id, gameContext) {
+    val currentOpenTelegramLink by rememberUpdatedState(onOpenTelegramLink)
+    val controller = remember(effectiveUrl, candidateBotId, activeAccount?.id, gameContext) {
         MiniAppRuntimeController(
             context = context,
             storage = storageManager,
@@ -208,7 +268,7 @@ fun WebAppScreen(
             defaultTheme = defaultTheme,
             onClose = onClose,
             onSendData = onSendData,
-            onOpenTelegramLink = onOpenTelegramLink,
+            onOpenTelegramLink = { link -> currentOpenTelegramLink(link) },
             onSwitchInlineQuery = onSwitchInlineQuery,
             onRequestLocationPermission = {
                 locationPermissionLauncher.launch(
@@ -219,11 +279,11 @@ fun WebAppScreen(
                 )
             },
             allowedPageUrl = if (gameContext != null) {
-                url
-            } else if (InternalMiniAppTemplates.isInternalUrl(url) || resolvedApp?.isInternal == true) {
+                effectiveUrl
+            } else if (InternalMiniAppTemplates.isInternalUrl(effectiveUrl) || resolvedApp?.isInternal == true) {
                 internalBaseUrl
             } else {
-                directLink?.targetUrl ?: url
+                directLink?.targetUrl ?: effectiveUrl
             },
             sameOriginRestriction = miniAppConfig?.sameOriginRestriction ?: true,
             onValidateOidcRequest = { req ->
@@ -231,7 +291,7 @@ fun WebAppScreen(
                 if (oidc == null || !oidc.enabled) {
                     false
                 } else {
-                    val originToCheck = req.pageOrigin.ifBlank { url }
+                    val originToCheck = req.pageOrigin.ifBlank { effectiveUrl }
                     val originOk = WidgetManager.isOriginAllowed(oidc, originToCheck)
                     val redirectOk = req.redirectUri.isBlank() ||
                         oidc.redirectUris.none { it.isNotBlank() } ||
@@ -258,10 +318,10 @@ fun WebAppScreen(
         onDispose { controller.hardware.release() }
     }
 
-    DisposableEffect(controller.isOrientationLocked) {
+    DisposableEffect(controller.isOrientationLocked, isMinimized) {
         val activity = context.findActivity()
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        if (controller.isOrientationLocked && activity != null) {
+        if (controller.isOrientationLocked && !isMinimized && activity != null) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
         }
         onDispose {
@@ -303,12 +363,12 @@ fun WebAppScreen(
     }
 
     var viewportCssHeight by remember { mutableIntStateOf(640) }
-    val sdkOrigin = controller.sdkOrigin
+    val allowedOrigins = controller.allowedOrigins
     val (sdkScript, protectedSdkScript) = remember(
-        initBundle, sdkOrigin, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea, gameContext
+        initBundle, allowedOrigins, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea, gameContext
     ) {
         fun buildScript(bundle: MiniAppInitBundle?) = TelegramWebAppSdkScript.buildSdkScript(
-            allowedOrigin = sdkOrigin,
+            allowedOrigins = allowedOrigins,
             initBundle = bundle,
             isGame = gameContext != null,
             gameContext = gameContext.takeIf { bundle != null },
@@ -321,13 +381,40 @@ fun WebAppScreen(
             contentSafeArea = contentSafeArea
         )
         val protectedScript = buildScript(initBundle)
-        if (sdkOrigin == null) protectedScript to protectedScript else buildScript(null) to protectedScript
+        if (allowedOrigins == null) protectedScript to protectedScript else buildScript(null) to protectedScript
     }
     val currentSdkScript by rememberUpdatedState(sdkScript)
     val currentSafeArea by rememberUpdatedState(safeArea)
     val currentContentSafeArea by rememberUpdatedState(contentSafeArea)
 
-    if (controller.showGameScoreShareConfirmation) {
+    var reloadNonce by remember(controller) { mutableIntStateOf(0) }
+    var showSplash by remember(controller) { mutableStateOf(true) }
+    var loadingProgress by remember(controller) { mutableIntStateOf(0) }
+    var isPageLoading by remember(controller) { mutableStateOf(true) }
+    var pageError by remember(controller) { mutableStateOf<MiniAppLoadError?>(null) }
+    var jsDialog by remember { mutableStateOf<MiniAppJsDialog?>(null) }
+    var webViewRef by remember(controller) { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(reloadNonce, effectiveUrl) {
+        delay(2500L)
+        showSplash = false
+    }
+
+    var containerHeightPx by remember { mutableIntStateOf(0) }
+    var entered by remember(controller) { mutableStateOf(false) }
+    LaunchedEffect(controller) { entered = true }
+
+    val expandProgress by animateFloatAsState(
+        targetValue = if (!entered || isMinimized) 0f else 1f,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "webapp_expand_progress"
+    )
+
+    LaunchedEffect(isMinimized, expandProgress, webViewRef) {
+        webViewRef?.visibility = if (isMinimized && expandProgress <= 0.02f) View.INVISIBLE else View.VISIBLE
+    }
+
+    if (controller.showGameScoreShareConfirmation && !isMinimized) {
         AlertDialog(
             onDismissRequest = { controller.resolveGameScoreSharing(false, onShareGameScore) },
             title = { Text("Поделиться результатом?") },
@@ -342,6 +429,62 @@ fun WebAppScreen(
                     Text("Отмена")
                 }
             }
+        )
+    }
+
+    jsDialog?.takeIf { !isMinimized }?.let { activeDialog ->
+        var promptValue by remember(activeDialog) {
+            mutableStateOf((activeDialog as? MiniAppJsDialog.Prompt)?.defaultValue.orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = {
+                when (activeDialog) {
+                    is MiniAppJsDialog.Alert -> activeDialog.result.confirm()
+                    is MiniAppJsDialog.Confirm -> activeDialog.result.cancel()
+                    is MiniAppJsDialog.Prompt -> activeDialog.result.cancel()
+                }
+                jsDialog = null
+            },
+            title = { Text(appTitle, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(activeDialog.message)
+                    if (activeDialog is MiniAppJsDialog.Prompt) {
+                        OutlinedTextField(
+                            value = promptValue,
+                            onValueChange = { promptValue = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (activeDialog) {
+                        is MiniAppJsDialog.Alert -> activeDialog.result.confirm()
+                        is MiniAppJsDialog.Confirm -> activeDialog.result.confirm()
+                        is MiniAppJsDialog.Prompt -> activeDialog.result.confirm(promptValue)
+                    }
+                    jsDialog = null
+                }) {
+                    Text("OK")
+                }
+            },
+            dismissButton = if (activeDialog !is MiniAppJsDialog.Alert) {
+                {
+                    TextButton(onClick = {
+                        when (activeDialog) {
+                            is MiniAppJsDialog.Confirm -> activeDialog.result.cancel()
+                            is MiniAppJsDialog.Prompt -> activeDialog.result.cancel()
+                            is MiniAppJsDialog.Alert -> activeDialog.result.confirm()
+                        }
+                        jsDialog = null
+                    }) {
+                        Text("Отмена")
+                    }
+                }
+            } else null
         )
     }
 
@@ -360,10 +503,9 @@ fun WebAppScreen(
         )
     }
 
-    var reloadNonce by remember(controller) { mutableIntStateOf(0) }
-    var showSplash by remember(controller) { mutableStateOf(true) }
-
-    BackHandler { controller.handleHardwareBack() }
+    BackHandler(enabled = !isMinimized) {
+        controller.handleHardwareBack()
+    }
 
     val bgColor = controller.resolveColor(
         controller.backgroundColorHex,
@@ -400,20 +542,51 @@ fun WebAppScreen(
         MiniAppLaunchMode.FULLSIZE -> 0.92f
     }
 
+    val scrimAlpha = (if (isFullscreen) 1f else 0.54f) * expandProgress
+    val scrimInteractionSource = remember { MutableInteractionSource() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = if (isFullscreen) 1f else 0.54f))
-            .clickable(enabled = !isFullscreen && controller.isVerticalSwipesEnabled) {
-                controller.requestCloseAttempt()
-            },
+            .clipToBounds()
+            .onSizeChanged { containerHeightPx = it.height }
+            .then(
+                if (scrimAlpha > 0.001f) {
+                    Modifier.background(Color.Black.copy(alpha = scrimAlpha))
+                } else Modifier
+            )
+            .then(
+                if (!isMinimized && !isFullscreen && controller.isVerticalSwipesEnabled) {
+                    Modifier.clickable(
+                        interactionSource = scrimInteractionSource,
+                        indication = null
+                    ) {
+                        onMinimize?.invoke() ?: controller.requestCloseAttempt()
+                    }
+                } else Modifier
+            ),
         contentAlignment = Alignment.BottomCenter
     ) {
+        val slideOffsetPx = (1f - expandProgress) * containerHeightPx.coerceAtLeast(1)
+        val sheetInteractionSource = remember { MutableInteractionSource() }
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(containerFraction)
-                .clickable(enabled = false) {},
+                .graphicsLayer {
+                    translationY = slideOffsetPx
+                    alpha = expandProgress.coerceIn(0f, 1f)
+                }
+                .then(
+                    if (!isMinimized) {
+                        Modifier.clickable(
+                            interactionSource = sheetInteractionSource,
+                            indication = null,
+                            enabled = false
+                        ) {}
+                    } else Modifier
+                ),
             shape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = if (showSplash) splashBgColor else bgColor
         ) {
@@ -434,9 +607,15 @@ fun WebAppScreen(
                         hasBotProfile = candidateBotId.isNotBlank(),
                         onBackClick = { controller.dispatchEventToJs("backButtonClicked") },
                         onCloseClick = { controller.requestCloseAttempt() },
+                        onMinimizeClick = { onMinimize?.invoke() ?: controller.requestCloseAttempt() },
                         onSettingsClick = { controller.dispatchEventToJs("settingsButtonClicked") },
                         onOpenBotProfile = onOpenBotProfile,
-                        onReload = { reloadNonce++ },
+                        onReload = {
+                            pageError = null
+                            isPageLoading = true
+                            loadingProgress = 10
+                            reloadNonce++
+                        },
                         onToggleFullscreen = {
                             controller.launchMode = MiniAppLaunchMode.FULLSCREEN
                             controller.dispatchEventToJs("fullscreenChanged", JSONObject().put("is_fullscreen", true))
@@ -452,7 +631,7 @@ fun WebAppScreen(
                                 gameContext != null -> BotGameLink(gameContext.botId, gameContext.gameShortName).toUrl()
                                 directLink != null && resolvedBot != null -> directLink.shareUrl(resolvedBot.id)
                                 resolvedApp != null && resolvedBot != null -> "https://t.me/${resolvedBot.id}/${resolvedApp.shortName}"
-                                else -> url
+                                else -> effectiveUrl
                             }
                             clipboard.setText(AnnotatedString(shareLink))
                             Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
@@ -469,7 +648,7 @@ fun WebAppScreen(
                             if (cssH != viewportCssHeight) viewportCssHeight = cssH
                         }
                 ) {
-                    val internalHtml = remember(url, resolvedApp, reloadNonce) {
+                    val internalHtml = remember(effectiveUrl, resolvedApp, reloadNonce) {
                         when {
                             resolvedApp?.isInternal == true -> {
                                 resolvedApp.internalHtml.takeIf { it.isNotBlank() }
@@ -483,7 +662,7 @@ fun WebAppScreen(
                                         botUsername = resolvedBot?.id ?: candidateBotId
                                     )
                             }
-                            InternalMiniAppTemplates.isInternalUrl(url) -> {
+                            InternalMiniAppTemplates.isInternalUrl(effectiveUrl) -> {
                                 InternalMiniAppTemplates.buildTemplateHtml(
                                     templateId = "custom_html",
                                     title = appTitle,
@@ -503,24 +682,92 @@ fun WebAppScreen(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
                                 WebView(ctx).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    settings.allowFileAccess = false
-                                    settings.allowContentAccess = false
+                                    val webViewInstance = this
+                                    webViewRef = webViewInstance
+                                    setBackgroundColor(bgColor.toArgb())
+                                    CookieManager.getInstance().apply {
+                                        setAcceptCookie(true)
+                                        setAcceptThirdPartyCookies(webViewInstance, true)
+                                    }
+                                    settings.apply {
+                                        javaScriptEnabled = true
+                                        domStorageEnabled = true
+                                        databaseEnabled = true
+                                        useWideViewPort = true
+                                        loadWithOverviewMode = true
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                        javaScriptCanOpenWindowsAutomatically = true
+                                        setSupportMultipleWindows(false)
+                                        mediaPlaybackRequiresUserGesture = false
+                                        loadsImagesAutomatically = true
+                                        cacheMode = WebSettings.LOAD_DEFAULT
+                                        allowFileAccess = false
+                                        allowContentAccess = false
+                                        userAgentString = userAgentString.replace("; wv)", ")")
+                                    }
                                     controller.attachToWebView(this, protectedSdkScript, initBundle)
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            loadingProgress = newProgress
+                                            if (newProgress >= 80) showSplash = false
+                                            if (newProgress >= 100) isPageLoading = false
+                                        }
+
+                                        override fun onJsAlert(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            result: JsResult?
+                                        ): Boolean {
+                                            if (result == null) return false
+                                            jsDialog = MiniAppJsDialog.Alert(message.orEmpty(), result)
+                                            return true
+                                        }
+
+                                        override fun onJsConfirm(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            result: JsResult?
+                                        ): Boolean {
+                                            if (result == null) return false
+                                            jsDialog = MiniAppJsDialog.Confirm(message.orEmpty(), result)
+                                            return true
+                                        }
+
+                                        override fun onJsPrompt(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            defaultValue: String?,
+                                            result: JsPromptResult?
+                                        ): Boolean {
+                                            if (result == null) return false
+                                            jsDialog = MiniAppJsDialog.Prompt(message.orEmpty(), defaultValue.orEmpty(), result)
+                                            return true
+                                        }
+
+                                        override fun onGeolocationPermissionsShowPrompt(
+                                            origin: String?,
+                                            callback: GeolocationPermissions.Callback?
+                                        ) {
+                                            callback?.invoke(origin, controller.hardware.isLocationPermissionGranted(), false)
+                                        }
+                                    }
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldInterceptRequest(
                                             view: WebView?,
                                             request: WebResourceRequest?
                                         ): WebResourceResponse? {
                                             val requestUrl = request?.url
-                                            val isTelegramSdkScript = requestUrl?.scheme == "https" && (
-                                                (requestUrl.host == "telegram.org" &&
+                                            val scheme = requestUrl?.scheme?.lowercase()
+                                            val host = requestUrl?.host?.lowercase()
+                                            val isTelegramSdkScript = (scheme == "https" || scheme == "http") && (
+                                                ((host == "telegram.org" || host == "www.telegram.org") &&
                                                     (requestUrl.path == "/js/telegram-web-app.js" ||
                                                         requestUrl.path == "/js/telegram-widget.js" ||
                                                         (gameContext != null && requestUrl.path == "/js/games.js"))) ||
-                                                    (requestUrl.host == "oauth.telegram.org" &&
+                                                    (host == "oauth.telegram.org" &&
                                                         requestUrl.path == "/js/telegram-login.js")
                                                 )
                                             if (isTelegramSdkScript) {
@@ -529,10 +776,34 @@ fun WebAppScreen(
                                                     "UTF-8",
                                                     ByteArrayInputStream(currentSdkScript.toByteArray(Charsets.UTF_8))
                                                 ).apply {
-                                                    responseHeaders = mapOf("Cache-Control" to "no-store")
+                                                    responseHeaders = mapOf(
+                                                        "Cache-Control" to "no-store",
+                                                        "Access-Control-Allow-Origin" to "*"
+                                                    )
                                                 }
                                             }
                                             return super.shouldInterceptRequest(view, request)
+                                        }
+
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val targetUri = request?.url ?: return false
+                                            val targetStr = targetUri.toString()
+                                            val scheme = targetUri.scheme?.lowercase().orEmpty()
+                                            val host = targetUri.host?.lowercase().orEmpty()
+                                            if (scheme == "tg" || host in setOf("t.me", "telegram.me", "kuotex.me")) {
+                                                currentOpenTelegramLink(targetStr)
+                                                return true
+                                            }
+                                            if (scheme in setOf("http", "https", "about", "data", "blob")) {
+                                                return false
+                                            }
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                            }
+                                            return true
                                         }
 
                                         override fun onPageStarted(
@@ -541,21 +812,27 @@ fun WebAppScreen(
                                             favicon: android.graphics.Bitmap?
                                         ) {
                                             super.onPageStarted(view, startedUrl, favicon)
+                                            pageError = null
+                                            isPageLoading = true
                                             if (view != null) controller.onNavigationStarted(view)
                                         }
 
                                         override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
                                             super.onPageCommitVisible(view, pageUrl)
-                                            if (view != null && pageUrl != null) {
-                                                controller.injectSdk(view, pageUrl, currentSdkScript, initBundle)
+                                            if (view != null) {
+                                                controller.injectSdk(view, pageUrl ?: view.url, currentSdkScript, initBundle)
                                             }
+                                            showSplash = false
                                         }
 
                                         override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                                             super.onPageFinished(view, finishedUrl)
-                                            if (view == null || finishedUrl == null || view.url != finishedUrl) return
-                                            controller.injectSdk(view, finishedUrl, currentSdkScript, initBundle)
+                                            if (view != null) {
+                                                controller.injectSdk(view, finishedUrl ?: view.url, currentSdkScript, initBundle)
+                                            }
                                             showSplash = false
+                                            isPageLoading = false
+                                            loadingProgress = 100
                                             controller.dispatchEventToJs("activated")
                                             controller.emitSafeAreas(currentSafeArea, currentContentSafeArea)
                                             controller.emitViewportChanged(viewportCssHeight, isStable = true)
@@ -567,30 +844,161 @@ fun WebAppScreen(
                                             error: WebResourceError?
                                         ) {
                                             super.onReceivedError(view, request, error)
-                                            if (request?.isForMainFrame == true) showSplash = false
+                                            if (request?.isForMainFrame == true) {
+                                                val desc = error?.description?.toString().orEmpty()
+                                                if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
+                                                showSplash = false
+                                                isPageLoading = false
+                                                pageError = MiniAppLoadError(
+                                                    title = "Сайт не отвечает",
+                                                    message = buildErrorExplanation(desc, request.url?.toString() ?: effectiveUrl),
+                                                    failingUrl = request.url?.toString() ?: effectiveUrl
+                                                )
+                                            }
+                                        }
+
+                                        override fun onReceivedSslError(
+                                            view: WebView?,
+                                            handler: SslErrorHandler?,
+                                            error: SslError?
+                                        ) {
+                                            handler?.cancel()
+                                            showSplash = false
+                                            isPageLoading = false
+                                            pageError = MiniAppLoadError(
+                                                title = "Ошибка защищённого соединения",
+                                                message = "Сервер вернул некорректный SSL-сертификат. Можно повторить или открыть страницу во внешнем браузере.",
+                                                failingUrl = error?.url ?: effectiveUrl
+                                            )
                                         }
                                     }
                                 }
                             },
                             onReset = null,
                             onRelease = { webView ->
+                                if (webViewRef === webView) webViewRef = null
                                 controller.detachFromWebView()
                                 webView.destroy()
                             },
                             update = { webView ->
-                                val nextLoad = reloadNonce to (internalHtml ?: url)
+                                val nextLoad = reloadNonce to (internalHtml ?: effectiveUrl)
                                 if (webView.tag != nextLoad) {
                                     webView.tag = nextLoad
+                                    pageError = null
                                     showSplash = true
+                                    isPageLoading = true
+                                    loadingProgress = 10
                                     webView.stopLoading()
                                     if (internalHtml != null) {
                                         webView.loadDataWithBaseURL(internalBaseUrl, internalHtml, "text/html", "UTF-8", null)
                                     } else {
-                                        webView.loadUrl(url)
+                                        webView.loadUrl(effectiveUrl)
                                     }
                                 }
                             }
                         )
+                    }
+
+                    if (isPageLoading && !showSplash && pageError == null && loadingProgress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { loadingProgress / 100f },
+                            color = accentColor,
+                            trackColor = Color.Transparent,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(2.dp)
+                        )
+                    }
+
+                    pageError?.let { error ->
+                        val textPrimary = if (bgColor.luminance() < 0.5f) Color.White else Color(0xFF111827)
+                        val textSecondary = textPrimary.copy(alpha = 0.68f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(bgColor)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier.widthIn(max = 340.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = accentColor.copy(alpha = 0.14f),
+                                    modifier = Modifier.size(64.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.WifiOff,
+                                            contentDescription = null,
+                                            tint = accentColor,
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = error.title,
+                                    color = textPrimary,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = error.message,
+                                    color = textSecondary,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = error.failingUrl,
+                                    color = textSecondary.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Button(
+                                    onClick = {
+                                        pageError = null
+                                        isPageLoading = true
+                                        loadingProgress = 10
+                                        reloadNonce++
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("webapp_retry_button")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Повторить", fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(error.failingUrl)))
+                                        }.onFailure {
+                                            Toast.makeText(context, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Открыть в браузере")
+                                }
+                            }
+                        }
                     }
 
                     MiniAppLaunchOverlay(
@@ -668,16 +1076,17 @@ fun WebAppScreen(
                                     },
                                     shape = CircleShape,
                                     color = Color.Black.copy(alpha = 0.56f),
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("webapp_fullscreen_collapse_button")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Свернуть", tint = Color.White, modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Выйти из полноэкранного режима", tint = Color.White, modifier = Modifier.size(20.dp))
                                     }
                                 }
                             }
                         }
                     }
-
                 }
 
                 MiniAppBottomButtonsBar(
@@ -694,14 +1103,29 @@ fun WebAppScreen(
         }
     }
 
-    MiniAppSystemDialogs(
-        controller = controller,
-        userPhone = activeAccount?.phoneNumber,
-        onForceClose = onClose
-    )
+    if (!isMinimized) {
+        MiniAppSystemDialogs(
+            controller = controller,
+            userPhone = activeAccount?.phoneNumber,
+            onForceClose = onClose
+        )
+    }
 }
 
 private const val internalBaseUrl = "https://kuotex.local/"
+
+private fun buildErrorExplanation(rawDescription: String, url: String): String {
+    val normalized = rawDescription.uppercase()
+    return when {
+        "NAME_NOT_RESOLVED" in normalized -> "Не удалось найти адрес сервера ($url). Проверьте домен или подключение к интернету."
+        "CONNECTION_REFUSED" in normalized -> "Сервер отклонил подключение. Убедитесь, что HTTP/HTTPS сервис запущен и доступен."
+        "TIMED_OUT" in normalized -> "Превышено время ожидания ответа от сервера."
+        "CLEARTEXT" in normalized -> "HTTP-соединение заблокировано политикой сети."
+        "INTERNET_DISCONNECTED" in normalized -> "Отсутствует подключение к интернету."
+        rawDescription.isNotBlank() -> "Код ошибки: $rawDescription"
+        else -> "Не удалось загрузить страницу Mini App."
+    }
+}
 
 private fun matchesLaunchUrl(configuredUrl: String, launchedUrl: String): Boolean {
     val configured = Uri.parse(configuredUrl)

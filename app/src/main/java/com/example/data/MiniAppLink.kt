@@ -75,6 +75,7 @@ class MiniAppLink private constructor(
 
 internal fun isMiniAppLaunchUrl(url: String): Boolean {
     val target = Uri.parse(url)
-    return (target.scheme.equals("https", ignoreCase = true) || target.scheme.equals("internal", ignoreCase = true)) &&
+    val scheme = target.scheme?.lowercase()
+    return (scheme == "https" || scheme == "http" || scheme == "internal") &&
         !target.host.isNullOrBlank() && target.userInfo == null
 }

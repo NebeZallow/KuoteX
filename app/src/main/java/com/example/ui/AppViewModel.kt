@@ -4025,6 +4025,85 @@ class AppViewModel(
         _pendingOpenChatId.value = chatId
     }
 
+    data class MiniAppOverlaySession(
+        val sessionKey: String = java.util.UUID.randomUUID().toString(),
+        val botId: String,
+        val url: String,
+        val directLinkId: String? = null,
+        val sourceChatId: String? = null,
+        val title: String? = null,
+        val subtitle: String? = null,
+        val isMinimized: Boolean = false
+    )
+
+    private val _activeMiniAppSession = MutableStateFlow<MiniAppOverlaySession?>(null)
+    val activeMiniAppSession: StateFlow<MiniAppOverlaySession?> = _activeMiniAppSession.asStateFlow()
+
+    fun openMiniApp(
+        botId: String,
+        url: String,
+        directLinkId: String? = null,
+        sourceChatId: String? = null
+    ) {
+        val current = _activeMiniAppSession.value
+        if (current != null &&
+            current.botId.equals(botId, ignoreCase = true) &&
+            current.url == url &&
+            current.directLinkId == directLinkId
+        ) {
+            _activeMiniAppSession.value = current.copy(
+                sourceChatId = sourceChatId ?: current.sourceChatId,
+                isMinimized = false
+            )
+            return
+        }
+        val candidateBotId = botId.ifBlank {
+            if (com.example.ui.bot.InternalMiniAppTemplates.isInternalUrl(url)) {
+                url.removePrefix("internal://").substringBefore("/")
+            } else {
+                ""
+            }
+        }
+        val bot = com.example.ui.botapi.BotRegistry.getBot(candidateBotId)
+        val customBot = bot as? com.example.ui.botapi.CustomBot
+        val miniAppConfig = customBot?.readMiniAppConfig()
+        val directLink = miniAppConfig?.directLinks?.firstOrNull { it.id == directLinkId }
+        val resolvedApp = if (directLink == null || com.example.ui.bot.InternalMiniAppTemplates.isInternalUrl(url)) {
+            com.example.ui.bot.InternalMiniAppTemplates.resolveWebAppByUrl(candidateBotId, url)
+        } else {
+            customBot?.webApps?.firstOrNull {
+                !it.isInternal && it.shortName.equals(directLink.slug, ignoreCase = true) && it.url == directLink.targetUrl
+            }
+        }
+        val resolvedTitle = directLink?.title?.takeIf { it.isNotBlank() }
+            ?: resolvedApp?.title?.takeIf { it.isNotBlank() }
+            ?: customBot?.menuButtonText?.takeIf { it.isNotBlank() }
+            ?: bot?.name
+            ?: "Mini App"
+        val resolvedSubtitle = candidateBotId.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" }
+        _activeMiniAppSession.value = MiniAppOverlaySession(
+            botId = candidateBotId,
+            url = url,
+            directLinkId = directLinkId,
+            sourceChatId = sourceChatId ?: candidateBotId,
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
+            isMinimized = false
+        )
+    }
+
+    fun minimizeMiniApp() {
+        _activeMiniAppSession.update { it?.copy(isMinimized = true) }
+    }
+
+    fun expandMiniApp() {
+        _activeMiniAppSession.update { it?.copy(isMinimized = false) }
+    }
+
+    fun closeMiniApp() {
+        _activeMiniAppSession.value = null
+    }
+
     fun triggerSimulatedPushNotification(
         chatId: String,
         senderName: String,
