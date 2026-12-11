@@ -13,7 +13,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -115,32 +115,40 @@ fun KuoteXTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
+        LaunchedEffect(view, darkTheme) {
             var ctx = view.context
             while (ctx is android.content.ContextWrapper) {
                 if (ctx is Activity) break
                 ctx = ctx.baseContext
             }
-            if (ctx is ComponentActivity) {
-                val barStyle = if (darkTheme) {
-                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            val activity = ctx as? Activity ?: return@LaunchedEffect
+            val window = activity.window ?: return@LaunchedEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            val wantLightBars = !darkTheme
+            val needsAppearanceUpdate =
+                controller.isAppearanceLightStatusBars != wantLightBars ||
+                    controller.isAppearanceLightNavigationBars != wantLightBars
+            if (activity is ComponentActivity) {
+                if (needsAppearanceUpdate) {
+                    val barStyle = if (darkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                    activity.enableEdgeToEdge(
+                        statusBarStyle = barStyle,
+                        navigationBarStyle = barStyle
+                    )
                 }
-                ctx.enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle
-                )
-            } else if (ctx is Activity) {
-                val window = ctx.window
+            } else if (needsAppearanceUpdate) {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     @Suppress("DEPRECATION")
                     window.statusBarColor = colorScheme.background.toArgb()
                     @Suppress("DEPRECATION")
                     window.navigationBarColor = colorScheme.background.toArgb()
                 }
-                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
-                WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !darkTheme
+                controller.isAppearanceLightStatusBars = wantLightBars
+                controller.isAppearanceLightNavigationBars = wantLightBars
             }
         }
     }

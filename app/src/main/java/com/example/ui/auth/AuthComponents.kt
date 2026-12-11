@@ -82,7 +82,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -94,9 +93,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.R
 import com.example.ui.UserAccount
 import com.example.ui.components.KuoteXGeometricK
+import com.example.ui.components.rememberLuxuryWallpaperBitmap
 import com.example.ui.theme.AuthBackdropBase
 import com.example.ui.theme.AuthChampagneAccent
 import com.example.ui.theme.AuthChampagneMuted
@@ -117,17 +116,20 @@ enum class AuthInputMethod {
 
 @Composable
 fun LuxuryAuthBackdrop(modifier: Modifier = Modifier) {
+    val wallpaperBitmap = rememberLuxuryWallpaperBitmap()
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(AuthBackdropBase)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_luxury_minimal_wallpaper),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (wallpaperBitmap != null) {
+            Image(
+                bitmap = wallpaperBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

@@ -264,20 +264,27 @@ fun MainAppNavigation(
         )
     }
     var isCharging by remember { mutableStateOf(false) }
-    var batteryLevel by remember { mutableStateOf(100f) }
+    var batteryLevel by remember { mutableFloatStateOf(100f) }
     var registeredBatteryReceiver by remember { mutableStateOf<android.content.BroadcastReceiver?>(null) }
     LaunchedEffect(context) {
-        kotlinx.coroutines.delay(250)
+        kotlinx.coroutines.delay(1200)
         val filter = android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context, intent: android.content.Intent) {
                 val status: Int = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
-                isCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING || status == android.os.BatteryManager.BATTERY_STATUS_FULL
+                val chargingNow = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == android.os.BatteryManager.BATTERY_STATUS_FULL
+                if (chargingNow != isCharging) {
+                    isCharging = chargingNow
+                }
 
                 val level: Int = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
                 val scale: Int = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
                 if (level != -1 && scale != -1) {
-                    batteryLevel = level * 100f / scale.toFloat()
+                    val pct = level * 100f / scale.toFloat()
+                    if (pct != batteryLevel) {
+                        batteryLevel = pct
+                    }
                 }
             }
         }
@@ -411,6 +418,16 @@ fun MainAppNavigation(
                     }
                 }
 
+                val drawerWidthPx = with(LocalDensity.current) { 300.dp.toPx() }
+                val shouldComposeDrawer by remember(drawerWidthPx) {
+                    derivedStateOf {
+                        drawerState.currentValue != DrawerValue.Closed ||
+                            drawerState.targetValue != DrawerValue.Closed ||
+                            drawerState.isAnimationRunning ||
+                            (!drawerState.currentOffset.isNaN() && drawerState.currentOffset > -(drawerWidthPx - 2f))
+                    }
+                }
+
                 ModalNavigationDrawer(
                     drawerState = drawerState,
                     gesturesEnabled = currentRoute == AppDestinations.CHAT_LIST || currentRoute == null,
@@ -419,14 +436,18 @@ fun MainAppNavigation(
                             modifier = Modifier.width(300.dp),
                             drawerContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
                         ) {
-                            AccountDrawerContent(
-                                viewModel = viewModel,
-                                onCloseDrawer = { scope.launch { drawerState.close() } },
-                                navController = mainNavController,
-                                onCreateGroupClick = { showCreateGroupDialog = true },
-                                onCreateChannelClick = { showCreateChannelDialog = true },
-                                onCreateSecretChatClick = { showCreateSecretChatDialog = true }
-                            )
+                            if (shouldComposeDrawer) {
+                                AccountDrawerContent(
+                                    viewModel = viewModel,
+                                    onCloseDrawer = { scope.launch { drawerState.close() } },
+                                    navController = mainNavController,
+                                    onCreateGroupClick = { showCreateGroupDialog = true },
+                                    onCreateChannelClick = { showCreateChannelDialog = true },
+                                    onCreateSecretChatClick = { showCreateSecretChatDialog = true }
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.fillMaxSize())
+                            }
                         }
                     }
                 ) {

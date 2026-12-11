@@ -16,6 +16,7 @@ object BotRegistry {
     private val bots = ConcurrentHashMap<String, Bot>()
     private val customBots = ConcurrentHashMap<String, Bot>()
     private val persistenceLock = Mutex()
+    private val loadLock = Mutex()
 
     private val _botsVersion = MutableStateFlow(0)
     val botsVersion: StateFlow<Int> = _botsVersion.asStateFlow()
@@ -23,12 +24,20 @@ object BotRegistry {
     private var botDao: BotDao? = null
     @Volatile
     private var isInitialized = false
+    @Volatile
+    private var customBotsLoaded = false
 
     fun init(dao: BotDao) {
         if (isInitialized) return
         botDao = dao
         isInitialized = true
         loadCustomBots()
+    }
+
+    suspend fun initAndAwait(dao: BotDao) {
+        botDao = dao
+        isInitialized = true
+        loadCustomBotsSync(dao)
     }
 
     private fun bumpVersion() {
@@ -38,17 +47,27 @@ object BotRegistry {
     private fun loadCustomBots() {
         botDao?.let { dao ->
             CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    val botsList = dao.getAllCustomBotsSync().map { it.toCustomBot() }
-                    botsList.forEach { bot ->
-                        bots[bot.id] = bot
-                        customBots[bot.id] = bot
-                    }
-                    bumpVersion()
-                    ServerlessWaitlistManager.reconcileWithReleasedState()
-                } catch (e: Exception) {
-                    Log.e("BotRegistry", "Failed to load custom bots", e)
+                loadCustomBotsSync(dao)
+            }
+        }
+    }
+
+    private suspend fun loadCustomBotsSync(dao: BotDao) {
+        loadLock.withLock {
+            if (customBotsLoaded) return
+            try {
+                val botsList = dao.getAllCustomBotsSync().map { it.toCustomBot() }
+                botsList.forEach { bot ->
+                    bots[bot.id] = bot
+                    customBots[bot.id] = bot
                 }
+                customBotsLoaded = true
+                if (botsList.isNotEmpty()) {
+                    bumpVersion()
+                }
+                ServerlessWaitlistManager.reconcileWithReleasedState()
+            } catch (e: Exception) {
+                Log.e("BotRegistry", "Failed to load custom bots", e)
             }
         }
     }

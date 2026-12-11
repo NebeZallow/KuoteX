@@ -4,6 +4,7 @@ import android.os.Bundle
 import com.example.data.dataStore
 import com.example.data.UserPreferencesRepository
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -36,7 +37,9 @@ import android.widget.Toast
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import android.net.ConnectivityManager
@@ -122,7 +125,11 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
 
-        enableEdgeToEdge()
+        val darkBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(
+            statusBarStyle = darkBarStyle,
+            navigationBarStyle = darkBarStyle
+        )
         com.example.utils.CrashReporter.init(this)
         com.example.utils.CrashReporter.logLifecycleEvent("onCreate")
 
@@ -137,39 +144,13 @@ class MainActivity : ComponentActivity() {
                 var splashState by androidx.compose.runtime.remember {
                     mutableStateOf(com.example.ui.SplashTransitionState.ACTIVE)
                 }
-
-                val splashTransition = androidx.compose.animation.core.updateTransition(
-                    targetState = splashState,
-                    label = "MainActivitySplashTransition"
-                )
-                val splashAlpha by splashTransition.animateFloat(
-                    transitionSpec = {
-                        androidx.compose.animation.core.tween(
-                            durationMillis = 280,
-                            easing = androidx.compose.animation.core.FastOutSlowInEasing
-                        )
-                    },
-                    label = "splashAlpha"
-                ) { state ->
-                    if (state == com.example.ui.SplashTransitionState.ACTIVE) 1f else 0f
-                }
-                val splashExitScale by splashTransition.animateFloat(
-                    transitionSpec = {
-                        androidx.compose.animation.core.tween(
-                            durationMillis = 300,
-                            easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
-                        )
-                    },
-                    label = "splashExitScale"
-                ) { state ->
-                    if (state == com.example.ui.SplashTransitionState.ACTIVE) 1f else 1.12f
-                }
+                var batteryLevel by androidx.compose.runtime.remember { mutableFloatStateOf(100f) }
 
                 LaunchedEffect(Unit) {
                     // Let Frame 1 and WindowManager sync settle immediately so SurfaceSyncGroup never times out
                     androidx.compose.runtime.withFrameNanos { }
                     androidx.compose.runtime.withFrameNanos { }
-                    try {
+                    val prewarmedBattery = try {
                         withContext(Dispatchers.IO) {
                             (application as? KuoteXApplication)?.backgroundPrewarmDone?.await()
                             try {
@@ -180,21 +161,35 @@ class MainActivity : ComponentActivity() {
                                 koin.get<com.example.ui.rating.UserRatingDao>()
                                 koin.get<com.example.data.repository.AuthRepository>()
                                 koin.get<com.example.data.repository.UserDataRepository>()
+                                koin.get<com.google.firebase.firestore.FirebaseFirestore>()
+                                koin.get<com.example.webrtc.CallManager>()
                                 com.example.di.Injector.get().themeEngine
                                 com.example.di.Injector.get().messengerSandbox
                                 val db = com.example.di.Injector.get().database
-                                com.example.ui.botapi.BotRegistry.init(db.botDao())
+                                com.example.ui.botapi.BotRegistry.initAndAwait(db.botDao())
+                                com.example.ui.components.LuxuryWallpaperCache.prewarm(appCtx)
                                 // Pre-construct Koin-injected AppViewModel off the main thread
                                 viewModel.hashCode()
                             } catch (t: Throwable) {
                                 Log.w("MainActivity", "Koin IO prewarm notice: ${t.message}")
                             }
                             com.example.auth.FirebaseAuthManager.getAuth()
+                            runCatching {
+                                val batteryStatus: Intent? = IntentFilter(Intent.ACTION_BATTERY_CHANGED).let { ifilter ->
+                                    appCtx.registerReceiver(null, ifilter)
+                                }
+                                val level: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                                val scale: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                                if (level != -1 && scale != -1) level * 100f / scale.toFloat() else null
+                            }.getOrNull()
                         }
                     } finally {
                         if (!startupPrewarmDeferred.isCompleted) {
                             startupPrewarmDeferred.complete(Unit)
                         }
+                    }
+                    if (prewarmedBattery != null) {
+                        batteryLevel = prewarmedBattery
                     }
                     isStartupWarm = true
                 }
@@ -205,7 +200,7 @@ class MainActivity : ComponentActivity() {
                         while (com.example.auth.FirebaseAuthManager.isCredentialFlowActive.value) {
                             kotlinx.coroutines.delay(250)
                         }
-                        kotlinx.coroutines.delay(350)
+                        kotlinx.coroutines.delay(500)
                         if (!isFinishing && !isDestroyed && !com.example.auth.FirebaseAuthManager.isCredentialFlowActive.value) {
                             askNotificationPermission()
                         }
@@ -231,22 +226,6 @@ class MainActivity : ComponentActivity() {
                 val systemDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
                 val batterySaverEnabled = activeViewModel?.batterySaverEnabled?.collectAsState()?.value ?: false
 
-                var batteryLevel by androidx.compose.runtime.remember { mutableStateOf(100f) }
-                LaunchedEffect(isStartupWarm) {
-                    if (!isStartupWarm) return@LaunchedEffect
-                    val levelPct = withContext(Dispatchers.IO) {
-                        val batteryStatus: Intent? = IntentFilter(Intent.ACTION_BATTERY_CHANGED).let { ifilter ->
-                            appCtx.registerReceiver(null, ifilter)
-                        }
-                        val level: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-                        val scale: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-                        if (level != -1 && scale != -1) level * 100f / scale.toFloat() else null
-                    }
-                    if (levelPct != null) {
-                        batteryLevel = levelPct
-                    }
-                }
-
                 val disableNeon = batterySaverEnabled && batteryLevel < 20f
                 val finalCustomPrimary = if (disableNeon) null else primary
                 val finalCustomSecondary = if (disableNeon) null else secondary
@@ -269,19 +248,10 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             if (splashState != com.example.ui.SplashTransitionState.DISMISSED || !isStartupWarm) {
-                                com.example.ui.SplashScreen(
-                                    splashAlpha = if (isStartupWarm) splashAlpha else 1f,
-                                    exitScale = if (isStartupWarm) splashExitScale else 1f,
-                                    onAnimationReadyToTransition = {
-                                        if (splashState == com.example.ui.SplashTransitionState.ACTIVE) {
-                                            splashState = com.example.ui.SplashTransitionState.TRANSITIONING
-                                        }
-                                    },
-                                    onTransitionComplete = {
-                                        if (isStartupWarm) {
-                                            splashState = com.example.ui.SplashTransitionState.DISMISSED
-                                        }
-                                    }
+                                SplashOverlayLayer(
+                                    isStartupWarm = isStartupWarm,
+                                    splashState = splashState,
+                                    onSplashStateChange = { splashState = it }
                                 )
                             }
                         }
@@ -463,4 +433,53 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         com.example.utils.CrashReporter.logLifecycleEvent("onDestroy")
     }
+}
+
+@Composable
+private fun SplashOverlayLayer(
+    isStartupWarm: Boolean,
+    splashState: com.example.ui.SplashTransitionState,
+    onSplashStateChange: (com.example.ui.SplashTransitionState) -> Unit
+) {
+    val splashTransition = androidx.compose.animation.core.updateTransition(
+        targetState = splashState,
+        label = "MainActivitySplashTransition"
+    )
+    val splashAlpha by splashTransition.animateFloat(
+        transitionSpec = {
+            androidx.compose.animation.core.tween(
+                durationMillis = 280,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing
+            )
+        },
+        label = "splashAlpha"
+    ) { state ->
+        if (state == com.example.ui.SplashTransitionState.ACTIVE) 1f else 0f
+    }
+    val splashExitScale by splashTransition.animateFloat(
+        transitionSpec = {
+            androidx.compose.animation.core.tween(
+                durationMillis = 300,
+                easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+            )
+        },
+        label = "splashExitScale"
+    ) { state ->
+        if (state == com.example.ui.SplashTransitionState.ACTIVE) 1f else 1.12f
+    }
+
+    com.example.ui.SplashScreen(
+        splashAlpha = if (isStartupWarm) splashAlpha else 1f,
+        exitScale = if (isStartupWarm) splashExitScale else 1f,
+        onAnimationReadyToTransition = {
+            if (splashState == com.example.ui.SplashTransitionState.ACTIVE) {
+                onSplashStateChange(com.example.ui.SplashTransitionState.TRANSITIONING)
+            }
+        },
+        onTransitionComplete = {
+            if (isStartupWarm) {
+                onSplashStateChange(com.example.ui.SplashTransitionState.DISMISSED)
+            }
+        }
+    )
 }

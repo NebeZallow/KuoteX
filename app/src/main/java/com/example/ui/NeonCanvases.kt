@@ -31,8 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import com.example.R
+import com.example.ui.components.rememberLuxuryWallpaperBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -54,19 +53,22 @@ fun ElegantDarkBackground(opacity: Float = 1.0f) {
     val isDark = bgColor.luminance() < 0.5f
     val clampedOpacity = opacity.coerceIn(0f, 1f)
     val edgeBase = if (isDark) Color(0xFF070A10) else bgColor
+    val wallpaperBitmap = rememberLuxuryWallpaperBitmap()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(edgeBase)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_luxury_minimal_wallpaper),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alpha = (if (isDark) 0.58f else 0.16f) * clampedOpacity,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (wallpaperBitmap != null) {
+            Image(
+                bitmap = wallpaperBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = (if (isDark) 0.58f else 0.16f) * clampedOpacity,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
