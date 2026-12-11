@@ -35,10 +35,18 @@ object TelegramWebAppSdkScript {
         return """
 (function() {
   var allowedOrigins = $originsArrayLiteral;
-  if (allowedOrigins !== null && (window !== window.top || allowedOrigins.indexOf(window.location.origin) === -1)) {
-    return;
+  var originAllowed = (window === window.top) &&
+    (allowedOrigins === null || allowedOrigins.indexOf(window.location.origin) !== -1);
+  var rawInitData = originAllowed ? $escapedInitData : '';
+  var parsedUnsafeInitData = {};
+  if (originAllowed) {
+    try { parsedUnsafeInitData = JSON.parse($unsafeInitDataJson); } catch (e) {}
   }
   if (window.__kuotexTelegramWebAppInitialized && window.Telegram && window.Telegram.WebApp) {
+    if (originAllowed && rawInitData && !window.Telegram.WebApp.initData) {
+      window.Telegram.WebApp.initData = rawInitData;
+      window.Telegram.WebApp.initDataUnsafe = parsedUnsafeInitData;
+    }
     return;
   }
   window.__kuotexTelegramWebAppInitialized = true;
@@ -108,12 +116,17 @@ object TelegramWebAppSdkScript {
   function postEvent(eventType, eventData) {
     var payload = eventData || {};
     var message = JSON.stringify({eventType: String(eventType), payload: payload});
-    if (nativeBridge && typeof nativeBridge.postMessage === 'function') {
+    if (originAllowed && nativeBridge && typeof nativeBridge.postMessage === 'function') {
       nativeBridge.postMessage(message);
       return;
     }
-    if (fallbackPort) {
+    if (originAllowed && fallbackPort) {
       fallbackPort.postMessage(message);
+      return;
+    }
+    var tgProxy = window.TelegramWebviewProxy;
+    if (tgProxy && typeof tgProxy.postEvent === 'function') {
+      tgProxy.postEvent(String(eventType), JSON.stringify(payload));
       return;
     }
     var legacyBridge = window.Android;
@@ -130,6 +143,7 @@ object TelegramWebAppSdkScript {
     var packet;
     try { packet = JSON.parse(event.data); } catch (e) { return; }
     if (packet.type === 'init') {
+      if (!originAllowed) return;
       var wasEmpty = !WebApp.initData;
       WebApp.initData = packet.initData;
       WebApp.initDataUnsafe = packet.initDataUnsafe;
@@ -203,8 +217,7 @@ object TelegramWebAppSdkScript {
   var initialTheme = $themeJson;
   var initialSafe = $safeJson;
   var initialContentSafe = $contentSafeJson;
-  var initDataUnsafeObj = {};
-  try { initDataUnsafeObj = JSON.parse($unsafeInitDataJson); } catch (e) {}
+  var initDataUnsafeObj = parsedUnsafeInitData;
 
   function createBottomButton(isSecondary) {
     var eventName = isSecondary ? 'web_app_setup_secondary_button' : 'web_app_setup_main_button';
@@ -251,6 +264,7 @@ object TelegramWebAppSdkScript {
         if (params.text_color !== undefined) btn.textColor = String(params.text_color);
         if (params.is_active !== undefined) btn.isActive = Boolean(params.is_active);
         if (params.is_visible !== undefined) btn.isVisible = Boolean(params.is_visible);
+        if (params.is_progress_visible !== undefined) btn.isProgressVisible = Boolean(params.is_progress_visible);
         if (params.has_shine_effect !== undefined) btn.hasShineEffect = Boolean(params.has_shine_effect);
         if (isSecondary && params.position !== undefined) btn.position = String(params.position);
         btn._sync();
@@ -446,7 +460,7 @@ object TelegramWebAppSdkScript {
   };
 
   var WebApp = {
-    initData: $escapedInitData,
+    initData: rawInitData,
     initDataUnsafe: initDataUnsafeObj,
     version: '9.0',
     platform: 'android',
@@ -494,20 +508,20 @@ object TelegramWebAppSdkScript {
       var resolved = color === 'bg_color' ? WebApp.themeParams.bg_color
         : color === 'secondary_bg_color' ? WebApp.themeParams.secondary_bg_color : String(color);
       WebApp.headerColor = resolved;
-      postEvent('web_app_set_header_color', { color_key: color, color: resolved });
+      postEvent('web_app_set_header_color', { color_key: String(color), color: resolved });
     },
     setBackgroundColor: function(color) {
       var resolved = color === 'bg_color' ? WebApp.themeParams.bg_color
         : color === 'secondary_bg_color' ? WebApp.themeParams.secondary_bg_color : String(color);
       WebApp.backgroundColor = resolved;
-      postEvent('web_app_set_background_color', { color: resolved });
+      postEvent('web_app_set_background_color', { color_key: String(color), color: resolved });
     },
     setBottomBarColor: function(color) {
       var resolved = color === 'bg_color' ? WebApp.themeParams.bg_color
         : color === 'secondary_bg_color' ? WebApp.themeParams.secondary_bg_color
         : color === 'bottom_bar_bg_color' ? WebApp.themeParams.bottom_bar_bg_color : String(color);
       WebApp.bottomBarColor = resolved;
-      postEvent('web_app_set_bottom_bar_color', { color: resolved });
+      postEvent('web_app_set_bottom_bar_color', { color_key: String(color), color: resolved });
     },
     enableClosingConfirmation: function() {
       WebApp.isClosingConfirmationEnabled = true;
@@ -860,10 +874,10 @@ object TelegramWebAppSdkScript {
     };
     window.TelegramGameProxy_receiveEvent = receiveGameEvent;
   }
-  if (nativeBridge && typeof nativeBridge.postMessage === 'function') {
+  if (originAllowed && nativeBridge && typeof nativeBridge.postMessage === 'function') {
     nativeBridge.onmessage = receiveBridgeMessage;
     nativeBridge.postMessage('kuotex_bridge_ready');
-  } else if (allowedOrigins !== null) {
+  } else if (originAllowed && allowedOrigins !== null) {
     window.addEventListener('message', attachFallbackPort);
   }
   function applyCurrentCss() {

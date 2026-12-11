@@ -7,14 +7,20 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
+import android.util.Log
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -23,6 +29,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -250,12 +257,64 @@ fun WebAppScreen(
     }
 
     var controllerRef by remember { mutableStateOf<MiniAppRuntimeController?>(null) }
+    var pendingGeoCallback by remember { mutableStateOf<Pair<String, GeolocationPermissions.Callback>?>(null) }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
         val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        pendingGeoCallback?.let { (geoOrigin, geoCb) ->
+            geoCb.invoke(geoOrigin, granted, false)
+            pendingGeoCallback = null
+        }
         controllerRef?.onLocationPermissionResult(granted)
+    }
+
+    var pendingFilePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        val callback = pendingFilePathCallback
+        pendingFilePathCallback = null
+        if (callback == null) return@rememberLauncherForActivityResult
+        val data = activityResult.data
+        val uris = if (activityResult.resultCode == Activity.RESULT_OK && data != null) {
+            val clip = data.clipData
+            if (clip != null && clip.itemCount > 0) {
+                Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }
+            } else {
+                WebChromeClient.FileChooserParams.parseResult(activityResult.resultCode, data)
+            }
+        } else {
+            null
+        }
+        callback.onReceiveValue(uris)
+    }
+
+    var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+    var pendingWebGrantedResources by remember { mutableStateOf<List<String>>(emptyList()) }
+    val webMediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val req = pendingWebPermissionRequest
+        val readyResources = pendingWebGrantedResources
+        pendingWebPermissionRequest = null
+        pendingWebGrantedResources = emptyList()
+        if (req == null) return@rememberLauncherForActivityResult
+        val grantedResources = buildList {
+            addAll(readyResources)
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in req.resources &&
+                perms[Manifest.permission.CAMERA] == true
+            ) {
+                add(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+            }
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in req.resources &&
+                perms[Manifest.permission.RECORD_AUDIO] == true
+            ) {
+                add(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+            }
+        }.distinct().toTypedArray()
+        if (grantedResources.isNotEmpty()) req.grant(grantedResources) else req.deny()
     }
 
     val submitScore by rememberUpdatedState(onGameScore)
@@ -383,9 +442,25 @@ fun WebAppScreen(
         val protectedScript = buildScript(initBundle)
         if (allowedOrigins == null) protectedScript to protectedScript else buildScript(null) to protectedScript
     }
-    val currentSdkScript by rememberUpdatedState(sdkScript)
+    val currentPublicSdkScript by rememberUpdatedState(sdkScript)
+    val currentProtectedSdkScript by rememberUpdatedState(protectedSdkScript)
     val currentSafeArea by rememberUpdatedState(safeArea)
     val currentContentSafeArea by rememberUpdatedState(contentSafeArea)
+
+    val launchUrl = remember(effectiveUrl, initBundle, defaultTheme, controller) {
+        if (InternalMiniAppTemplates.isInternalUrl(effectiveUrl)) {
+            effectiveUrl
+        } else {
+            MiniAppInitDataBuilder.buildLaunchUrlWithFragment(
+                baseUrl = effectiveUrl,
+                initBundle = initBundle,
+                themeParams = defaultTheme,
+                version = "8.0",
+                platform = "android",
+                includeInitData = controller.isOriginAllowed(effectiveUrl)
+            )
+        }
+    }
 
     var reloadNonce by remember(controller) { mutableIntStateOf(0) }
     var showSplash by remember(controller) { mutableStateOf(true) }
@@ -395,8 +470,12 @@ fun WebAppScreen(
     var jsDialog by remember { mutableStateOf<MiniAppJsDialog?>(null) }
     var webViewRef by remember(controller) { mutableStateOf<WebView?>(null) }
 
+    LaunchedEffect(controller.isReady) {
+        if (controller.isReady) showSplash = false
+    }
+
     LaunchedEffect(reloadNonce, effectiveUrl) {
-        delay(2500L)
+        delay(3000L)
         showSplash = false
     }
 
@@ -495,12 +574,7 @@ fun WebAppScreen(
         controller.emitViewportChanged(viewportCssHeight, isStable = true)
     }
     LaunchedEffect(isDark, defaultTheme) {
-        controller.dispatchEventToJs(
-            "themeChanged",
-            JSONObject()
-                .put("color_scheme", if (isDark) "dark" else "light")
-                .put("theme_params", defaultTheme.toJson())
-        )
+        controller.emitThemeChanged(isDark)
     }
 
     BackHandler(enabled = !isMinimized) {
@@ -576,7 +650,7 @@ fun WebAppScreen(
                 .fillMaxHeight(containerFraction)
                 .graphicsLayer {
                     translationY = slideOffsetPx
-                    alpha = expandProgress.coerceIn(0f, 1f)
+                    alpha = if (expandProgress >= 0.999f) 1f else expandProgress.coerceIn(0f, 1f)
                 }
                 .then(
                     if (!isMinimized) {
@@ -596,12 +670,13 @@ fun WebAppScreen(
                     .then(if (isFullscreen) Modifier else Modifier.navigationBarsPadding())
             ) {
                 if (!isFullscreen) {
+                    val customHeaderApplied = !controller.headerColorHex.equals(defaultTheme.headerBgColor, ignoreCase = true)
                     MiniAppHeaderBar(
                         appTitle = appTitle,
                         appHandle = appHandle,
                         isInternal = resolvedApp?.isInternal == true,
                         isFullscreen = false,
-                        headerColor = if (showSplash) splashHeaderColor else headerColor,
+                        headerColor = if (showSplash && !customHeaderApplied) splashHeaderColor else headerColor,
                         backButtonVisible = controller.backButtonVisible,
                         settingsButtonVisible = controller.settingsButtonVisible,
                         hasBotProfile = candidateBotId.isNotBlank(),
@@ -684,7 +759,11 @@ fun WebAppScreen(
                                 WebView(ctx).apply {
                                     val webViewInstance = this
                                     webViewRef = webViewInstance
-                                    setBackgroundColor(bgColor.toArgb())
+                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                    isFocusable = true
+                                    isFocusableInTouchMode = true
+                                    overScrollMode = View.OVER_SCROLL_NEVER
+                                    isHorizontalScrollBarEnabled = false
                                     CookieManager.getInstance().apply {
                                         setAcceptCookie(true)
                                         setAcceptThirdPartyCookies(webViewInstance, true)
@@ -695,22 +774,40 @@ fun WebAppScreen(
                                         databaseEnabled = true
                                         useWideViewPort = true
                                         loadWithOverviewMode = true
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                         javaScriptCanOpenWindowsAutomatically = true
                                         setSupportMultipleWindows(false)
                                         mediaPlaybackRequiresUserGesture = false
                                         loadsImagesAutomatically = true
                                         cacheMode = WebSettings.LOAD_DEFAULT
-                                        allowFileAccess = false
-                                        allowContentAccess = false
-                                        userAgentString = userAgentString.replace("; wv)", ")")
+                                        allowFileAccess = true
+                                        allowContentAccess = true
+                                        val cleanUa = userAgentString
+                                            .replace("; wv)", ")")
+                                            .replace("; wv;", ";")
+                                        val tgUa = "KuoteX-Android/1.0 Telegram-Android/11.3.3 " +
+                                            "(Android ${Build.VERSION.RELEASE}; SDK ${Build.VERSION.SDK_INT}; HIGH)"
+                                        userAgentString = "$cleanUa $tgUa"
                                     }
                                     controller.attachToWebView(this, protectedSdkScript, initBundle)
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                             loadingProgress = newProgress
-                                            if (newProgress >= 80) showSplash = false
+                                            if (newProgress >= 95 || controller.isReady) showSplash = false
                                             if (newProgress >= 100) isPageLoading = false
+                                        }
+
+                                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                            if (consoleMessage != null) {
+                                                val msg = "[${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] " +
+                                                    consoleMessage.message()
+                                                when (consoleMessage.messageLevel()) {
+                                                    ConsoleMessage.MessageLevel.ERROR -> Log.e("MiniAppWebView", msg)
+                                                    ConsoleMessage.MessageLevel.WARNING -> Log.w("MiniAppWebView", msg)
+                                                    else -> Log.d("MiniAppWebView", msg)
+                                                }
+                                            }
+                                            return true
                                         }
 
                                         override fun onJsAlert(
@@ -751,7 +848,93 @@ fun WebAppScreen(
                                             origin: String?,
                                             callback: GeolocationPermissions.Callback?
                                         ) {
-                                            callback?.invoke(origin, controller.hardware.isLocationPermissionGranted(), false)
+                                            if (origin == null || callback == null) return
+                                            if (controller.hardware.isLocationPermissionGranted()) {
+                                                callback.invoke(origin, true, false)
+                                            } else {
+                                                pendingGeoCallback?.let { (oldOrigin, oldCb) ->
+                                                    oldCb.invoke(oldOrigin, false, false)
+                                                }
+                                                pendingGeoCallback = origin to callback
+                                                locationPermissionLauncher.launch(
+                                                    arrayOf(
+                                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                                        Manifest.permission.ACCESS_COARSE_LOCATION
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        override fun onPermissionRequest(request: PermissionRequest?) {
+                                            if (request == null) return
+                                            val resources = request.resources ?: emptyArray()
+                                            val neededPerms = mutableListOf<String>()
+                                            val readyResources = mutableListOf<String>()
+                                            for (res in resources) {
+                                                when (res) {
+                                                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                                        if (ContextCompat.checkSelfPermission(
+                                                                context,
+                                                                Manifest.permission.CAMERA
+                                                            ) == PackageManager.PERMISSION_GRANTED
+                                                        ) {
+                                                            readyResources.add(res)
+                                                        } else {
+                                                            neededPerms.add(Manifest.permission.CAMERA)
+                                                        }
+                                                    }
+                                                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                                        if (ContextCompat.checkSelfPermission(
+                                                                context,
+                                                                Manifest.permission.RECORD_AUDIO
+                                                            ) == PackageManager.PERMISSION_GRANTED
+                                                        ) {
+                                                            readyResources.add(res)
+                                                        } else {
+                                                            neededPerms.add(Manifest.permission.RECORD_AUDIO)
+                                                        }
+                                                    }
+                                                    else -> readyResources.add(res)
+                                                }
+                                            }
+                                            if (neededPerms.isEmpty()) {
+                                                if (readyResources.isNotEmpty()) {
+                                                    request.grant(readyResources.toTypedArray())
+                                                } else {
+                                                    request.deny()
+                                                }
+                                            } else {
+                                                pendingWebPermissionRequest?.deny()
+                                                pendingWebPermissionRequest = request
+                                                pendingWebGrantedResources = readyResources
+                                                webMediaPermissionLauncher.launch(neededPerms.distinct().toTypedArray())
+                                            }
+                                        }
+
+                                        override fun onShowFileChooser(
+                                            webView: WebView?,
+                                            filePathCallback: ValueCallback<Array<Uri>>?,
+                                            fileChooserParams: FileChooserParams?
+                                        ): Boolean {
+                                            pendingFilePathCallback?.onReceiveValue(null)
+                                            pendingFilePathCallback = filePathCallback
+                                            val intent = runCatching { fileChooserParams?.createIntent() }.getOrNull()
+                                                ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                                    type = fileChooserParams?.acceptTypes
+                                                        ?.firstOrNull { it.isNotBlank() } ?: "*/*"
+                                                    if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                                                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                                                    }
+                                                }
+                                            return runCatching {
+                                                fileChooserLauncher.launch(intent)
+                                                true
+                                            }.getOrElse {
+                                                pendingFilePathCallback?.onReceiveValue(null)
+                                                pendingFilePathCallback = null
+                                                false
+                                            }
                                         }
                                     }
                                     webViewClient = object : WebViewClient() {
@@ -763,7 +946,7 @@ fun WebAppScreen(
                                             val scheme = requestUrl?.scheme?.lowercase()
                                             val host = requestUrl?.host?.lowercase()
                                             val isTelegramSdkScript = (scheme == "https" || scheme == "http") && (
-                                                ((host == "telegram.org" || host == "www.telegram.org") &&
+                                                ((host == "telegram.org" || host == "www.telegram.org" || host == "core.telegram.org") &&
                                                     (requestUrl.path == "/js/telegram-web-app.js" ||
                                                         requestUrl.path == "/js/telegram-widget.js" ||
                                                         (gameContext != null && requestUrl.path == "/js/games.js"))) ||
@@ -773,8 +956,8 @@ fun WebAppScreen(
                                             if (isTelegramSdkScript) {
                                                 return WebResourceResponse(
                                                     "application/javascript",
-                                                    "UTF-8",
-                                                    ByteArrayInputStream(currentSdkScript.toByteArray(Charsets.UTF_8))
+                                                    "utf-8",
+                                                    ByteArrayInputStream(currentPublicSdkScript.toByteArray(Charsets.UTF_8))
                                                 ).apply {
                                                     responseHeaders = mapOf(
                                                         "Cache-Control" to "no-store",
@@ -793,12 +976,37 @@ fun WebAppScreen(
                                             val targetStr = targetUri.toString()
                                             val scheme = targetUri.scheme?.lowercase().orEmpty()
                                             val host = targetUri.host?.lowercase().orEmpty()
-                                            if (scheme == "tg" || host in setOf("t.me", "telegram.me", "kuotex.me")) {
+                                            if (scheme == "tg" || scheme == "kuotex" ||
+                                                host in setOf("t.me", "telegram.me", "kuotex.me")
+                                            ) {
                                                 currentOpenTelegramLink(targetStr)
                                                 return true
                                             }
                                             if (scheme in setOf("http", "https", "about", "data", "blob")) {
                                                 return false
+                                            }
+                                            if (scheme == "intent") {
+                                                val parsedIntent = runCatching {
+                                                    Intent.parseUri(targetStr, Intent.URI_INTENT_SCHEME)
+                                                }.getOrNull()
+                                                if (parsedIntent != null) {
+                                                    parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE)
+                                                    parsedIntent.component = null
+                                                    parsedIntent.selector = null
+                                                    val launched = runCatching {
+                                                        context.startActivity(parsedIntent)
+                                                        true
+                                                    }.getOrDefault(false)
+                                                    if (!launched) {
+                                                        val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
+                                                        if (!fallbackUrl.isNullOrBlank() &&
+                                                            (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))
+                                                        ) {
+                                                            view?.loadUrl(fallbackUrl)
+                                                        }
+                                                    }
+                                                }
+                                                return true
                                             }
                                             runCatching {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
@@ -814,22 +1022,43 @@ fun WebAppScreen(
                                             super.onPageStarted(view, startedUrl, favicon)
                                             pageError = null
                                             isPageLoading = true
-                                            if (view != null) controller.onNavigationStarted(view)
+                                            if (view != null) {
+                                                controller.onNavigationStarted(view)
+                                                controller.injectSdk(
+                                                    view = view,
+                                                    pageUrl = startedUrl ?: view.url,
+                                                    protectedSdkScript = currentProtectedSdkScript,
+                                                    publicSdkScript = currentPublicSdkScript,
+                                                    initBundle = initBundle
+                                                )
+                                            }
                                         }
 
                                         override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
                                             super.onPageCommitVisible(view, pageUrl)
                                             if (view != null) {
-                                                controller.injectSdk(view, pageUrl ?: view.url, currentSdkScript, initBundle)
+                                                controller.injectSdk(
+                                                    view = view,
+                                                    pageUrl = pageUrl ?: view.url,
+                                                    protectedSdkScript = currentProtectedSdkScript,
+                                                    publicSdkScript = currentPublicSdkScript,
+                                                    initBundle = initBundle
+                                                )
                                             }
-                                            showSplash = false
                                         }
 
                                         override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                                             super.onPageFinished(view, finishedUrl)
                                             if (view != null) {
-                                                controller.injectSdk(view, finishedUrl ?: view.url, currentSdkScript, initBundle)
+                                                controller.injectSdk(
+                                                    view = view,
+                                                    pageUrl = finishedUrl ?: view.url,
+                                                    protectedSdkScript = currentProtectedSdkScript,
+                                                    publicSdkScript = currentPublicSdkScript,
+                                                    initBundle = initBundle
+                                                )
                                             }
+                                            runCatching { CookieManager.getInstance().flush() }
                                             showSplash = false
                                             isPageLoading = false
                                             loadingProgress = 100
@@ -876,12 +1105,19 @@ fun WebAppScreen(
                             },
                             onReset = null,
                             onRelease = { webView ->
+                                pendingFilePathCallback?.onReceiveValue(null)
+                                pendingFilePathCallback = null
+                                pendingWebPermissionRequest?.deny()
+                                pendingWebPermissionRequest = null
+                                pendingGeoCallback?.let { (origin, cb) -> cb.invoke(origin, false, false) }
+                                pendingGeoCallback = null
+                                runCatching { CookieManager.getInstance().flush() }
                                 if (webViewRef === webView) webViewRef = null
                                 controller.detachFromWebView()
                                 webView.destroy()
                             },
                             update = { webView ->
-                                val nextLoad = reloadNonce to (internalHtml ?: effectiveUrl)
+                                val nextLoad = reloadNonce to (internalHtml ?: launchUrl)
                                 if (webView.tag != nextLoad) {
                                     webView.tag = nextLoad
                                     pageError = null
@@ -892,22 +1128,10 @@ fun WebAppScreen(
                                     if (internalHtml != null) {
                                         webView.loadDataWithBaseURL(internalBaseUrl, internalHtml, "text/html", "UTF-8", null)
                                     } else {
-                                        webView.loadUrl(effectiveUrl)
+                                        webView.loadUrl(launchUrl)
                                     }
                                 }
                             }
-                        )
-                    }
-
-                    if (isPageLoading && !showSplash && pageError == null && loadingProgress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { loadingProgress / 100f },
-                            color = accentColor,
-                            trackColor = Color.Transparent,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(2.dp)
                         )
                     }
 
@@ -1011,6 +1235,18 @@ fun WebAppScreen(
                         fullscreenHeaderColor = splashHeaderColor.takeIf { isFullscreen },
                         fullscreenHeaderHeight = contentSafeArea.top.dp
                     )
+
+                    if (isPageLoading && pageError == null && loadingProgress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { loadingProgress / 100f },
+                            color = accentColor,
+                            trackColor = Color.Transparent,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .height(3.dp)
+                        )
+                    }
 
                     if (isFullscreen) {
                         Row(

@@ -81,6 +81,11 @@ class MiniAppRuntimeController(
     var showGameScoreShareConfirmation by mutableStateOf(false)
         private set
 
+    private var latestSafeArea = MiniAppSafeAreaInset()
+    private var latestContentSafeArea = MiniAppSafeAreaInset()
+    private var latestViewportHeightPx = 640
+    private var latestIsDark = true
+
     val hardware = MiniAppHardwareBridge(
         context = context,
         storage = storage,
@@ -92,7 +97,9 @@ class MiniAppRuntimeController(
         hasScopedBridge = false
         hasDocumentStartScript = false
         runCatching { view.removeJavascriptInterface("Android") }
+        runCatching { view.removeJavascriptInterface("TelegramWebviewProxy") }
         view.addJavascriptInterface(createJsInterface(), "Android")
+        view.addJavascriptInterface(createTelegramProxyInterface(), "TelegramWebviewProxy")
 
         val originRules = allowedOrigins?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("*")
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
@@ -131,13 +138,21 @@ class MiniAppRuntimeController(
         showGameScoreShareConfirmation = false
     }
 
-    fun injectSdk(view: WebView, pageUrl: String?, sdkScript: String, initBundle: MiniAppInitBundle) {
+    fun injectSdk(
+        view: WebView,
+        pageUrl: String?,
+        protectedSdkScript: String,
+        publicSdkScript: String,
+        initBundle: MiniAppInitBundle
+    ) {
         if (view !== webView) return
         val candidateUrl = pageUrl ?: view.url
-        if (!isOriginAllowed(candidateUrl)) return
+        val allowedForOrigin = isOriginAllowed(candidateUrl)
+        val scriptToInject = if (allowedForOrigin) protectedSdkScript else publicSdkScript
 
         val currentNavigation = navigationVersion
-        view.evaluateJavascript(sdkScript) {
+        view.evaluateJavascript(scriptToInject) {
+            if (!allowedForOrigin) return@evaluateJavascript
             val targetOrigin = webOrigin(view.url ?: candidateUrl)
             // WebMessage targets the current main frame using WebView's actual origin.
             if (targetOrigin == null || hasScopedBridge || fallbackPort != null || view !== webView ||
@@ -185,10 +200,15 @@ class MiniAppRuntimeController(
 
     private fun isOnGameOrigin(): Boolean = allowedOrigins != null && isOriginAllowed(webView?.url)
 
-    private fun isOriginAllowed(urlOrOrigin: String?): Boolean {
+    fun isOriginAllowed(urlOrOrigin: String?): Boolean {
         val origins = allowedOrigins ?: return true
         val resolved = webOrigin(urlOrOrigin) ?: return false
         return resolved in origins
+    }
+
+    private fun isEventAllowedForCurrentPage(eventType: String): Boolean {
+        if (isOriginAllowed(webView?.url)) return true
+        return eventType in SAFE_UI_ONLY_EVENTS
     }
 
     private fun closeFallbackPort() {
@@ -235,7 +255,22 @@ class MiniAppRuntimeController(
         }
     }
 
+    fun updateThemeMode(isDark: Boolean) {
+        latestIsDark = isDark
+    }
+
+    fun emitThemeChanged(isDark: Boolean = latestIsDark) {
+        latestIsDark = isDark
+        dispatchEventToJs(
+            "themeChanged",
+            JSONObject()
+                .put("color_scheme", if (isDark) "dark" else "light")
+                .put("theme_params", defaultTheme.toJson())
+        )
+    }
+
     fun emitViewportChanged(heightPx: Int, isStable: Boolean = true) {
+        latestViewportHeightPx = heightPx
         dispatchEventToJs(
             "viewportChanged",
             JSONObject().apply {
@@ -247,6 +282,8 @@ class MiniAppRuntimeController(
     }
 
     fun emitSafeAreas(safe: MiniAppSafeAreaInset, contentSafe: MiniAppSafeAreaInset) {
+        latestSafeArea = safe
+        latestContentSafeArea = contentSafe
         dispatchEventToJs("safeAreaChanged", safe.toJson())
         dispatchEventToJs("contentSafeAreaChanged", contentSafe.toJson())
     }
@@ -341,11 +378,29 @@ class MiniAppRuntimeController(
         return runCatching { Color(android.graphics.Color.parseColor(raw.trim())) }.getOrDefault(fallback)
     }
 
+    private fun createTelegramProxyInterface(): Any = object {
+        @JavascriptInterface
+        fun postEvent(eventType: String, eventData: String?) {
+            val json = eventData?.takeIf { it.isNotBlank() }?.let {
+                runCatching { JSONObject(it) }.getOrNull()
+            } ?: JSONObject()
+            mainHandler.post {
+                if (isEventAllowedForCurrentPage(eventType)) {
+                    handlePostEvent(eventType, json)
+                }
+            }
+        }
+    }
+
     private fun createJsInterface(): Any = object {
         @JavascriptInterface
         fun postEvent(eventType: String, payloadJson: String) {
             val json = runCatching { JSONObject(payloadJson) }.getOrElse { JSONObject() }
-            mainHandler.post { handlePostEvent(eventType, json) }
+            mainHandler.post {
+                if (isEventAllowedForCurrentPage(eventType)) {
+                    handlePostEvent(eventType, json)
+                }
+            }
         }
 
         @JavascriptInterface
@@ -356,6 +411,7 @@ class MiniAppRuntimeController(
         @JavascriptInterface
         fun sendData(data: String) {
             mainHandler.post {
+                if (!isOriginAllowed(webView?.url)) return@post
                 onSendData(data)
                 Toast.makeText(context, "Данные отправлены боту", Toast.LENGTH_SHORT).show()
             }
@@ -401,10 +457,16 @@ class MiniAppRuntimeController(
                     onGameScore(game, score.toInt())
                 }
             }
-            "web_app_ready" -> isReady = true
+            "web_app_ready", "iframe_ready" -> isReady = true
+            "web_app_request_theme" -> emitThemeChanged()
+            "web_app_request_viewport" -> emitViewportChanged(latestViewportHeightPx, isStable = true)
+            "web_app_request_safe_area" -> dispatchEventToJs("safeAreaChanged", latestSafeArea.toJson())
+            "web_app_request_content_safe_area" -> dispatchEventToJs("contentSafeAreaChanged", latestContentSafeArea.toJson())
             "web_app_expand" -> {
                 if (launchMode == MiniAppLaunchMode.COMPACT) {
                     launchMode = MiniAppLaunchMode.FULLSIZE
+                } else {
+                    emitViewportChanged(latestViewportHeightPx, isStable = true)
                 }
             }
             "web_app_close" -> onClose()
@@ -426,38 +488,58 @@ class MiniAppRuntimeController(
                 isVerticalSwipesEnabled = data.optBoolean("allow_vertical_swipe", true)
             }
             "web_app_set_header_color" -> {
-                val color = data.optString("color")
-                if (MiniAppThemeParams.isValidHex(color)) headerColorHex = color
+                resolveThemeColorInput(data)?.let { headerColorHex = it }
             }
             "web_app_set_background_color" -> {
-                val color = data.optString("color")
-                if (MiniAppThemeParams.isValidHex(color)) backgroundColorHex = color
+                resolveThemeColorInput(data)?.let { backgroundColorHex = it }
             }
             "web_app_set_bottom_bar_color" -> {
-                val color = data.optString("color")
-                if (MiniAppThemeParams.isValidHex(color)) bottomBarColorHex = color
+                resolveThemeColorInput(data)?.let { bottomBarColorHex = it }
             }
             "web_app_setup_main_button" -> {
+                val newText = if (data.has("text") && !data.isNull("text")) data.optString("text", mainButton.text) else mainButton.text
+                val newColor = if (data.has("color") && !data.isNull("color")) {
+                    data.optString("color").takeIf { MiniAppThemeParams.isValidHex(it) }
+                } else {
+                    mainButton.colorHex
+                }
+                val newTextColor = if (data.has("text_color") && !data.isNull("text_color")) {
+                    data.optString("text_color").takeIf { MiniAppThemeParams.isValidHex(it) }
+                } else {
+                    mainButton.textColorHex
+                }
                 mainButton = mainButton.copy(
                     isVisible = data.optBoolean("is_visible", mainButton.isVisible),
                     isActive = data.optBoolean("is_active", mainButton.isActive),
                     isProgressVisible = data.optBoolean("is_progress_visible", mainButton.isProgressVisible),
-                    text = data.optString("text", mainButton.text),
-                    colorHex = data.optString("color").takeIf { MiniAppThemeParams.isValidHex(it) },
-                    textColorHex = data.optString("text_color").takeIf { MiniAppThemeParams.isValidHex(it) },
+                    text = newText,
+                    colorHex = newColor,
+                    textColorHex = newTextColor,
                     hasShineEffect = data.optBoolean("has_shine_effect", mainButton.hasShineEffect)
                 )
             }
             "web_app_setup_secondary_button" -> {
+                val newText = if (data.has("text") && !data.isNull("text")) data.optString("text", secondaryButton.text) else secondaryButton.text
+                val newColor = if (data.has("color") && !data.isNull("color")) {
+                    data.optString("color").takeIf { MiniAppThemeParams.isValidHex(it) }
+                } else {
+                    secondaryButton.colorHex
+                }
+                val newTextColor = if (data.has("text_color") && !data.isNull("text_color")) {
+                    data.optString("text_color").takeIf { MiniAppThemeParams.isValidHex(it) }
+                } else {
+                    secondaryButton.textColorHex
+                }
+                val newPosition = if (data.has("position") && !data.isNull("position")) data.optString("position", secondaryButton.position) else secondaryButton.position
                 secondaryButton = secondaryButton.copy(
                     isVisible = data.optBoolean("is_visible", secondaryButton.isVisible),
                     isActive = data.optBoolean("is_active", secondaryButton.isActive),
                     isProgressVisible = data.optBoolean("is_progress_visible", secondaryButton.isProgressVisible),
-                    text = data.optString("text", secondaryButton.text),
-                    colorHex = data.optString("color").takeIf { MiniAppThemeParams.isValidHex(it) },
-                    textColorHex = data.optString("text_color").takeIf { MiniAppThemeParams.isValidHex(it) },
+                    text = newText,
+                    colorHex = newColor,
+                    textColorHex = newTextColor,
                     hasShineEffect = data.optBoolean("has_shine_effect", secondaryButton.hasShineEffect),
-                    position = data.optString("position", secondaryButton.position)
+                    position = newPosition
                 )
             }
             "web_app_setup_back_button" -> {
@@ -682,6 +764,19 @@ class MiniAppRuntimeController(
         dispatchEventToJs("customMethodInvoked", response)
     }
 
+    private fun resolveThemeColorInput(data: JSONObject): String? {
+        val rawColor = data.optString("color").trim()
+        val rawKey = data.optString("color_key").trim()
+        val candidate = rawColor.ifBlank { rawKey }
+        return when (candidate) {
+            "bg_color" -> defaultTheme.bgColor
+            "secondary_bg_color" -> defaultTheme.secondaryBgColor
+            "header_bg_color" -> defaultTheme.headerBgColor
+            "bottom_bar_bg_color" -> defaultTheme.bottomBarBgColor
+            else -> candidate.takeIf { MiniAppThemeParams.isValidHex(it) }
+        }
+    }
+
     private fun openExternalUrl(raw: String) {
         val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return
         if (uri.scheme !in setOf("https", "http")) return
@@ -690,6 +785,31 @@ class MiniAppRuntimeController(
 
     private companion object {
         const val BRIDGE_READY = "kuotex_bridge_ready"
+        val SAFE_UI_ONLY_EVENTS = setOf(
+            "web_app_ready",
+            "iframe_ready",
+            "web_app_expand",
+            "web_app_close",
+            "web_app_request_fullscreen",
+            "web_app_exit_fullscreen",
+            "web_app_request_theme",
+            "web_app_request_viewport",
+            "web_app_request_safe_area",
+            "web_app_request_content_safe_area",
+            "web_app_set_header_color",
+            "web_app_set_background_color",
+            "web_app_set_bottom_bar_color",
+            "web_app_setup_main_button",
+            "web_app_setup_secondary_button",
+            "web_app_setup_back_button",
+            "web_app_setup_settings_button",
+            "web_app_setup_closing_behavior",
+            "web_app_setup_swipe_behavior",
+            "web_app_toggle_orientation_lock",
+            "web_app_trigger_haptic_feedback",
+            "web_app_open_link",
+            "web_app_open_tg_link"
+        )
 
         fun buildAllowedOrigins(
             allowedPageUrl: String,

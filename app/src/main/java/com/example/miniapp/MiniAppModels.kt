@@ -196,6 +196,17 @@ object MiniAppInitDataBuilder {
             val uri = Uri.parse(url)
             uri.getQueryParameter("startapp")
                 ?: uri.getQueryParameter("tgWebAppStartParam")
+                ?: uri.fragment?.let { frag ->
+                    val queryPart = frag.substringAfter('?', frag)
+                    queryPart.split('&')
+                        .mapNotNull { part ->
+                            val idx = part.indexOf('=')
+                            if (idx <= 0) null
+                            else part.substring(0, idx) to Uri.decode(part.substring(idx + 1))
+                        }
+                        .firstOrNull { (k, _) -> k == "startapp" || k == "tgWebAppStartParam" }
+                        ?.second
+                }
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
@@ -215,13 +226,14 @@ object MiniAppInitDataBuilder {
         val firstName = nameParts.firstOrNull().orEmpty().ifBlank { "User" }
         val lastName = nameParts.getOrNull(1).orEmpty()
         val username = account?.username?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+        val languageCode = java.util.Locale.getDefault().language.takeIf { it.isNotBlank() } ?: "ru"
 
         val userJson = JSONObject().apply {
             put("id", numericUserId)
             put("first_name", firstName)
             if (lastName.isNotBlank()) put("last_name", lastName)
             if (username != null) put("username", username)
-            put("language_code", "ru")
+            put("language_code", languageCode)
             put("is_premium", account?.customStatus?.isNotBlank() == true)
             put("allows_write_to_pm", true)
             account?.profilePicUrl?.takeIf { it.isNotBlank() }?.let { put("photo_url", it) }
@@ -248,9 +260,9 @@ object MiniAppInitDataBuilder {
         val encodedQuery = buildString {
             params.forEach { (k, v) ->
                 if (isNotEmpty()) append("&")
-                append(URLEncoder.encode(k, "UTF-8"))
+                append(encodeUriComponent(k))
                 append("=")
-                append(URLEncoder.encode(v, "UTF-8"))
+                append(encodeUriComponent(v))
             }
             append("&hash=")
             append(hash)
@@ -282,6 +294,48 @@ object MiniAppInitDataBuilder {
             initDataUnsafeJson = unsafeJson,
             startParam = startParam
         )
+    }
+
+    fun buildLaunchUrlWithFragment(
+        baseUrl: String,
+        initBundle: MiniAppInitBundle,
+        themeParams: MiniAppThemeParams,
+        version: String = "8.0",
+        platform: String = "android",
+        includeInitData: Boolean = true
+    ): String {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isBlank() || trimmed.startsWith("internal://", ignoreCase = true)) {
+            return trimmed
+        }
+        val hashIdx = trimmed.indexOf('#')
+        val existingFragment = if (hashIdx >= 0) trimmed.substring(hashIdx + 1) else ""
+        if (existingFragment.contains("tgWebAppData=") || existingFragment.contains("tgWebAppVersion=")) {
+            return trimmed
+        }
+        val tgParams = buildString {
+            append("tgWebAppData=")
+            append(if (includeInitData) encodeUriComponent(initBundle.rawInitData) else "")
+            append("&tgWebAppVersion=")
+            append(encodeUriComponent(version))
+            append("&tgWebAppPlatform=")
+            append(encodeUriComponent(platform))
+            append("&tgWebAppThemeParams=")
+            append(encodeUriComponent(themeParams.toJson().toString()))
+        }
+        if (hashIdx < 0) {
+            return "$trimmed#$tgParams"
+        }
+        val baseWithoutFragment = trimmed.substring(0, hashIdx)
+        return when {
+            existingFragment.isEmpty() -> "$baseWithoutFragment#$tgParams"
+            existingFragment.contains('=') || existingFragment.contains('?') -> "$trimmed&$tgParams"
+            else -> "$trimmed?$tgParams"
+        }
+    }
+
+    private fun encodeUriComponent(value: String): String {
+        return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }
 
     private fun computeNumericId(seed: String): Long {

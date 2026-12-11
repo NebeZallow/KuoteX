@@ -136,24 +136,34 @@ internal fun MiniAppLaunchOverlay(
                     .background(fullscreenHeaderColor)
             )
         }
-        if (splashIconUri == null) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = accentColor.copy(alpha = 0.16f),
-                modifier = Modifier.size(72.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(fallbackIcon, contentDescription = null, tint = accentColor, modifier = Modifier.size(36.dp))
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            if (splashIconUri == null) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(fallbackIcon, contentDescription = null, tint = accentColor, modifier = Modifier.size(36.dp))
+                    }
                 }
+            } else {
+                AsyncImage(
+                    model = splashIconUri,
+                    contentDescription = null,
+                    placeholder = fallbackIcon,
+                    error = fallbackIcon,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(84.dp)
+                )
             }
-        } else {
-            AsyncImage(
-                model = splashIconUri,
-                contentDescription = null,
-                placeholder = fallbackIcon,
-                error = fallbackIcon,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(84.dp)
+            CircularProgressIndicator(
+                color = accentColor.copy(alpha = 0.85f),
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(22.dp)
             )
         }
     }
