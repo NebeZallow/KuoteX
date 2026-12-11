@@ -76,7 +76,10 @@ fun BfBotDashboardScreen(
     var showToken by remember(bot.id) { mutableStateOf(false) }
     var showRevokeDialog by remember { mutableStateOf(false) }
     var deleteStep by remember { mutableIntStateOf(0) }
-    val ext = bot.readExtendedConfig()
+    val botsVersion by BotRegistry.botsVersion.collectAsStateWithLifecycle()
+    val ext = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.readExtendedConfig() }
+    val inlineEnabled = remember(bot.id, botsVersion) { bot.isInlineEnabled }
+    val gamesCount = remember(bot.id, botsVersion) { bot.games.size }
     val serverlessState by ServerlessWaitlistManager.state.collectAsStateWithLifecycle()
     val serverlessEntry = remember(bot.id, serverlessState) { serverlessState.entryFor(bot.id) }
     val isServerlessWaitlist = ext.serverlessConfig.waitlistRegistered || serverlessEntry != null
@@ -244,7 +247,8 @@ fun BfBotDashboardScreen(
                         Icons.Filled.SportsEsports,
                         Color(0xFFA78BFA),
                         "Games",
-                        trailingText = "${bot.games.size}",
+                        subtitle = if (inlineEnabled) "HTML5-игры • Inline Mode On" else "Включите Inline Mode для игр",
+                        trailingText = "$gamesCount",
                         onClick = { onNavigate(BfRoute.Games(bot.id)) }
                     )
                 }

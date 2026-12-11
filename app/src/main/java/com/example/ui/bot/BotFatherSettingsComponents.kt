@@ -380,7 +380,9 @@ fun BfCircularCheckmark(checked: Boolean) {
 fun BfSettingsInfoDialog(
     title: String,
     body: String,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -408,7 +410,17 @@ fun BfSettingsInfoDialog(
             ) {
                 Text("Понятно", color = BfSettingLinkBlue)
             }
-        }
+        },
+        dismissButton = if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+            {
+                TextButton(
+                    onClick = onSecondaryAction,
+                    modifier = Modifier.testTag("bf_settings_info_secondary")
+                ) {
+                    Text(secondaryActionLabel, color = BfPalette.TextPrimary)
+                }
+            }
+        } else null
     )
 }
 

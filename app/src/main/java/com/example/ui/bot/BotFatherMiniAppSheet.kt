@@ -454,7 +454,11 @@ fun BotFatherMiniAppSheet(
                                 is BfRoute.Games -> {
                                     val bot = customBots.find { it.id.equals(route.botId, ignoreCase = true) }
                                     if (bot != null) {
-                                        BfGamesScreen(bot = bot, onOpenGame = { navigateTo(BfRoute.GameEditor(bot.id, it)) })
+                                        BfGamesScreen(
+                                            bot = bot,
+                                            onOpenGame = { navigateTo(BfRoute.GameEditor(bot.id, it)) },
+                                            onOpenInlineSettings = { navigateTo(BfRoute.InlineModeSettings(bot.id)) }
+                                        )
                                     }
                                 }
 

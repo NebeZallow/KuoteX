@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.botapi.BotExtendedConfig
 import com.example.ui.botapi.BotInlineMenuButton
 import com.example.ui.botapi.BotRegistry
@@ -71,9 +72,12 @@ private val inlineFeedbackOptions = listOf(
 @Composable
 fun BfInlineModeSettingsScreen(bot: CustomBot) {
     val context = LocalContext.current
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    val primaryUsername = remember(bot.id, bot.extendedConfigJson) { bot.getPrimaryUsername() }
-    var placeholder by remember(bot.id, bot.inlinePlaceholder) { mutableStateOf(bot.inlinePlaceholder.orEmpty()) }
+    val botsVersion by BotRegistry.botsVersion.collectAsStateWithLifecycle()
+    val ext = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.readExtendedConfig() }
+    val primaryUsername = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.getPrimaryUsername() }
+    val inlineEnabled = remember(bot.id, botsVersion) { bot.isInlineEnabled }
+    val inlineGeoEnabled = remember(bot.id, botsVersion) { bot.isInlineGeoEnabled }
+    var placeholder by remember(bot.id, botsVersion, bot.inlinePlaceholder) { mutableStateOf(bot.inlinePlaceholder.orEmpty()) }
     var showFeedbackMenu by remember { mutableStateOf(false) }
     var infoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var editingButton by remember { mutableStateOf<BotInlineMenuButton?>(null) }
@@ -85,7 +89,7 @@ fun BfInlineModeSettingsScreen(bot: CustomBot) {
         }
     }
 
-    val currentFeedbackLabel = remember(ext.inlineFeedbackProbability, bot.inlineFeedbackPercent) {
+    val currentFeedbackLabel = remember(botsVersion, ext.inlineFeedbackProbability, bot.inlineFeedbackPercent) {
         bot.effectiveInlineFeedbackLabel()
     }
 
@@ -123,7 +127,7 @@ fun BfInlineModeSettingsScreen(bot: CustomBot) {
             BfCard {
                 BfSettingsSwitchRow(
                     title = "Inline Mode",
-                    checked = bot.isInlineEnabled,
+                    checked = inlineEnabled,
                     onCheckedChange = { enabled ->
                         BotRegistry.updateCustomBot(bot.id) { it.isInlineEnabled = enabled }
                     },
@@ -185,7 +189,7 @@ fun BfInlineModeSettingsScreen(bot: CustomBot) {
                 BfCard {
                     BfSettingsSwitchRow(
                         title = "Inline Location Data",
-                        checked = bot.isInlineGeoEnabled,
+                        checked = inlineGeoEnabled,
                         onCheckedChange = { enabled ->
                             BotRegistry.updateCustomBot(bot.id) { it.isInlineGeoEnabled = enabled }
                         },

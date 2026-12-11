@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.Contact
 import com.example.ui.botapi.BotAdminRightsCatalog
 import com.example.ui.botapi.BotExtendedConfig
@@ -67,10 +68,14 @@ fun BfBotSettingsScreen(
     ownerUsername: String? = null,
     onOpenInlineSettings: () -> Unit
 ) {
-    val ext = remember(bot.id, bot.extendedConfigJson) { bot.readExtendedConfig() }
-    val primaryUsername = remember(bot.id, bot.extendedConfigJson) { bot.getPrimaryUsername() }
-    val groupRights = remember(bot.id, bot.extendedConfigJson) { bot.normalizedGroupAdminRights() }
-    val channelRights = remember(bot.id, bot.extendedConfigJson) { bot.normalizedChannelAdminRights() }
+    val botsVersion by BotRegistry.botsVersion.collectAsStateWithLifecycle()
+    val ext = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.readExtendedConfig() }
+    val primaryUsername = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.getPrimaryUsername() }
+    val groupRights = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.normalizedGroupAdminRights() }
+    val channelRights = remember(bot.id, botsVersion, bot.extendedConfigJson) { bot.normalizedChannelAdminRights() }
+    val inlineEnabled = remember(bot.id, botsVersion) { bot.isInlineEnabled }
+    val allowGroupsEnabled = remember(bot.id, botsVersion) { bot.allowGroups }
+    val groupPrivacyEnabled = remember(bot.id, botsVersion) { bot.privacyModeEnabled }
 
     var expandGroupRights by remember { mutableStateOf(false) }
     var expandChannelRights by remember { mutableStateOf(false) }
@@ -78,7 +83,7 @@ fun BfBotSettingsScreen(
     var showAllowedUsersSheet by remember { mutableStateOf(false) }
     var infoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var errorBannerText by remember { mutableStateOf<String?>(null) }
-    var privacyUrl by remember(bot.id, bot.privacyPolicyUrl) { mutableStateOf(bot.privacyPolicyUrl.orEmpty()) }
+    var privacyUrl by remember(bot.id, botsVersion, bot.privacyPolicyUrl) { mutableStateOf(bot.privacyPolicyUrl.orEmpty()) }
 
     LaunchedEffect(errorBannerText) {
         if (errorBannerText != null) {
@@ -141,7 +146,7 @@ fun BfBotSettingsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = if (bot.isInlineEnabled) "On" else "Off",
+                                text = if (inlineEnabled) "On" else "Off",
                                 color = BfPalette.TextSecondary,
                                 fontSize = 15.sp
                             )
@@ -418,7 +423,7 @@ fun BfBotSettingsScreen(
                         BfSettingsSwitchRow(
                             title = "Allow Groups",
                             subtitle = "Enable bots in groups for tasks like posting announcements or celebrating birthdays.",
-                            checked = bot.allowGroups,
+                            checked = allowGroupsEnabled,
                             onCheckedChange = { enabled ->
                                 BotRegistry.updateCustomBot(bot.id) { it.allowGroups = enabled }
                             },
@@ -428,7 +433,7 @@ fun BfBotSettingsScreen(
                         BfSettingsSwitchRow(
                             title = "Group Privacy",
                             subtitle = "Receive only messages that mention or reply to your bot, or contain /commands.",
-                            checked = bot.privacyModeEnabled,
+                            checked = groupPrivacyEnabled,
                             onCheckedChange = { enabled ->
                                 BotRegistry.updateCustomBot(bot.id) { it.privacyModeEnabled = enabled }
                             },
