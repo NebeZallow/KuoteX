@@ -419,6 +419,21 @@ fun ChatScreen(
     var mediaPanelInitialTab by remember { mutableStateOf(MediaPanelTab.EMOJI) }
     var isSilentBroadcast by remember { mutableStateOf(false) }
     val composerFocusRequester = remember { FocusRequester() }
+    var isComposerFocused by remember { mutableStateOf(false) }
+    val composerDensity = androidx.compose.ui.platform.LocalDensity.current
+    val isImeOpen = WindowInsets.ime.getBottom(composerDensity) > 0
+    var hadImeOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isImeOpen) {
+        if (isImeOpen) {
+            hadImeOpen = true
+        } else if (hadImeOpen) {
+            hadImeOpen = false
+            if (isComposerFocused) {
+                focusManager.clearFocus()
+                isComposerFocused = false
+            }
+        }
+    }
     val largeEmojiEnabled by MediaExpressionManager.largeEmojiEnabled.collectAsStateWithLifecycle()
     val quickReactionEmoji by MediaExpressionManager.quickReaction.collectAsStateWithLifecycle()
     val emojiHintMode by MediaExpressionManager.emojiHintMode.collectAsStateWithLifecycle()
@@ -1470,6 +1485,8 @@ fun ChatScreen(
                         }
                     }
                 } else {
+                val isBotAwaitingStart = (chat.isBot || chatId.equals("botfather", ignoreCase = true)) &&
+                    filteredMessages.isEmpty() && !isSearchMode
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1478,6 +1495,57 @@ fun ChatScreen(
                             else Modifier
                         )
                 ) {
+                    if (isBotAwaitingStart) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                onClick = {
+                                    viewModel.sendMessage(
+                                        chatId = chatId,
+                                        senderId = activeAccount?.id ?: "",
+                                        text = "/start",
+                                        audioPath = null,
+                                        expiresIn = expiresIn
+                                    )
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = Color.Transparent,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .testTag("bot_empty_start_button")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 210.dp)
+                                        .height(48.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color(0xFF6DA6FC),
+                                                    Color(0xFF3E88F7)
+                                                )
+                                            )
+                                        )
+                                        .padding(horizontal = 32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Запустить бота",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                     val inlineSoundsQuery = remember(inputText) {
                         extractInlineSoundsQuery(inputText)
                     }
@@ -2053,21 +2121,40 @@ fun ChatScreen(
                                     }
                                 }
 
-                                // Bottom Composer Row inside the SAME Capsule
+                                // Bottom Composer Row inside the SAME Capsule (adaptive to focus, IME & typing)
+                                val isComposerCompact = isComposerFocused || isImeOpen || inputText.isNotEmpty() || showMediaPanel
+                                val showExpandedBotLabel = !isComposerCompact
+                                val isTypingText = inputText.isNotEmpty()
+                                val leftButtonHorizPad by animateDpAsState(
+                                    targetValue = if (showExpandedBotLabel) (if (isCompactWidth) 12.dp else 14.dp) else 0.dp,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "leftMiniAppBtnHorizPad"
+                                )
+                                val botMenuHorizPad by animateDpAsState(
+                                    targetValue = if (showExpandedBotLabel) 10.dp else 8.dp,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "botMenuBtnHorizPad"
+                                )
+
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .padding(
                                             start = if (showLeftMiniAppButton) 4.dp else if (isCompactWidth) 6.dp else 8.dp,
-                                            end = if (isCompactWidth) 6.dp else 8.dp,
+                                            end = if (isCompactWidth) 5.dp else 6.dp,
                                             top = 4.dp,
                                             bottom = 4.dp
                                         ),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.Bottom
                                 ) {
                                     if ((chat.isChannel || chat.isGroup) && availableSendAsIdentities.isNotEmpty() && activeSendAsIdentity != null) {
-                                        Box(modifier = Modifier.padding(end = 4.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .height(actionCircleSize)
+                                                .padding(end = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             com.example.ui.group.SendAsAvatarButton(
                                                 identity = activeSendAsIdentity,
                                                 avatarSize = avatarSize,
@@ -2096,7 +2183,9 @@ fun ChatScreen(
                                                 isVideoRecording = false
                                                 recordingSeconds = 0
                                             },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = actionCircleSize)
                                         )
                                     } else {
                                         if (showLeftMiniAppButton) {
@@ -2114,32 +2203,46 @@ fun ChatScreen(
                                                 shape = RoundedCornerShape(actionCircleSize / 2),
                                                 color = Color(0xFF3E88F7),
                                                 modifier = Modifier
+                                                    .defaultMinSize(minWidth = actionCircleSize)
                                                     .height(actionCircleSize)
                                                     .testTag("bot_left_miniapp_open_button")
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(
-                                                        horizontal = if (isCompactWidth) 11.dp else 13.dp
-                                                    ),
-                                                    verticalAlignment = Alignment.CenterVertically
+                                                    modifier = Modifier.padding(horizontal = leftButtonHorizPad),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.Center
                                                 ) {
                                                     com.example.ui.bot.MiniAppSquareOutlineIcon(
                                                         tint = Color.White,
-                                                        size = if (isCompactWidth) 16.dp else 17.dp
+                                                        size = if (isCompactWidth) 17.dp else 18.dp
                                                     )
-                                                    Spacer(modifier = Modifier.width(5.dp))
-                                                    Text(
-                                                        text = if (isBotFatherChat) {
-                                                            "Open"
-                                                        } else {
-                                                            miniAppMenuButton?.title ?: "Open"
-                                                        },
-                                                        color = Color.White,
-                                                        fontSize = if (isCompactWidth) 13.5.sp else 14.sp,
-                                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    AnimatedVisibility(
+                                                        visible = showExpandedBotLabel,
+                                                        enter = expandHorizontally(
+                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                            expandFrom = Alignment.Start
+                                                        ) + fadeIn(animationSpec = tween(180)),
+                                                        exit = shrinkHorizontally(
+                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                            shrinkTowards = Alignment.Start
+                                                        ) + fadeOut(animationSpec = tween(130))
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Spacer(modifier = Modifier.width(5.dp))
+                                                            Text(
+                                                                text = if (isBotFatherChat) {
+                                                                    "Open"
+                                                                } else {
+                                                                    miniAppMenuButton?.title ?: "Open"
+                                                                },
+                                                                color = Color.White,
+                                                                fontSize = if (isCompactWidth) 13.5.sp else 14.sp,
+                                                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                             Spacer(modifier = Modifier.width(2.dp))
@@ -2160,7 +2263,7 @@ fun ChatScreen(
                                                 }
                                             },
                                             modifier = Modifier
-                                                .size(pillIconSize)
+                                                .size(width = pillIconSize, height = actionCircleSize)
                                                 .testTag("toggle_media_panel_button")
                                         ) {
                                             Icon(
@@ -2184,7 +2287,8 @@ fun ChatScreen(
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .padding(horizontal = if (isCompactWidth) 4.dp else 6.dp, vertical = 6.dp),
+                                                .heightIn(min = actionCircleSize)
+                                                .padding(horizontal = if (isCompactWidth) 4.dp else 6.dp, vertical = 8.dp),
                                             contentAlignment = Alignment.CenterStart
                                         ) {
                                             if (inputText.isEmpty()) {
@@ -2232,11 +2336,12 @@ fun ChatScreen(
                                                 ),
                                                 visualTransformation = inlinePlaceholderTransform,
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                                maxLines = 5,
+                                                maxLines = 6,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .focusRequester(composerFocusRequester)
                                                     .onFocusChanged { focusState ->
+                                                        isComposerFocused = focusState.isFocused
                                                         if (focusState.isFocused && showMediaPanel) {
                                                             showMediaPanel = false
                                                         }
@@ -2258,7 +2363,7 @@ fun ChatScreen(
                                                         android.widget.Toast.LENGTH_SHORT
                                                     ).show()
                                                 },
-                                                modifier = Modifier.size(pillIconSize)
+                                                modifier = Modifier.size(width = pillIconSize, height = actionCircleSize)
                                             ) {
                                                 Icon(
                                                     imageVector = if (isSilentBroadcast) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
@@ -2267,31 +2372,41 @@ fun ChatScreen(
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
-                                        } else if (showGiftIconInComposer && !chat.isGroup && !chat.isBot && chatId != "saved_messages") {
-                                            IconButton(
-                                                onClick = {
-                                                    focusManager.clearFocus()
-                                                    keyboardController?.hide()
-                                                    navController.navigateSafe(AppDestinations.giftsMarketplace(chat.id, chat.title))
-                                                },
-                                                modifier = Modifier
-                                                    .size(pillIconSize)
-                                                    .testTag("composer_gift_button")
+                                        } else {
+                                            AnimatedVisibility(
+                                                visible = showGiftIconInComposer && !chat.isGroup && !chat.isBot && chatId != "saved_messages" && !isTypingText,
+                                                enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(tween(150)),
+                                                exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut(tween(120))
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.CardGiftcard,
-                                                    contentDescription = "Отправить подарок",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        focusManager.clearFocus()
+                                                        keyboardController?.hide()
+                                                        navController.navigateSafe(AppDestinations.giftsMarketplace(chat.id, chat.title))
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(width = pillIconSize, height = actionCircleSize)
+                                                        .testTag("composer_gift_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.CardGiftcard,
+                                                        contentDescription = "Отправить подарок",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
                                             }
                                         }
 
-                                        if (inlineSoundsQuery != null) {
+                                        AnimatedVisibility(
+                                            visible = inlineSoundsQuery != null,
+                                            enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(tween(150)),
+                                            exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut(tween(120))
+                                        ) {
                                             IconButton(
                                                 onClick = { inputText = "" },
                                                 modifier = Modifier
-                                                    .size(pillIconSize)
+                                                    .size(width = pillIconSize, height = actionCircleSize)
                                                     .testTag("inline_sounds_clear_button")
                                             ) {
                                                 Icon(
@@ -2311,7 +2426,7 @@ fun ChatScreen(
                                                 showTelegramAttachmentSheet = true
                                             },
                                             modifier = Modifier
-                                                .size(pillIconSize)
+                                                .size(width = pillIconSize, height = actionCircleSize)
                                                 .testTag("composer_attach_button")
                                         ) {
                                             Icon(
@@ -2324,82 +2439,96 @@ fun ChatScreen(
 
                                         if (chat.isBot && !chatId.equals("botfather", ignoreCase = true) && leftMiniAppUrl == null) {
                                             var showBotMenu by remember { mutableStateOf(false) }
-                                            Surface(
-                                                onClick = { showBotMenu = true },
-                                                shape = RoundedCornerShape(18.dp),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                                modifier = Modifier
-                                                    .heightIn(min = 34.dp)
-                                                    .padding(end = 2.dp)
-                                                    .testTag("bot_menu_pill_button")
+                                            Box(
+                                                modifier = Modifier.height(actionCircleSize),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
+                                                Surface(
+                                                    onClick = { showBotMenu = true },
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                                    modifier = Modifier
+                                                        .height(34.dp)
+                                                        .padding(end = 2.dp)
+                                                        .testTag("bot_menu_pill_button")
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Menu,
-                                                        contentDescription = "Меню бота",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text(
-                                                        text = "Меню",
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                        maxLines = 1
-                                                    )
-                                                }
-                                            }
-                                            if (showBotMenu) {
-                                                val menuCommands = remember(chatId, chat.isGroup, isChannelOrGroupAdmin, botsRegistryVersion) {
-                                                    val configured = currentCustomBot?.getEffectiveCommandsForChat(
-                                                        isGroup = chat.isGroup,
-                                                        isAdmin = isChannelOrGroupAdmin
-                                                    )?.map { com.example.ui.botapi.BotCommand(it.command, it.description) }
-                                                    when {
-                                                        !configured.isNullOrEmpty() -> configured
-                                                        !currentBotObj?.commands.isNullOrEmpty() -> currentBotObj!!.commands
-                                                        else -> listOf(
-                                                            com.example.ui.botapi.BotCommand("/start", "Start bot"),
-                                                            com.example.ui.botapi.BotCommand("/help", "Help")
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = botMenuHorizPad),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Menu,
+                                                            contentDescription = "Меню бота",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(16.dp)
                                                         )
-                                                    }.distinctBy {
-                                                        "/" + it.command.removePrefix("/").lowercase()
+                                                        AnimatedVisibility(
+                                                            visible = showExpandedBotLabel,
+                                                            enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn(tween(150)),
+                                                            exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + fadeOut(tween(120))
+                                                        ) {
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Spacer(Modifier.width(4.dp))
+                                                                Text(
+                                                                    text = "Меню",
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                                    maxLines = 1
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
-                                                DropdownMenu(
-                                                    expanded = showBotMenu,
-                                                    onDismissRequest = { showBotMenu = false }
-                                                ) {
-                                                    menuCommands.forEach { cmd ->
-                                                        val formattedCmd = "/" + cmd.command.removePrefix("/")
-                                                        DropdownMenuItem(
-                                                            text = {
-                                                                Column {
-                                                                    Text(
-                                                                        text = formattedCmd,
-                                                                        color = MaterialTheme.colorScheme.primary,
-                                                                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                                        fontSize = 14.sp
-                                                                    )
-                                                                    Text(
-                                                                        text = cmd.description,
-                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                        fontSize = 12.sp,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis
-                                                                    )
+                                                if (showBotMenu) {
+                                                    val menuCommands = remember(chatId, chat.isGroup, isChannelOrGroupAdmin, botsRegistryVersion) {
+                                                        val configured = currentCustomBot?.getEffectiveCommandsForChat(
+                                                            isGroup = chat.isGroup,
+                                                            isAdmin = isChannelOrGroupAdmin
+                                                        )?.map { com.example.ui.botapi.BotCommand(it.command, it.description) }
+                                                        when {
+                                                            !configured.isNullOrEmpty() -> configured
+                                                            !currentBotObj?.commands.isNullOrEmpty() -> currentBotObj!!.commands
+                                                            else -> listOf(
+                                                                com.example.ui.botapi.BotCommand("/start", "Start bot"),
+                                                                com.example.ui.botapi.BotCommand("/help", "Help")
+                                                            )
+                                                        }.distinctBy {
+                                                            "/" + it.command.removePrefix("/").lowercase()
+                                                        }
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = showBotMenu,
+                                                        onDismissRequest = { showBotMenu = false }
+                                                    ) {
+                                                        menuCommands.forEach { cmd ->
+                                                            val formattedCmd = "/" + cmd.command.removePrefix("/")
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Column {
+                                                                        Text(
+                                                                            text = formattedCmd,
+                                                                            color = MaterialTheme.colorScheme.primary,
+                                                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                                            fontSize = 14.sp
+                                                                        )
+                                                                        Text(
+                                                                            text = cmd.description,
+                                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                            fontSize = 12.sp,
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                    }
+                                                                },
+                                                                onClick = {
+                                                                    showBotMenu = false
+                                                                    viewModel.sendMessage(chatId, activeAccount?.id ?: "", formattedCmd, null, expiresIn)
                                                                 }
-                                                            },
-                                                            onClick = {
-                                                                showBotMenu = false
-                                                                viewModel.sendMessage(chatId, activeAccount?.id ?: "", formattedCmd, null, expiresIn)
-                                                            }
-                                                        )
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2409,46 +2538,157 @@ fun ChatScreen(
                                     Spacer(modifier = Modifier.width(4.dp))
 
                                     // Circular Send / Voice-Video Button INSIDE the unified capsule
-                                    if (inputText.isNotBlank() || currentForwardDraft != null) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .size(actionCircleSize)
-                                                .clip(CircleShape)
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        if (currentForwardDraft != null) {
-                                                            com.example.analytics.AnalyticsTracker.logChatAction(
-                                                                action = "forward_messages",
-                                                                chatId = chatId,
-                                                                metadata = mapOf("count" to currentForwardDraft.messages.size)
-                                                            )
-                                                            viewModel.forwardMessages(
-                                                                targetChatId = chatId,
-                                                                senderId = activeAccount?.id ?: "",
-                                                                messagesToForward = currentForwardDraft.messages,
-                                                                hideSender = currentForwardDraft.hideSender
-                                                            )
-                                                            viewModel.clearForwardDraft(chatId)
-                                                        }
-                                                        if (inputText.isNotBlank()) {
-                                                            com.example.analytics.AnalyticsTracker.logChatAction(
-                                                                action = "send_message",
-                                                                chatId = chatId,
-                                                                metadata = mapOf(
-                                                                    "length" to inputText.length,
-                                                                    "has_reply" to (replyingToMessage != null),
-                                                                    "is_custom_quote" to (customQuoteText != null)
+                                    AnimatedContent(
+                                        targetState = inputText.isNotBlank() || currentForwardDraft != null,
+                                        transitionSpec = {
+                                            (scaleIn(initialScale = 0.78f, animationSpec = tween(160)) + fadeIn(tween(150)))
+                                                .togetherWith(scaleOut(targetScale = 0.78f, animationSpec = tween(120)) + fadeOut(tween(110)))
+                                        },
+                                        label = "composer_primary_action_anim"
+                                    ) { showSendAction ->
+                                        if (showSendAction) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .size(actionCircleSize)
+                                                    .clip(CircleShape)
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            if (currentForwardDraft != null) {
+                                                                com.example.analytics.AnalyticsTracker.logChatAction(
+                                                                    action = "forward_messages",
+                                                                    chatId = chatId,
+                                                                    metadata = mapOf("count" to currentForwardDraft.messages.size)
                                                                 )
+                                                                viewModel.forwardMessages(
+                                                                    targetChatId = chatId,
+                                                                    senderId = activeAccount?.id ?: "",
+                                                                    messagesToForward = currentForwardDraft.messages,
+                                                                    hideSender = currentForwardDraft.hideSender
+                                                                )
+                                                                viewModel.clearForwardDraft(chatId)
+                                                            }
+                                                            if (inputText.isNotBlank()) {
+                                                                com.example.analytics.AnalyticsTracker.logChatAction(
+                                                                    action = "send_message",
+                                                                    chatId = chatId,
+                                                                    metadata = mapOf(
+                                                                        "length" to inputText.length,
+                                                                        "has_reply" to (replyingToMessage != null),
+                                                                        "is_custom_quote" to (customQuoteText != null)
+                                                                    )
+                                                                )
+                                                                viewModel.sendMessage(
+                                                                    chatId = chatId,
+                                                                    senderId = activeAccount?.id ?: "",
+                                                                    text = inputText,
+                                                                    audioPath = null,
+                                                                    expiresIn = expiresIn,
+                                                                    documentData = null,
+                                                                    replyToMessageId = replyingToMessage?.id,
+                                                                    replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                                                    sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                                                    replyAuthorName = activeReplyAuthorName,
+                                                                    replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                                                    replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                                                    replyIsFragmentQuote = activeReplyIsFragment
+                                                                )
+                                                                inputText = ""
+                                                                clearActiveReply()
+                                                            }
+                                                        },
+                                                        onClickLabel = "Отправить сообщение",
+                                                        onLongClick = {
+                                                            com.example.analytics.AnalyticsTracker.logButtonClick(
+                                                                buttonName = "schedule_message",
+                                                                module = "chat",
+                                                                metadata = mapOf("chat_id" to chatId)
                                                             )
+                                                            showScheduleDialog = true
+                                                        },
+                                                        onLongClickLabel = "Запланировать отправку сообщения"
+                                                    )
+                                                    .semantics {
+                                                        role = Role.Button
+                                                        contentDescription = "Отправить сообщение. Долгое нажатие для отложенной отправки"
+                                                    }
+                                                    .testTag("chat_send_button")
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            com.example.ui.components.TelegramRecordActionButton(
+                                                mode = inputMode,
+                                                isRecording = isVoiceRecording || isVideoRecording,
+                                                modifier = Modifier.size(actionCircleSize),
+                                                onToggleMode = {
+                                                    inputMode = if (inputMode == com.example.ui.components.ChatInputMode.VOICE) {
+                                                        com.example.ui.components.ChatInputMode.VIDEO
+                                                    } else {
+                                                        com.example.ui.components.ChatInputMode.VOICE
+                                                    }
+                                                    com.example.analytics.AnalyticsTracker.logButtonClick(
+                                                        buttonName = "switch_record_mode_${inputMode.name.lowercase()}",
+                                                        module = "chat",
+                                                        metadata = mapOf("chat_id" to chatId)
+                                                    )
+                                                },
+                                                onStartRecording = { mode ->
+                                                    if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
+                                                        isVideoRecording = true
+                                                    } else {
+                                                        isVoiceRecording = true
+                                                    }
+                                                },
+                                                onStopAndSend = { mode ->
+                                                    if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
+                                                        if (isVideoRecording) {
+                                                            val duration = recordingSeconds.coerceAtLeast(1)
+                                                            val minutes = duration / 60
+                                                            val seconds = duration % 60
+                                                            val durationStr = if (minutes > 0) String.format("%d:%02d", minutes, seconds) else String.format("0:%02d", seconds)
+                                                            val videoDocData = """{"type":"video_note","duration":"$durationStr","durationSeconds":$duration,"isRound":true,"width":480,"height":480}"""
                                                             viewModel.sendMessage(
                                                                 chatId = chatId,
                                                                 senderId = activeAccount?.id ?: "",
-                                                                text = inputText,
+                                                                text = "📹 Видеосообщение ($durationStr)",
                                                                 audioPath = null,
                                                                 expiresIn = expiresIn,
-                                                                documentData = null,
+                                                                documentData = videoDocData,
+                                                                replyToMessageId = replyingToMessage?.id,
+                                                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                                                mediaPath = "video_note_${System.currentTimeMillis()}.mp4",
+                                                                mediaType = "video_note",
+                                                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                                                replyAuthorName = activeReplyAuthorName,
+                                                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                                                replyIsFragmentQuote = activeReplyIsFragment
+                                                            )
+                                                            clearActiveReply()
+                                                        }
+                                                        isVideoRecording = false
+                                                    } else {
+                                                        if (isVoiceRecording) {
+                                                            val duration = recordingSeconds.coerceAtLeast(1)
+                                                            val minutes = duration / 60
+                                                            val seconds = duration % 60
+                                                            val durationStr = if (minutes > 0) String.format("%d:%02d", minutes, seconds) else String.format("0:%02d", seconds)
+                                                            viewModel.sendMessage(
+                                                                chatId = chatId,
+                                                                senderId = activeAccount?.id ?: "",
+                                                                text = "🎤 Голосовое сообщение ($durationStr)",
+                                                                audioPath = "voice_note_${System.currentTimeMillis()}.mp3",
+                                                                expiresIn = expiresIn,
+                                                                documentData = """{"type":"voice_note","duration":"$durationStr","durationSeconds":$duration}""",
                                                                 replyToMessageId = replyingToMessage?.id,
                                                                 replyToMessageText = customQuoteText ?: replyingToMessage?.text,
                                                                 sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
@@ -2457,121 +2697,19 @@ fun ChatScreen(
                                                                 replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
                                                                 replyIsFragmentQuote = activeReplyIsFragment
                                                             )
-                                                            inputText = ""
                                                             clearActiveReply()
                                                         }
-                                                    },
-                                                    onClickLabel = "Отправить сообщение",
-                                                    onLongClick = {
-                                                        com.example.analytics.AnalyticsTracker.logButtonClick(
-                                                            buttonName = "schedule_message",
-                                                            module = "chat",
-                                                            metadata = mapOf("chat_id" to chatId)
-                                                        )
-                                                        showScheduleDialog = true
-                                                    },
-                                                    onLongClickLabel = "Запланировать отправку сообщения"
-                                                )
-                                                .semantics {
-                                                    role = Role.Button
-                                                    contentDescription = "Отправить сообщение. Долгое нажатие для отложенной отправки"
-                                                }
-                                                .testTag("chat_send_button")
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.Send,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        com.example.ui.components.TelegramRecordActionButton(
-                                            mode = inputMode,
-                                            isRecording = isVoiceRecording || isVideoRecording,
-                                            modifier = Modifier.size(actionCircleSize),
-                                            onToggleMode = {
-                                                inputMode = if (inputMode == com.example.ui.components.ChatInputMode.VOICE) {
-                                                    com.example.ui.components.ChatInputMode.VIDEO
-                                                } else {
-                                                    com.example.ui.components.ChatInputMode.VOICE
-                                                }
-                                                com.example.analytics.AnalyticsTracker.logButtonClick(
-                                                    buttonName = "switch_record_mode_${inputMode.name.lowercase()}",
-                                                    module = "chat",
-                                                    metadata = mapOf("chat_id" to chatId)
-                                                )
-                                            },
-                                            onStartRecording = { mode ->
-                                                if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
-                                                    isVideoRecording = true
-                                                } else {
-                                                    isVoiceRecording = true
-                                                }
-                                            },
-                                            onStopAndSend = { mode ->
-                                                if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
-                                                    if (isVideoRecording) {
-                                                        val duration = recordingSeconds.coerceAtLeast(1)
-                                                        val minutes = duration / 60
-                                                        val seconds = duration % 60
-                                                        val durationStr = if (minutes > 0) String.format("%d:%02d", minutes, seconds) else String.format("0:%02d", seconds)
-                                                        val videoDocData = """{"type":"video_note","duration":"$durationStr","durationSeconds":$duration,"isRound":true,"width":480,"height":480}"""
-                                                        viewModel.sendMessage(
-                                                            chatId = chatId,
-                                                            senderId = activeAccount?.id ?: "",
-                                                            text = "📹 Видеосообщение ($durationStr)",
-                                                            audioPath = null,
-                                                            expiresIn = expiresIn,
-                                                            documentData = videoDocData,
-                                                            replyToMessageId = replyingToMessage?.id,
-                                                            replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                                            mediaPath = "video_note_${System.currentTimeMillis()}.mp4",
-                                                            mediaType = "video_note",
-                                                            sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                                            replyAuthorName = activeReplyAuthorName,
-                                                            replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                                            replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                                            replyIsFragmentQuote = activeReplyIsFragment
-                                                        )
-                                                        clearActiveReply()
+                                                        isVoiceRecording = false
                                                     }
-                                                    isVideoRecording = false
-                                                } else {
-                                                    if (isVoiceRecording) {
-                                                        val duration = recordingSeconds.coerceAtLeast(1)
-                                                        val minutes = duration / 60
-                                                        val seconds = duration % 60
-                                                        val durationStr = if (minutes > 0) String.format("%d:%02d", minutes, seconds) else String.format("0:%02d", seconds)
-                                                        viewModel.sendMessage(
-                                                            chatId = chatId,
-                                                            senderId = activeAccount?.id ?: "",
-                                                            text = "🎤 Голосовое сообщение ($durationStr)",
-                                                            audioPath = "voice_note_${System.currentTimeMillis()}.mp3",
-                                                            expiresIn = expiresIn,
-                                                            documentData = """{"type":"voice_note","duration":"$durationStr","durationSeconds":$duration}""",
-                                                            replyToMessageId = replyingToMessage?.id,
-                                                            replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                                            sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                                            replyAuthorName = activeReplyAuthorName,
-                                                            replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                                            replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                                            replyIsFragmentQuote = activeReplyIsFragment
-                                                        )
-                                                        clearActiveReply()
-                                                    }
+                                                    recordingSeconds = 0
+                                                },
+                                                onCancelRecording = {
                                                     isVoiceRecording = false
+                                                    isVideoRecording = false
+                                                    recordingSeconds = 0
                                                 }
-                                                recordingSeconds = 0
-                                            },
-                                            onCancelRecording = {
-                                                isVoiceRecording = false
-                                                isVideoRecording = false
-                                                recordingSeconds = 0
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2664,6 +2802,7 @@ fun ChatScreen(
                             onDismiss = { showMediaPanel = false }
                         )
                     }
+                    }
 
                     AnimatedVisibility(
                         visible = showBotFatherMiniApp && isBotFatherMiniAppMinimized,
@@ -2673,7 +2812,7 @@ fun ChatScreen(
                         com.example.ui.bot.BotFatherMiniAppDockBar(
                             title = "BotFather",
                             subtitle = minimizedBotFatherSubBot?.let { "${it.name} (@${it.id})" },
-                            includeNavigationBarsPadding = showMediaPanel,
+                            includeNavigationBarsPadding = showMediaPanel || isBotAwaitingStart,
                             onExpand = {
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
@@ -4008,18 +4147,6 @@ fun ChatScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Button(
-                                    onClick = {
-                                        viewModel.sendMessage(chatId, activeAccount?.id ?: "", "/start", null, expiresIn)
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("bot_empty_start_button")
-                                ) {
-                                    Text("Запустить (/start)")
-                                }
                             }
                         }
                     }
