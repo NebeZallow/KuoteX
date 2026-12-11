@@ -2372,7 +2372,8 @@ class AppViewModel(
         isMiniApp: Boolean = false,
         replyToMessageId: String? = null,
         replyToMessageText: String? = null,
-        replyAuthorName: String? = null
+        replyAuthorName: String? = null,
+        resultId: String = "inline_result"
     ) {
         viewModelScope.launch {
             val account = activeAccount.value
@@ -2413,14 +2414,14 @@ class AppViewModel(
             )
             repository.insertMessageAndUpdateChat(msg, sanitizedBody, "via @${bot.getPrimaryUsername()}")
             repository.updateDraft(chatId, null)
-            val feedbackPct = bot.inlineFeedbackPercent
-            if (feedbackPct > 0 || bot.readExtendedConfig().inlineFeedbackProbability != "0%") {
-                bot.logs.add(
-                    com.example.ui.botapi.LogEntry(
-                        message = "chosen_inline_result [prob=${bot.effectiveInlineFeedbackLabel()}]: query='$query', result='$resultTitle'"
-                    )
-                )
-            }
+            BotService.reportInlineResultChosen(
+                bot = bot,
+                resultId = resultId,
+                query = query,
+                senderId = senderId.ifBlank { account?.id ?: "you" },
+                senderUsername = account?.username,
+                senderName = account?.displayName.orEmpty()
+            )
         }
     }
 

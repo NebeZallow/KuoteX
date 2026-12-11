@@ -208,8 +208,20 @@ fun ChatScreen(
     val currentSenderAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
     val inlineBotRegistryVersion by com.example.ui.botapi.BotRegistry.botsVersion.collectAsStateWithLifecycle()
     val currentInputText by androidx.compose.runtime.rememberUpdatedState(inputText)
+    val inlineGeoContext = androidx.compose.ui.platform.LocalContext.current
+    var inlineLocationGranted by remember {
+        mutableStateOf(hasInlineLocationPermission(inlineGeoContext))
+    }
+    val promptedInlineGeoBots = remember { mutableStateListOf<String>() }
+    val inlineLocationLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        inlineLocationGranted = grants[android.Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            hasInlineLocationPermission(inlineGeoContext)
+    }
 
-    LaunchedEffect(inputText, inlineBotRegistryVersion, currentSenderAccount?.id) {
+    LaunchedEffect(inputText, inlineBotRegistryVersion, currentSenderAccount?.id, inlineLocationGranted) {
         val match = Regex("^@([A-Za-z][A-Za-z0-9_]{3,31})(?:\\s+(.*))?$").matchEntire(inputText.trim())
         val account = currentSenderAccount
         if (match == null || account == null) {
@@ -227,9 +239,22 @@ fun ChatScreen(
             return@LaunchedEffect
         }
 
+        if (bot.isInlineGeoEnabled && !inlineLocationGranted && !promptedInlineGeoBots.contains(bot.id)) {
+            promptedInlineGeoBots.add(bot.id)
+            inlineLocationLauncher.launch(
+                arrayOf(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+
         inlineBotResultSource = bot.id
         inlineBotQuery = query
         delay(250L)
+        val deviceLocation = if (bot.isInlineGeoEnabled && inlineLocationGranted) {
+            readInlineDeviceLocation(inlineGeoContext)
+        } else null
         val webhookResults = com.example.ui.BotService.requestInlineResults(
             bot = bot,
             query = query,
@@ -240,7 +265,8 @@ fun ChatScreen(
                 chat.isChannel -> "channel"
                 chat.isGroup -> "group"
                 else -> "private"
-            }
+            },
+            location = deviceLocation
         )
         if (!isActive) return@LaunchedEffect
         val results = webhookResults?.map { bot to it } ?: bot.games
@@ -1517,6 +1543,15 @@ fun ChatScreen(
                         inlineBotState?.let { botState ->
                             com.example.ui.bot.InlineBotQueryPopup(
                                 state = botState,
+                                hasLocationPermission = inlineLocationGranted,
+                                onRequestLocationPermission = {
+                                    inlineLocationLauncher.launch(
+                                        arrayOf(
+                                            android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                            android.Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                },
                                 onPickBotHandle = { handle ->
                                     inputText = "@$handle "
                                 },
@@ -1542,7 +1577,8 @@ fun ChatScreen(
                                         isMiniApp = card.isMiniApp,
                                         replyToMessageId = replyingToMessage?.id,
                                         replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                        replyAuthorName = replyAuthor
+                                        replyAuthorName = replyAuthor,
+                                        resultId = card.id
                                     )
                                     inputText = ""
                                     clearActiveReply()
@@ -2157,6 +2193,33 @@ fun ChatScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
+                                            val inlineHintBot = (inlineBotState as? com.example.ui.bot.InlineBotComposerState.BotQueryResults)
+                                                ?.takeIf { it.query.isEmpty() && inputText.endsWith(" ") }
+                                                ?.bot
+                                            val activeInlinePlaceholder = inlineHintBot?.inlinePlaceholder?.takeIf { it.isNotBlank() }
+                                            val inlinePlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            val inlinePlaceholderTransform = remember(activeInlinePlaceholder, inlinePlaceholderColor) {
+                                                if (activeInlinePlaceholder == null) {
+                                                    androidx.compose.ui.text.input.VisualTransformation.None
+                                                } else {
+                                                    androidx.compose.ui.text.input.VisualTransformation { original ->
+                                                        val transformed = androidx.compose.ui.text.buildAnnotatedString {
+                                                            append(original)
+                                                            pushStyle(androidx.compose.ui.text.SpanStyle(color = inlinePlaceholderColor))
+                                                            append(activeInlinePlaceholder)
+                                                            pop()
+                                                        }
+                                                        val len = original.length
+                                                        androidx.compose.ui.text.input.TransformedText(
+                                                            transformed,
+                                                            object : androidx.compose.ui.text.input.OffsetMapping {
+                                                                override fun originalToTransformed(offset: Int): Int = offset.coerceIn(0, len)
+                                                                override fun transformedToOriginal(offset: Int): Int = offset.coerceIn(0, len)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             BasicTextField(
                                                 value = inputText,
                                                 onValueChange = { inputText = it },
@@ -2164,6 +2227,7 @@ fun ChatScreen(
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                     fontSize = if (isCompactWidth) 15.sp else 16.sp
                                                 ),
+                                                visualTransformation = inlinePlaceholderTransform,
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 maxLines = 5,
                                                 modifier = Modifier
@@ -8007,3 +8071,35 @@ fun ReportMessageDialog(
     )
 }
 
+private fun hasInlineLocationPermission(context: android.content.Context): Boolean {
+    return androidx.core.content.ContextCompat.checkSelfPermission(
+        context,
+        android.Manifest.permission.ACCESS_FINE_LOCATION
+    ) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+}
+
+@android.annotation.SuppressLint("MissingPermission")
+private fun readInlineDeviceLocation(context: android.content.Context): Pair<Double, Double>? {
+    if (!hasInlineLocationPermission(context)) return null
+    val manager = context.getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
+        ?: return null
+    return try {
+        val providers = listOf(
+            android.location.LocationManager.GPS_PROVIDER,
+            android.location.LocationManager.NETWORK_PROVIDER,
+            android.location.LocationManager.PASSIVE_PROVIDER
+        )
+        val best = providers.mapNotNull { provider ->
+            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+        }.maxByOrNull { it.time }
+        best?.let { it.latitude to it.longitude }
+    } catch (_: SecurityException) {
+        null
+    } catch (_: Exception) {
+        null
+    }
+}

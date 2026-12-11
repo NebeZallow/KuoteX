@@ -100,6 +100,8 @@ fun InlineBotQueryPopup(
     state: InlineBotComposerState,
     onPickBotHandle: (String) -> Unit,
     onSelectResult: (bot: CustomBot, card: InlineBotResultCard) -> Unit,
+    hasLocationPermission: Boolean = false,
+    onRequestLocationPermission: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -110,7 +112,7 @@ fun InlineBotQueryPopup(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp)
-            .heightIn(max = 260.dp)
+            .heightIn(max = 280.dp)
             .testTag("inline_bot_query_popup")
     ) {
         when (state) {
@@ -212,12 +214,15 @@ fun InlineBotQueryPopup(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f, fill = false).padding(start = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             if (bot.isInlineGeoEnabled) {
                                 Icon(
                                     imageVector = Icons.Filled.LocationOn,
-                                    contentDescription = "Геолокация",
-                                    tint = BfPalette.Green,
+                                    contentDescription = if (hasLocationPermission) "Геолокация активна" else "Требуется геолокация",
+                                    tint = if (hasLocationPermission) BfPalette.Green else BfSettingCoralOff,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
@@ -232,6 +237,45 @@ fun InlineBotQueryPopup(
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (bot.isInlineGeoEnabled && !hasLocationPermission && onRequestLocationPermission != null) {
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { onRequestLocationPermission() }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .testTag("inline_geo_request_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LocationOn,
+                                    contentDescription = null,
+                                    tint = BfSettingLinkBlue,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Разрешить передачу геолокации боту @$handle",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Разрешить",
+                                color = BfSettingLinkBlue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }

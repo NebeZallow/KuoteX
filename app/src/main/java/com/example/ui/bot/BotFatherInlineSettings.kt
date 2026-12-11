@@ -1,12 +1,20 @@
 package com.example.ui.bot
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,12 +25,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
@@ -30,7 +43,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -48,10 +60,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,6 +86,7 @@ private val inlineFeedbackOptions = listOf(
     "100%" to 100
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BfInlineModeSettingsScreen(bot: CustomBot) {
     val context = LocalContext.current
@@ -93,331 +111,465 @@ fun BfInlineModeSettingsScreen(bot: CustomBot) {
         bot.effectiveInlineFeedbackLabel()
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Column(
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isNarrow = maxWidth < 380.dp
+        val horizontalPad = if (isNarrow) 12.dp else 16.dp
+
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .widthIn(max = 600.dp)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = horizontalPad,
+                    end = horizontalPad,
+                    top = if (isNarrow) 10.dp else 14.dp,
+                    bottom = 28.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isNarrow) 14.dp else 16.dp)
             ) {
-                Text(
-                    text = "Inline Mode",
-                    color = BfPalette.TextPrimary,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-                BfSettingsCaptionText(
-                    text = "Allows the bot to be invoked in chats by typing @$primaryUsername at the start of a message.",
-                    onReadMoreClick = {
-                        infoDialog = "Inline Mode" to "Когда Inline Mode включён, любой пользователь может ввести @$primaryUsername и запрос прямо в строке ввода любого чата и сразу отправить результат или карточку бота."
-                    },
-                    testTag = "bf_inline_header_read_more"
-                )
-            }
-        }
-
-        item {
-            BfCard {
-                BfSettingsSwitchRow(
-                    title = "Inline Mode",
-                    checked = inlineEnabled,
-                    onCheckedChange = { enabled ->
-                        BotRegistry.updateCustomBot(bot.id) { it.isInlineEnabled = enabled }
-                    },
-                    testTag = "bf_inline_mode_switch"
-                )
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Placeholder",
-                    color = BfPalette.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-                BfCard {
-                    Box(
+                item(key = "inline_hero") {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        contentAlignment = Alignment.CenterStart
+                            .padding(
+                                horizontal = if (isNarrow) 6.dp else 10.dp,
+                                vertical = if (isNarrow) 6.dp else 10.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (placeholder.isEmpty()) {
-                            Text(
-                                text = "Enter placeholder...",
-                                color = BfPalette.TextSecondary.copy(alpha = 0.72f),
-                                fontSize = 15.5.sp
-                            )
-                        }
-                        BasicTextField(
-                            value = placeholder,
-                            onValueChange = { next ->
-                                placeholder = next
-                                BotRegistry.updateCustomBot(bot.id) { target ->
-                                    target.inlinePlaceholder = next.trim().ifBlank { null }
+                        Icon(
+                            imageVector = Icons.Filled.AlternateEmail,
+                            contentDescription = "Inline Mode",
+                            tint = BfSettingLinkBlue,
+                            modifier = Modifier.size(if (isNarrow) 50.dp else 54.dp)
+                        )
+                        Text(
+                            text = "Inline Mode",
+                            color = BfPalette.TextPrimary,
+                            fontSize = if (isNarrow) 23.sp else 25.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        val heroCaption = remember(primaryUsername) {
+                            buildAnnotatedString {
+                                append("Allows the bot to be invoked in chats by typing @$primaryUsername at the start of a message. ")
+                                withLink(
+                                    LinkAnnotation.Clickable(
+                                        tag = "inline_read_more",
+                                        styles = TextLinkStyles(
+                                            style = SpanStyle(
+                                                color = BfSettingLinkBlue,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        ),
+                                        linkInteractionListener = {
+                                            infoDialog = "Inline Mode" to "Когда Inline Mode включён, любой пользователь может ввести @$primaryUsername и запрос в строке ввода любого чата и сразу отправить результат или игру бота. При выключении Inline Mode вызов бота через @ скрывается во всех чатах, а настройки сохраняются."
+                                        }
+                                    )
+                                ) {
+                                    append("Read more >")
                                 }
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(color = BfPalette.TextPrimary, fontSize = 15.5.sp),
-                            cursorBrush = SolidColor(BfSettingLinkBlue),
+                            }
+                        }
+                        Text(
+                            text = heroCaption,
+                            color = BfPalette.TextSecondary,
+                            fontSize = if (isNarrow) 13.5.sp else 14.sp,
+                            lineHeight = if (isNarrow) 19.sp else 20.sp,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("bf_inline_placeholder_input")
+                                .testTag("bf_inline_header_read_more")
                         )
                     }
                 }
-                BfSettingsCaptionText(
-                    text = "People will see this placeholder whenever they type @$primaryUsername in the message field – in any chat. Tell them what they can get from your bot (e.g., Search GIFs...).",
-                    readMoreLabel = null
-                )
-            }
-        }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfCard {
-                    BfSettingsSwitchRow(
-                        title = "Inline Location Data",
-                        checked = inlineGeoEnabled,
-                        onCheckedChange = { enabled ->
-                            BotRegistry.updateCustomBot(bot.id) { it.isInlineGeoEnabled = enabled }
-                        },
-                        testTag = "bf_inline_geo_switch"
-                    )
+                item(key = "inline_master_switch") {
+                    BfCard {
+                        BfSettingsSwitchRow(
+                            title = "Inline Mode",
+                            checked = inlineEnabled,
+                            onCheckedChange = { enabled ->
+                                BotRegistry.updateCustomBot(bot.id) { it.isInlineEnabled = enabled }
+                            },
+                            testTag = "bf_inline_mode_switch"
+                        )
+                    }
                 }
-                BfSettingsCaptionText(
-                    text = "Your bot will ask the user for permission to access their location and use it when they send inline requests.",
-                    readMoreLabel = null
-                )
-            }
-        }
 
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                BfCard {
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .clickable { showFeedbackMenu = true }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("bf_inline_feedback_dropdown"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                item(key = "inline_enabled_sections") {
+                    AnimatedVisibility(
+                        visible = inlineEnabled,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(if (isNarrow) 16.dp else 18.dp)
                         ) {
-                            Text(
-                                text = "Inline Feedback",
-                                color = BfPalette.TextPrimary,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = currentFeedbackLabel,
-                                color = BfPalette.TextSecondary,
-                                fontSize = 15.sp
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showFeedbackMenu,
-                            onDismissRequest = { showFeedbackMenu = false },
-                            modifier = Modifier.background(Color(0xFF232E3C))
-                        ) {
-                            inlineFeedbackOptions.forEach { (label, pctInt) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                            // Placeholder
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Placeholder",
+                                    color = BfPalette.TextPrimary,
+                                    fontSize = if (isNarrow) 18.sp else 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                BfCard {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .padding(start = 16.dp, end = if (placeholder.isNotEmpty()) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.weight(1f),
+                                            contentAlignment = Alignment.CenterStart
                                         ) {
-                                            Text(label, color = BfPalette.TextPrimary, fontSize = 15.sp)
-                                            if (currentFeedbackLabel == label) {
-                                                Spacer(Modifier.width(16.dp))
+                                            if (placeholder.isEmpty()) {
+                                                Text(
+                                                    text = "Enter placeholder...",
+                                                    color = BfPalette.TextSecondary.copy(alpha = 0.72f),
+                                                    fontSize = 15.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = placeholder,
+                                                onValueChange = { next ->
+                                                    val trimmedLen = next.take(64)
+                                                    placeholder = trimmedLen
+                                                    BotRegistry.updateCustomBot(bot.id) { target ->
+                                                        target.inlinePlaceholder = trimmedLen.trim().ifBlank { null }
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                textStyle = TextStyle(color = BfPalette.TextPrimary, fontSize = 15.5.sp),
+                                                cursorBrush = SolidColor(BfSettingLinkBlue),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("bf_inline_placeholder_input")
+                                            )
+                                        }
+                                        if (placeholder.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    placeholder = ""
+                                                    BotRegistry.updateCustomBot(bot.id) { target ->
+                                                        target.inlinePlaceholder = null
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("bf_inline_placeholder_clear")
+                                            ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.Check,
-                                                    contentDescription = "Выбрано",
-                                                    tint = BfSettingBlueOn,
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Очистить placeholder",
+                                                    tint = BfPalette.TextSecondary,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
-                                    },
-                                    onClick = {
-                                        BotRegistry.updateCustomBot(bot.id) { target ->
-                                            target.inlineFeedbackPercent = pctInt
-                                            val curExt = target.readExtendedConfig()
-                                            target.writeExtendedConfig(curExt.copy(inlineFeedbackProbability = label))
-                                        }
-                                        showFeedbackMenu = false
                                     }
+                                }
+                                BfSettingsCaptionText(
+                                    text = "People will see this placeholder whenever they type @$primaryUsername in the message field – in any chat. Tell them what they can get from your bot (e.g., Search GIFs...).",
+                                    readMoreLabel = null
+                                )
+                            }
+
+                            // Inline Location Data
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BfCard {
+                                    BfSettingsSwitchRow(
+                                        title = "Inline Location Data",
+                                        checked = inlineGeoEnabled,
+                                        onCheckedChange = { enabled ->
+                                            BotRegistry.updateCustomBot(bot.id) { it.isInlineGeoEnabled = enabled }
+                                        },
+                                        testTag = "bf_inline_geo_switch"
+                                    )
+                                }
+                                BfSettingsCaptionText(
+                                    text = "Your bot will ask the user for permission to access their location and use it when they send inline requests.",
+                                    readMoreLabel = null
+                                )
+                            }
+
+                            // Inline Feedback
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BfCard {
+                                    Box {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .clickable { showFeedbackMenu = true }
+                                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                                .testTag("bf_inline_feedback_dropdown"),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Inline Feedback",
+                                                color = BfPalette.TextPrimary,
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = currentFeedbackLabel,
+                                                color = BfPalette.TextSecondary,
+                                                fontSize = 15.sp
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showFeedbackMenu,
+                                            onDismissRequest = { showFeedbackMenu = false },
+                                            modifier = Modifier.background(Color(0xFF232E3C))
+                                        ) {
+                                            inlineFeedbackOptions.forEach { (label, pctInt) ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(label, color = BfPalette.TextPrimary, fontSize = 15.sp)
+                                                            if (currentFeedbackLabel == label) {
+                                                                Spacer(Modifier.width(16.dp))
+                                                                Icon(
+                                                                    imageVector = Icons.Filled.Check,
+                                                                    contentDescription = "Выбрано",
+                                                                    tint = BfSettingBlueOn,
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        BotRegistry.updateCustomBot(bot.id) { target ->
+                                                            target.inlineFeedbackPercent = pctInt
+                                                            val curExt = target.readExtendedConfig()
+                                                            target.writeExtendedConfig(curExt.copy(inlineFeedbackProbability = label))
+                                                        }
+                                                        showFeedbackMenu = false
+                                                    },
+                                                    modifier = Modifier.testTag("bf_inline_feedback_option_$label")
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    val feedbackAnnotated = remember {
+                                        buildAnnotatedString {
+                                            append("With this enabled, you will receive updates on the results chosen by your users. Please note that you may receive more results than actual requests due to caching (see the cache_time parameter in ")
+                                            withLink(
+                                                LinkAnnotation.Clickable(
+                                                    tag = "answer_inline_query",
+                                                    styles = TextLinkStyles(
+                                                        style = SpanStyle(
+                                                            color = BfSettingLinkBlue,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    ),
+                                                    linkInteractionListener = {
+                                                        infoDialog = "answerInlineQuery & cache_time" to
+                                                            "Метод answerInlineQuery возвращает список результатов (results) с параметром cache_time (по умолчанию до 300 сек). Пока результаты кэшируются на стороне клиента, пользователи могут выбирать их повторно без нового inline_query — поэтому обновлений chosen_inline_result при высокой вероятности (Inline Feedback) может приходить больше, чем самих запросов."
+                                                    }
+                                                )
+                                            ) {
+                                                append("answerInlineQuery")
+                                            }
+                                            append(").")
+                                        }
+                                    }
+                                    Text(
+                                        text = feedbackAnnotated,
+                                        color = BfPalette.TextSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        modifier = Modifier.testTag("bf_inline_feedback_answer_link")
+                                    )
+                                    Text(
+                                        text = "To avoid load issues for popular bots, we recommend setting a lower probability.",
+                                        color = BfPalette.TextSecondary,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                }
+                            }
+
+                            // Inline Reply Menu (кнопки под ответами бота)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Inline-меню для ответов бота",
+                                    color = BfPalette.TextPrimary,
+                                    fontSize = if (isNarrow) 17.sp else 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                BfCard {
+                                    BfSettingsSwitchRow(
+                                        title = "Включить inline-меню",
+                                        subtitle = "Прикреплять кнопки действий под ответами бота",
+                                        checked = ext.inlineReplyMenuEnabled,
+                                        onCheckedChange = { enabled ->
+                                            saveExt { it.copy(inlineReplyMenuEnabled = enabled) }
+                                        },
+                                        testTag = "bf_inline_reply_menu_switch"
+                                    )
+                                    if (ext.inlineReplyMenuEnabled) {
+                                        BfDivider()
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Где показывать меню",
+                                                color = BfPalette.TextSecondary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                listOf(
+                                                    "ALL_REPLIES" to "Все ответы",
+                                                    "COMMANDS_ONLY" to "Только команды"
+                                                ).forEach { (scopeKey, scopeLabel) ->
+                                                    val selected = ext.inlineReplyMenuScope == scopeKey
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { saveExt { it.copy(inlineReplyMenuScope = scopeKey) } },
+                                                        label = { Text(scopeLabel, fontSize = 12.5.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = BfSettingBlueOn.copy(alpha = 0.24f),
+                                                            selectedLabelColor = BfSettingLinkBlue
+                                                        ),
+                                                        modifier = Modifier.testTag("bf_inline_menu_scope_${scopeKey.lowercase()}")
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        BfDivider()
+                                        ext.inlineReplyMenuButtons.forEachIndexed { idx, btn ->
+                                            if (idx > 0) BfDivider()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 52.dp)
+                                                    .clickable {
+                                                        isCreatingButton = false
+                                                        editingButton = btn
+                                                    }
+                                                    .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = btn.text,
+                                                        color = BfPalette.TextPrimary,
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "Ряд ${btn.row + 1} • ${actionTypeLabel(btn.actionType)}${if (btn.payload.isNotBlank()) ": ${btn.payload}" else ""}",
+                                                        color = BfPalette.TextSecondary,
+                                                        fontSize = 12.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        isCreatingButton = false
+                                                        editingButton = btn
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("bf_inline_menu_edit_${btn.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.Edit, contentDescription = "Редактировать кнопку", tint = BfSettingLinkBlue, modifier = Modifier.size(18.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        saveExt { cur ->
+                                                            cur.copy(inlineReplyMenuButtons = cur.inlineReplyMenuButtons.filterNot { it.id == btn.id })
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("bf_inline_menu_del_${btn.id}")
+                                                ) {
+                                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Удалить кнопку", tint = BfPalette.Red, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+
+                                        BfDivider()
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .clickable {
+                                                    isCreatingButton = true
+                                                    editingButton = BotInlineMenuButton(
+                                                        id = UUID.randomUUID().toString(),
+                                                        text = "",
+                                                        actionType = "CALLBACK",
+                                                        payload = "",
+                                                        row = ext.inlineReplyMenuButtons.maxOfOrNull { it.row } ?: 0
+                                                    )
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                                .testTag("bf_inline_menu_add_button"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Filled.Add, contentDescription = "Добавить кнопку", tint = BfSettingLinkBlue, modifier = Modifier.size(19.dp))
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                text = "Добавить кнопку меню",
+                                                color = BfSettingLinkBlue,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+
+                                        if (ext.inlineReplyMenuButtons.isNotEmpty()) {
+                                            BfDivider()
+                                            InlineMenuPreviewBlock(buttons = ext.inlineReplyMenuButtons)
+                                        }
+                                    }
+                                }
+                                BfSettingsCaptionText(
+                                    text = "Кнопки автоматически добавляются под ответами бота. Если включены Inline-style callbacks, нажатия редактируют сообщение на месте.",
+                                    readMoreLabel = null
                                 )
                             }
                         }
                     }
                 }
-                BfSettingsCaptionText(
-                    text = "With this enabled, you will receive updates on the results chosen by your users (chosen_inline_result). To avoid load issues for popular bots, we recommend setting a lower probability.",
-                    readMoreLabel = null
-                )
-            }
-        }
-
-        // Inline Reply Menu (кнопки под ответами бота)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Inline-меню для ответов бота",
-                    color = BfPalette.TextPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-                BfCard {
-                    BfSettingsSwitchRow(
-                        title = "Включить inline-меню",
-                        subtitle = "Прикреплять кнопки действий под ответами бота",
-                        checked = ext.inlineReplyMenuEnabled,
-                        onCheckedChange = { enabled ->
-                            saveExt { it.copy(inlineReplyMenuEnabled = enabled) }
-                        },
-                        testTag = "bf_inline_reply_menu_switch"
-                    )
-                    if (ext.inlineReplyMenuEnabled) {
-                        BfDivider()
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Где показывать меню",
-                                color = BfPalette.TextSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(
-                                    "ALL_REPLIES" to "Все ответы",
-                                    "COMMANDS_ONLY" to "Только команды"
-                                ).forEach { (scopeKey, scopeLabel) ->
-                                    val selected = ext.inlineReplyMenuScope == scopeKey
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = { saveExt { it.copy(inlineReplyMenuScope = scopeKey) } },
-                                        label = { Text(scopeLabel, fontSize = 12.5.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = BfSettingBlueOn.copy(alpha = 0.24f),
-                                            selectedLabelColor = BfSettingLinkBlue
-                                        ),
-                                        modifier = Modifier.testTag("bf_inline_menu_scope_${scopeKey.lowercase()}")
-                                    )
-                                }
-                            }
-                        }
-
-                        BfDivider()
-                        ext.inlineReplyMenuButtons.forEachIndexed { idx, btn ->
-                            if (idx > 0) BfDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .clickable {
-                                        isCreatingButton = false
-                                        editingButton = btn
-                                    }
-                                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = btn.text,
-                                        color = BfPalette.TextPrimary,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "Ряд ${btn.row + 1} • ${actionTypeLabel(btn.actionType)}${if (btn.payload.isNotBlank()) ": ${btn.payload}" else ""}",
-                                        color = BfPalette.TextSecondary,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        isCreatingButton = false
-                                        editingButton = btn
-                                    },
-                                    modifier = Modifier.testTag("bf_inline_menu_edit_${btn.id}")
-                                ) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "Редактировать кнопку", tint = BfSettingLinkBlue, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        saveExt { cur ->
-                                            cur.copy(inlineReplyMenuButtons = cur.inlineReplyMenuButtons.filterNot { it.id == btn.id })
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("bf_inline_menu_del_${btn.id}")
-                                ) {
-                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Удалить кнопку", tint = BfPalette.Red, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
-
-                        BfDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 50.dp)
-                                .clickable {
-                                    isCreatingButton = true
-                                    editingButton = BotInlineMenuButton(
-                                        id = UUID.randomUUID().toString(),
-                                        text = "",
-                                        actionType = "CALLBACK",
-                                        payload = "",
-                                        row = ext.inlineReplyMenuButtons.maxOfOrNull { it.row } ?: 0
-                                    )
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag("bf_inline_menu_add_button"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = "Добавить кнопку", tint = BfSettingLinkBlue, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Добавить кнопку меню",
-                                color = BfSettingLinkBlue,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        if (ext.inlineReplyMenuButtons.isNotEmpty()) {
-                            BfDivider()
-                            InlineMenuPreviewBlock(buttons = ext.inlineReplyMenuButtons)
-                        }
-                    }
-                }
-                BfSettingsCaptionText(
-                    text = "Кнопки автоматически добавляются под ответами бота. Если включены Inline-style callbacks, нажатия редактируют сообщение на месте.",
-                    readMoreLabel = null
-                )
             }
         }
     }
@@ -505,6 +657,7 @@ private fun InlineMenuPreviewBlock(buttons: List<BotInlineMenuButton>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InlineMenuButtonEditorDialog(
     initial: BotInlineMenuButton,
@@ -544,7 +697,10 @@ private fun InlineMenuButtonEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 BfOutlinedField(
                     value = text,
                     onValueChange = { text = it },
@@ -553,23 +709,12 @@ private fun InlineMenuButtonEditorDialog(
                     modifier = Modifier.testTag("bf_inline_btn_text_input")
                 )
                 Text("Тип действия", color = BfPalette.TextSecondary, fontSize = 12.5.sp)
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    types.take(3).forEach { (key, label) ->
-                        FilterChip(
-                            selected = actionType == key,
-                            onClick = { actionType = key },
-                            label = { Text(label, fontSize = 11.5.sp) }
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    types.drop(3).forEach { (key, label) ->
+                    types.forEach { (key, label) ->
                         FilterChip(
                             selected = actionType == key,
                             onClick = { actionType = key },
@@ -585,7 +730,11 @@ private fun InlineMenuButtonEditorDialog(
                     modifier = Modifier.testTag("bf_inline_btn_payload_input")
                 )
                 Text("Ряд в меню", color = BfPalette.TextSecondary, fontSize = 12.5.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     (0..3).forEach { idx ->
                         FilterChip(
                             selected = rowIdx == idx,

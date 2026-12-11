@@ -125,7 +125,7 @@ fun BfBotSettingsScreen(
                 )
             }
 
-            // Inline Mode + Inline Reply Menu
+            // Inline Mode
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     BfCard {
@@ -158,25 +158,11 @@ fun BfBotSettingsScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        BfDivider()
-                        BfSettingsSwitchRow(
-                            title = "Inline-меню ответов",
-                            subtitle = if (ext.inlineReplyMenuEnabled) {
-                                "Кнопок: ${ext.inlineReplyMenuButtons.size} • Нажмите на Inline Mode для настройки"
-                            } else {
-                                "Добавлять inline-кнопки под ответами бота"
-                            },
-                            checked = ext.inlineReplyMenuEnabled,
-                            onCheckedChange = { enabled ->
-                                saveExt { it.copy(inlineReplyMenuEnabled = enabled) }
-                            },
-                            testTag = "bf_settings_inline_reply_menu_switch"
-                        )
                     }
                     BfSettingsCaptionText(
                         text = "Allows the bot to be invoked in chats by typing @$primaryUsername at the start of a message.",
                         onReadMoreClick = {
-                            infoDialog = "Inline Mode & Menu" to "Inline Mode позволяет вызывать бота в любом чате через @$primaryUsername. Включённое «Inline-меню ответов» автоматически прикрепляет настроенные inline-кнопки под ответами бота."
+                            infoDialog = "Inline Mode" to "Inline Mode позволяет вызывать бота в любом чате через @$primaryUsername, настраивать подсказку Placeholder, геолокацию, Inline Feedback и кнопки меню под ответами."
                         },
                         testTag = "bf_settings_inline_read_more"
                     )

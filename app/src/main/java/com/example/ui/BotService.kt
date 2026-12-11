@@ -104,6 +104,13 @@ object BotService {
         }
     }
 
+    private data class CachedInlineAnswer(
+        val results: List<com.example.ui.botapi.BotInlineResult>,
+        val expiresAtMs: Long
+    )
+
+    private val inlineAnswerCache = java.util.concurrent.ConcurrentHashMap<String, CachedInlineAnswer>()
+
     suspend fun requestInlineResults(
         bot: CustomBot,
         query: String,
@@ -111,14 +118,29 @@ object BotService {
         senderUsername: String? = null,
         senderName: String = "",
         chatType: String = "private",
-        offset: String = ""
+        offset: String = "",
+        location: Pair<Double, Double>? = null
     ): List<BotInlineResult>? {
         if (!bot.isInlineEnabled || !bot.canUserInteract(senderId, senderUsername)) return emptyList()
+        val effectiveLocation = location.takeIf { bot.isInlineGeoEnabled }
+        val cacheKey = "${bot.id.lowercase()}|$query|$offset|$chatType|${effectiveLocation != null}"
+        val now = System.currentTimeMillis()
+        inlineAnswerCache[cacheKey]?.let { cached ->
+            if (cached.expiresAtMs > now) return cached.results
+            inlineAnswerCache.remove(cacheKey)
+        }
         val queryId = BotUpdates.nextQueryId()
         val user = BotUpdates.user(senderId, senderUsername, senderName)
-        val update = BotUpdates.inlineQuery(queryId, query, offset, chatType, user)
+        val update = BotUpdates.inlineQuery(queryId, query, offset, chatType, user, effectiveLocation)
         val answer = BotUpdateClient.deliver(bot, update) ?: return null
-        return BotUpdates.readInlineResults(answer, queryId)
+        val parsed = BotUpdates.readInlineAnswer(answer, queryId) ?: return null
+        if (parsed.cacheTimeSeconds > 0) {
+            inlineAnswerCache[cacheKey] = CachedInlineAnswer(
+                results = parsed.results,
+                expiresAtMs = now + parsed.cacheTimeSeconds * 1000L
+            )
+        }
+        return parsed.results
     }
 
     suspend fun reportInlineResultChosen(
@@ -131,9 +153,16 @@ object BotService {
         inlineMessageId: String? = null
     ) {
         if (!bot.isInlineEnabled || !bot.canUserInteract(senderId, senderUsername)) return
-        val percent = bot.effectiveInlineFeedbackLabel().removeSuffix("%").trim().toDoubleOrNull()
+        val label = bot.effectiveInlineFeedbackLabel()
+        val percent = label.removeSuffix("%").trim().toDoubleOrNull()
             ?: bot.inlineFeedbackPercent.toDouble()
-        if (kotlin.random.Random.nextDouble(100.0) >= percent.coerceIn(0.0, 100.0)) return
+        val clamped = percent.coerceIn(0.0, 100.0)
+        if (clamped <= 0.0 || kotlin.random.Random.nextDouble(100.0) >= clamped) return
+        bot.logs.add(
+            com.example.ui.botapi.LogEntry(
+                message = "chosen_inline_result [prob=$label]: query='$query', result_id='$resultId'"
+            )
+        )
         val user = BotUpdates.user(senderId, senderUsername, senderName)
         BotUpdateClient.deliver(bot, BotUpdates.chosenInlineResult(resultId, query, user, inlineMessageId))
     }

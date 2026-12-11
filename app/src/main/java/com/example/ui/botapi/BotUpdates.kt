@@ -16,6 +16,11 @@ data class BotInlineResult(
     val gameShortName: String? = null
 )
 
+data class BotInlineAnswer(
+    val results: List<BotInlineResult>,
+    val cacheTimeSeconds: Int = 300
+)
+
 internal object BotUpdates {
     private val updateId = AtomicLong(System.currentTimeMillis() / 1000)
 
@@ -27,13 +32,26 @@ internal object BotUpdates {
         return update(key, body)
     }
 
-    fun inlineQuery(id: String, query: String, offset: String, chatType: String, user: JSONObject) =
+    fun inlineQuery(
+        id: String,
+        query: String,
+        offset: String,
+        chatType: String,
+        user: JSONObject,
+        location: Pair<Double, Double>? = null
+    ) =
         update("inline_query", JSONObject().apply {
             put("id", id)
             put("from", user)
             put("query", query)
             put("offset", offset)
             put("chat_type", chatType)
+            if (location != null) {
+                put("location", JSONObject().apply {
+                    put("latitude", location.first)
+                    put("longitude", location.second)
+                })
+            }
         })
 
     fun chosenInlineResult(resultId: String, query: String, user: JSONObject, inlineMessageId: String?) =
@@ -81,13 +99,17 @@ internal object BotUpdates {
         }
     }
 
-    fun readInlineResults(reply: String, queryId: String): List<BotInlineResult>? {
+    fun readInlineResults(reply: String, queryId: String): List<BotInlineResult>? =
+        readInlineAnswer(reply, queryId)?.results
+
+    fun readInlineAnswer(reply: String, queryId: String): BotInlineAnswer? {
         val packet = parseResponse(reply) ?: return null
         if (packet.optString("method") != "answerInlineQuery") return null
         val answerId = packet.optString("inline_query_id")
         if (answerId.isNotBlank() && answerId != queryId) return null
+        val cacheTime = packet.optInt("cache_time", 300).coerceIn(0, 300)
         val entries = packet.optJSONArray("results") ?: return null
-        return (0 until entries.length().coerceAtMost(50)).mapNotNull { i ->
+        val results = (0 until entries.length().coerceAtMost(50)).mapNotNull { i ->
             val entry = entries.optJSONObject(i) ?: return@mapNotNull null
             val id = entry.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val game = entry.optString("game_short_name").takeIf { it.isNotBlank() }
@@ -96,6 +118,7 @@ internal object BotUpdates {
             if (game == null && text.isBlank()) return@mapNotNull null
             BotInlineResult(id, title, entry.optString("description").takeIf { it.isNotBlank() }, text, game)
         }.distinctBy { it.id }
+        return BotInlineAnswer(results = results, cacheTimeSeconds = cacheTime)
     }
 
     fun parseResponse(response: String): JSONObject? = runCatching { JSONObject(response) }.getOrNull()
