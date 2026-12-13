@@ -8,8 +8,10 @@ import com.example.data.AppDatabase
 import com.example.data.BotConverters
 import com.example.data.CustomBotEntity
 import com.example.data.MessengerRepository
+import com.example.data.MiniAppLink
 import com.example.data.NetworkModule
 import com.example.data.WebSocketManager
+import com.example.miniapp.MiniAppInitDataBuilder
 import com.example.ui.Chat
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -234,6 +236,51 @@ class BotFatherTest {
 
         botFather.onCallbackQuery("bf:game_del:${bot.id}:space_dash", "m1", botFatherChat, repository)
         assertTrue(bot.games.isEmpty())
+    }
+
+    @Test
+    fun miniAppMenuButton_normalizesVkUrlAndResolvesStartLink(): Unit = runBlocking {
+        val bot = createSampleBot(username = "kuotex_vk_test_bot")
+
+        botFather.onCallbackQuery("bf:set_menu:${bot.id}", "m1", botFatherChat, repository)
+        botFather.onMessageReceived("m.vk.com/login", botFatherChat, repository)
+        botFather.onMessageReceived("Открыть ВК", botFatherChat, repository)
+
+        val savedUrl = "https://m.vk.com/login"
+        assertEquals(savedUrl, bot.miniAppMenuButtonForChat()?.url)
+        assertEquals(savedUrl, bot.primaryMiniAppForProfile())
+        assertTrue(bot.readMiniAppConfig().sameOriginRestriction)
+
+        val link = MiniAppLink.parse("https://kuotex.me/${bot.id}?startapp=continue%2Bbrowser")
+        val target = requireNotNull(link?.resolve(bot))
+        assertEquals("$savedUrl?startapp=continue%2Bbrowser", target.url)
+        assertEquals("continue+browser", MiniAppInitDataBuilder.extractStartParam(target.url))
+        assertNull(target.directLinkId)
+    }
+
+    @Test
+    fun newMiniApp_preservesAiStudioQueryAndHashRouteInDirectLink(): Unit = runBlocking {
+        val bot = createSampleBot(username = "kuotex_ai_studio_test_bot")
+        val page = "https://aistudio.google.com/apps/drive/app-demo"
+        val query = "showAssistant=true&name=Demo%20App"
+        val fragment = "/workspace%2Fdemo?tab=build%26preview"
+        val appUrl = "$page?$query#$fragment"
+
+        botFather.onMessageReceived("/newapp", botFatherChat, repository)
+        botFather.onCallbackQuery("bf:cmd:/newapp:${bot.id}", "m1", botFatherChat, repository)
+        botFather.onMessageReceived(appUrl, botFatherChat, repository)
+        botFather.onMessageReceived("AI Studio", botFatherChat, repository)
+        botFather.onMessageReceived("/empty", botFatherChat, repository)
+        botFather.onMessageReceived("/empty", botFatherChat, repository)
+        botFather.onMessageReceived("ai_studio", botFatherChat, repository)
+
+        assertEquals(appUrl, bot.webApps.single().url)
+        val directLink = bot.readMiniAppConfig().directLinks.single()
+        val link = MiniAppLink.parse("${directLink.shareUrl(bot.id)}?startapp=draft%2Fone%2Btwo")
+        val target = requireNotNull(link?.resolve(bot))
+        assertEquals(directLink.id, target.directLinkId)
+        assertEquals("$page?$query&startapp=draft%2Fone%2Btwo#$fragment", target.url)
+        assertEquals("draft/one+two", MiniAppInitDataBuilder.extractStartParam(target.url))
     }
 
     @Test

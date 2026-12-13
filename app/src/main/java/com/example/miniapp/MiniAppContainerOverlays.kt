@@ -188,7 +188,8 @@ fun MiniAppHeaderBar(
     onToggleFullscreen: () -> Unit,
     onAddToHomeScreen: () -> Unit,
     onCopyLink: () -> Unit,
-    onShareGameScore: (() -> Unit)? = null
+    onShareGameScore: (() -> Unit)? = null,
+    onOpenInBrowser: (() -> Unit)? = null
 ) {
     val contentColor = if (headerColor.luminance() < 0.5f) Color.White else Color(0xFF111827)
     var showMenu by remember { mutableStateOf(false) }
@@ -322,6 +323,12 @@ fun MiniAppHeaderBar(
                         text = { Text("Обновить") },
                         onClick = { showMenu = false; onReload() }
                     )
+                    if (onOpenInBrowser != null) {
+                        DropdownMenuItem(
+                            text = { Text("Открыть в браузере") },
+                            onClick = { showMenu = false; onOpenInBrowser() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (isFullscreen) "Выйти из полного экрана" else "На весь экран") },
                         onClick = { showMenu = false; onToggleFullscreen() }

@@ -1,7 +1,6 @@
 package com.example.ui
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -10,23 +9,20 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
-import android.os.Bundle
-import android.os.Build
-import android.util.Log
+import android.os.Message
 import android.view.View
-import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -97,7 +93,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -120,12 +115,18 @@ import com.example.miniapp.MiniAppInitBundle
 import com.example.miniapp.MiniAppInitDataBuilder
 import com.example.miniapp.MiniAppLaunchMode
 import com.example.miniapp.MiniAppLaunchOverlay
+import com.example.miniapp.MiniAppNavigation
 import com.example.miniapp.MiniAppRuntimeController
 import com.example.miniapp.MiniAppSafeAreaInset
 import com.example.miniapp.MiniAppStorageManager
 import com.example.miniapp.MiniAppSystemDialogs
 import com.example.miniapp.MiniAppThemeParams
+import com.example.miniapp.MiniAppWebViewHost
 import com.example.miniapp.TelegramWebAppSdkScript
+import com.example.miniapp.browserUrl
+import com.example.miniapp.isWebPage
+import com.example.miniapp.openMiniAppTab
+import com.example.miniapp.sameWebDocument
 import com.example.ui.bot.InternalMiniAppTemplates
 import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotRegistry
@@ -140,22 +141,6 @@ private data class MiniAppLoadError(
     val failingUrl: String
 )
 
-private fun isOAuthUrl(uri: Uri): Boolean {
-    val host = uri.host?.lowercase() ?: return false
-    return uri.scheme.equals("https", ignoreCase = true) &&
-        (host == "id.vk.com" || host == "oauth.vk.com" || host == "accounts.google.com")
-}
-
-private fun openOAuthCustomTab(context: Context, uri: Uri, toolbarColor: Int): Boolean {
-    val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-        putExtra("android.support.customtabs.extra.SESSION", null as Bundle?)
-        putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", toolbarColor)
-    }
-    val chromeIntent = Intent(customTabIntent).setPackage("com.android.chrome")
-    if (runCatching { context.startActivity(chromeIntent) }.isSuccess) return true
-    return runCatching { context.startActivity(customTabIntent) }.isSuccess
-}
-
 private sealed interface MiniAppJsDialog {
     val message: String
 
@@ -164,7 +149,6 @@ private sealed interface MiniAppJsDialog {
     data class Prompt(override val message: String, val defaultValue: String, val result: JsPromptResult) : MiniAppJsDialog
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebAppScreen(
     url: String,
@@ -439,12 +423,13 @@ fun WebAppScreen(
     }
 
     var viewportCssHeight by remember { mutableIntStateOf(640) }
-    val allowedOrigins = controller.allowedOrigins
+    val hasBridge = controller.launchOrigins.isNotEmpty()
     val (sdkScript, protectedSdkScript) = remember(
-        initBundle, allowedOrigins, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea, gameContext
+        initBundle, controller, isDark, defaultTheme, viewportCssHeight, controller.launchMode, safeArea, contentSafeArea, gameContext
     ) {
+        if (!hasBridge) return@remember "" to ""
         fun buildScript(bundle: MiniAppInitBundle?) = TelegramWebAppSdkScript.buildSdkScript(
-            allowedOrigins = allowedOrigins,
+            allowedOrigins = if (bundle == null) controller.allowedOrigins else controller.launchOrigins,
             initBundle = bundle,
             isGame = gameContext != null,
             gameContext = gameContext.takeIf { bundle != null },
@@ -456,8 +441,7 @@ fun WebAppScreen(
             safeArea = safeArea,
             contentSafeArea = contentSafeArea
         )
-        val protectedScript = buildScript(initBundle)
-        if (allowedOrigins == null) protectedScript to protectedScript else buildScript(null) to protectedScript
+        buildScript(null) to buildScript(initBundle)
     }
     val currentPublicSdkScript by rememberUpdatedState(sdkScript)
     val currentProtectedSdkScript by rememberUpdatedState(protectedSdkScript)
@@ -474,7 +458,8 @@ fun WebAppScreen(
                 themeParams = defaultTheme,
                 version = "8.0",
                 platform = "android",
-                includeInitData = controller.isOriginAllowed(effectiveUrl)
+                includeInitData = controller.isOriginAllowed(effectiveUrl),
+                isGame = gameContext != null
             )
         }
     }
@@ -485,15 +470,87 @@ fun WebAppScreen(
     var isPageLoading by remember(controller) { mutableStateOf(true) }
     var pageError by remember(controller) { mutableStateOf<MiniAppLoadError?>(null) }
     var jsDialog by remember { mutableStateOf<MiniAppJsDialog?>(null) }
-    var webViewRef by remember(controller) { mutableStateOf<WebView?>(null) }
+    var hostRef by remember(controller) { mutableStateOf<MiniAppWebViewHost?>(null) }
+    var popupVisible by remember(controller) { mutableStateOf(false) }
+    var canGoBack by remember(controller) { mutableStateOf(false) }
+    var pendingDocument by remember(controller) { mutableStateOf<String?>(null) }
+    var rendererGone by remember(controller) { mutableStateOf(false) }
+    var browserRequest by remember(controller) { mutableStateOf<String?>(null) }
+    var hasVisiblePage by remember(controller) { mutableStateOf(false) }
+    val hasBackAction = popupVisible || controller.backButtonVisible || canGoBack
 
-    LaunchedEffect(controller.isReady) {
-        if (controller.isReady) showSplash = false
+    fun openBrowser(url: String) {
+        if (!context.openMiniAppTab(url)) {
+            Toast.makeText(context, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    LaunchedEffect(reloadNonce, effectiveUrl) {
-        delay(3000L)
+    fun goBack() {
+        val host = hostRef
+        when {
+            host != null && popupVisible -> host.closePopup()
+            controller.backButtonVisible -> controller.handleHardwareBack()
+            host != null && host.main.canGoBack() -> {
+                pageError = null
+                host.main.goBack()
+            }
+            else -> controller.requestCloseAttempt()
+        }
+    }
+
+    fun retryLaunch() {
+        hostRef?.closePopup()
+        hasVisiblePage = false
+        rendererGone = false
+        pageError = null
+        reloadNonce++
+    }
+
+    fun failLoad(title: String, message: String, url: String) {
+        pendingDocument = null
         showSplash = false
+        isPageLoading = false
+        pageError = MiniAppLoadError(title, message, browserUrl(url))
+    }
+
+    val navigation = remember(controller) {
+        MiniAppNavigation(effectiveUrl, { currentOpenTelegramLink(it) }) { destination ->
+            if (hasVisiblePage) {
+                browserRequest = destination
+            } else {
+                failLoad(
+                    "Вход через Google",
+                    "Для входа откройте сайт в браузере. После входа продолжайте работу в той же вкладке.",
+                    destination
+                )
+            }
+        }
+    }
+
+    if (!isMinimized) browserRequest?.let { destination ->
+        AlertDialog(
+            onDismissRequest = { browserRequest = null },
+            title = { Text("Вход через Google") },
+            text = { Text("Открыть ${Uri.parse(destination).host} в браузере для входа в аккаунт?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    browserRequest = null
+                    openBrowser(destination)
+                }) { Text("Открыть") }
+            },
+            dismissButton = {
+                TextButton(onClick = { browserRequest = null }) { Text("Отмена") }
+            }
+        )
+    }
+
+    LaunchedEffect(pendingDocument, reloadNonce) {
+        val loading = pendingDocument ?: return@LaunchedEffect
+        delay(30_000L)
+        if (pendingDocument == loading) {
+            hostRef?.main?.stopLoading()
+            failLoad("Страница долго загружается", "Повторите попытку или откройте сайт в браузере.", loading)
+        }
     }
 
     var containerHeightPx by remember { mutableIntStateOf(0) }
@@ -506,8 +563,8 @@ fun WebAppScreen(
         label = "webapp_expand_progress"
     )
 
-    LaunchedEffect(isMinimized, expandProgress, webViewRef) {
-        webViewRef?.visibility = if (isMinimized && expandProgress <= 0.02f) View.INVISIBLE else View.VISIBLE
+    LaunchedEffect(isMinimized, expandProgress, hostRef) {
+        hostRef?.visibility = if (isMinimized && expandProgress <= 0.02f) View.INVISIBLE else View.VISIBLE
     }
 
     if (controller.showGameScoreShareConfirmation && !isMinimized) {
@@ -595,7 +652,7 @@ fun WebAppScreen(
     }
 
     BackHandler(enabled = !isMinimized) {
-        controller.handleHardwareBack()
+        goBack()
     }
 
     val bgColor = controller.resolveColor(
@@ -694,20 +751,18 @@ fun WebAppScreen(
                         isInternal = resolvedApp?.isInternal == true,
                         isFullscreen = false,
                         headerColor = if (showSplash && !customHeaderApplied) splashHeaderColor else headerColor,
-                        backButtonVisible = controller.backButtonVisible,
+                        backButtonVisible = hasBackAction,
                         settingsButtonVisible = controller.settingsButtonVisible,
                         hasBotProfile = candidateBotId.isNotBlank(),
-                        onBackClick = { controller.dispatchEventToJs("backButtonClicked") },
+                        onBackClick = ::goBack,
                         onCloseClick = { controller.requestCloseAttempt() },
                         onMinimizeClick = { onMinimize?.invoke() ?: controller.requestCloseAttempt() },
                         onSettingsClick = { controller.dispatchEventToJs("settingsButtonClicked") },
                         onOpenBotProfile = onOpenBotProfile,
-                        onReload = {
-                            pageError = null
-                            isPageLoading = true
-                            loadingProgress = 10
-                            reloadNonce++
-                        },
+                        onReload = ::retryLaunch,
+                        onOpenInBrowser = if (isWebPage(effectiveUrl)) {
+                            { openBrowser(hostRef?.current?.url?.takeIf(::isWebPage) ?: effectiveUrl) }
+                        } else null,
                         onToggleFullscreen = {
                             controller.launchMode = MiniAppLaunchMode.FULLSCREEN
                             controller.dispatchEventToJs("fullscreenChanged", JSONObject().put("is_fullscreen", true))
@@ -769,72 +824,27 @@ fun WebAppScreen(
                         }
                     }
 
-                    key(controller) {
+                    if (!rendererGone) key(controller) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
-                                WebView(ctx).apply {
-                                    val webViewInstance = this
-                                    webViewRef = webViewInstance
-                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                    isFocusable = true
-                                    isFocusableInTouchMode = true
-                                    overScrollMode = View.OVER_SCROLL_NEVER
-                                    isHorizontalScrollBarEnabled = false
-                                    CookieManager.getInstance().apply {
-                                        setAcceptCookie(true)
-                                        setAcceptThirdPartyCookies(webViewInstance, true)
-                                    }
-                                    settings.apply {
-                                        javaScriptEnabled = true
-                                        domStorageEnabled = true
-                                        databaseEnabled = true
-                                        useWideViewPort = true
-                                        loadWithOverviewMode = true
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                        javaScriptCanOpenWindowsAutomatically = true
-                                        setSupportMultipleWindows(false)
-                                        mediaPlaybackRequiresUserGesture = false
-                                        loadsImagesAutomatically = true
-                                        cacheMode = WebSettings.LOAD_DEFAULT
-                                        allowFileAccess = true
-                                        allowContentAccess = true
-                                        val cleanUa = userAgentString
-                                            .replace("; wv)", ")")
-                                            .replace("; wv;", ";")
-                                        val tgUa = "KuoteX-Android/1.0 Telegram-Android/11.3.3 " +
-                                            "(Android ${Build.VERSION.RELEASE}; SDK ${Build.VERSION.SDK_INT}; HIGH)"
-                                        userAgentString = "$cleanUa $tgUa"
-                                    }
-                                    controller.attachToWebView(this, protectedSdkScript, initBundle)
+                                val host = MiniAppWebViewHost(ctx)
+                                hostRef = host
+                                host.onPopupVisibilityChanged = { popupVisible = it }
+                                host.main.apply {
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    if (hasBridge) controller.attachToWebView(this, protectedSdkScript, initBundle)
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onCreateWindow(
                                             view: WebView?,
                                             isDialog: Boolean,
                                             isUserGesture: Boolean,
-                                            resultMsg: android.os.Message?
-                                        ): Boolean {
-                                            // Keep popup requests in the existing WebView instead of creating a blank window.
-                                            return false
-                                        }
+                                            resultMsg: Message?
+                                        ): Boolean = host.openPopup(resultMsg, isUserGesture, navigation)
 
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                             loadingProgress = newProgress
-                                            if (newProgress >= 95 || controller.isReady) showSplash = false
                                             if (newProgress >= 100) isPageLoading = false
-                                        }
-
-                                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                            if (consoleMessage != null) {
-                                                val msg = "[${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] " +
-                                                    consoleMessage.message()
-                                                when (consoleMessage.messageLevel()) {
-                                                    ConsoleMessage.MessageLevel.ERROR -> Log.e("MiniAppWebView", msg)
-                                                    ConsoleMessage.MessageLevel.WARNING -> Log.w("MiniAppWebView", msg)
-                                                    else -> Log.d("MiniAppWebView", msg)
-                                                }
-                                            }
-                                            return true
                                         }
 
                                         override fun onJsAlert(
@@ -969,15 +979,16 @@ fun WebAppScreen(
                                             view: WebView?,
                                             request: WebResourceRequest?
                                         ): WebResourceResponse? {
-                                            val requestUrl = request?.url
-                                            val scheme = requestUrl?.scheme?.lowercase()
-                                            val host = requestUrl?.host?.lowercase()
+                                            if (!hasBridge || request?.isForMainFrame != false) return null
+                                            val requestUrl = request.url
+                                            val scheme = requestUrl.scheme?.lowercase()
+                                            val scriptHost = requestUrl.host?.lowercase()
                                             val isTelegramSdkScript = (scheme == "https" || scheme == "http") && (
-                                                ((host == "telegram.org" || host == "www.telegram.org" || host == "core.telegram.org") &&
+                                                ((scriptHost == "telegram.org" || scriptHost == "www.telegram.org" || scriptHost == "core.telegram.org") &&
                                                     (requestUrl.path == "/js/telegram-web-app.js" ||
                                                         requestUrl.path == "/js/telegram-widget.js" ||
                                                         (gameContext != null && requestUrl.path == "/js/games.js"))) ||
-                                                    (host == "oauth.telegram.org" &&
+                                                    (scriptHost == "oauth.telegram.org" &&
                                                         requestUrl.path == "/js/telegram-login.js")
                                                 )
                                             if (isTelegramSdkScript) {
@@ -996,156 +1007,107 @@ fun WebAppScreen(
                                         }
 
                                         override fun shouldOverrideUrlLoading(
-                                            view: WebView?,
-                                            request: WebResourceRequest?
+                                            view: WebView,
+                                            request: WebResourceRequest
                                         ): Boolean {
-                                            val targetUri = request?.url ?: return false
-                                            val targetStr = targetUri.toString()
-                                            val scheme = targetUri.scheme?.lowercase().orEmpty()
-                                            val host = targetUri.host?.lowercase().orEmpty()
-                                            if (scheme == "tg" || scheme == "kuotex" ||
-                                                host in setOf("t.me", "telegram.me", "kuotex.me")
-                                            ) {
-                                                currentOpenTelegramLink(targetStr)
-                                                return true
+                                            val handled = navigation.shouldOverride(view, request)
+                                            if (handled && request.isForMainFrame && hasVisiblePage) {
+                                                pendingDocument = null
+                                                isPageLoading = false
                                             }
-                                            if (scheme in setOf("http", "https", "about", "data", "blob")) {
-                                                if (isOAuthUrl(targetUri) && request.hasGesture() &&
-                                                    openOAuthCustomTab(context, targetUri, headerColor.toArgb())
-                                                ) {
-                                                    return true
-                                                }
-                                                return false
-                                            }
-                                            if (scheme == "intent") {
-                                                val parsedIntent = runCatching {
-                                                    Intent.parseUri(targetStr, Intent.URI_INTENT_SCHEME)
-                                                }.getOrNull()
-                                                if (parsedIntent != null) {
-                                                    parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE)
-                                                    parsedIntent.component = null
-                                                    parsedIntent.selector = null
-                                                    val launched = runCatching {
-                                                        context.startActivity(parsedIntent)
-                                                        true
-                                                    }.getOrDefault(false)
-                                                    if (!launched) {
-                                                        val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
-                                                        if (!fallbackUrl.isNullOrBlank()) {
-                                                            val fallbackUri = Uri.parse(fallbackUrl)
-                                                            if (fallbackUri.scheme?.lowercase() in setOf("http", "https")) {
-                                                                view?.loadUrl(fallbackUrl)
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                return true
-                                            }
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
-                                            }
-                                            return true
+                                            return handled
                                         }
 
                                         override fun onPageStarted(
-                                            view: WebView?,
+                                            view: WebView,
                                             startedUrl: String?,
                                             favicon: android.graphics.Bitmap?
                                         ) {
-                                            super.onPageStarted(view, startedUrl, favicon)
+                                            pendingDocument = startedUrl ?: view.url
                                             pageError = null
                                             isPageLoading = true
-                                            if (view != null) {
-                                                controller.onNavigationStarted(view)
-                                                controller.injectSdk(
-                                                    view = view,
-                                                    pageUrl = startedUrl ?: view.url,
-                                                    protectedSdkScript = currentProtectedSdkScript,
-                                                    publicSdkScript = currentPublicSdkScript,
-                                                    initBundle = initBundle
-                                                )
-                                            }
+                                            if (hasBridge) controller.onNavigationStarted(view)
                                         }
 
-                                        override fun onPageCommitVisible(view: WebView?, pageUrl: String?) {
-                                            super.onPageCommitVisible(view, pageUrl)
-                                            if (view != null) {
-                                                controller.injectSdk(
-                                                    view = view,
-                                                    pageUrl = pageUrl ?: view.url,
-                                                    protectedSdkScript = currentProtectedSdkScript,
-                                                    publicSdkScript = currentPublicSdkScript,
-                                                    initBundle = initBundle
-                                                )
-                                            }
+                                        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                                            canGoBack = view.canGoBack()
                                         }
 
-                                        override fun onPageFinished(view: WebView?, finishedUrl: String?) {
-                                            super.onPageFinished(view, finishedUrl)
-                                            if (view != null) {
-                                                controller.injectSdk(
-                                                    view = view,
-                                                    pageUrl = finishedUrl ?: view.url,
-                                                    protectedSdkScript = currentProtectedSdkScript,
-                                                    publicSdkScript = currentPublicSdkScript,
-                                                    initBundle = initBundle
-                                                )
-                                            }
-                                            runCatching { CookieManager.getInstance().flush() }
+                                        private fun documentVisible(view: WebView, url: String?) {
+                                            if (host !== hostRef || pageError != null || url == "about:blank") return
+                                            if (url != view.url && !sameWebDocument(url, view.url)) return
+                                            pendingDocument = null
+                                            hasVisiblePage = true
                                             showSplash = false
+                                            canGoBack = view.canGoBack()
+                                            if (hasBridge) {
+                                                controller.injectSdk(
+                                                    view, url, currentProtectedSdkScript, currentPublicSdkScript, initBundle
+                                                )
+                                            }
+                                        }
+
+                                        override fun onPageCommitVisible(view: WebView, pageUrl: String?) {
+                                            documentVisible(view, pageUrl)
+                                        }
+
+                                        override fun onPageFinished(view: WebView, finishedUrl: String?) {
+                                            documentVisible(view, finishedUrl)
+                                            if (pendingDocument != null || pageError != null || host !== hostRef) return
                                             isPageLoading = false
                                             loadingProgress = 100
-                                            controller.dispatchEventToJs("activated")
-                                            controller.emitSafeAreas(currentSafeArea, currentContentSafeArea)
-                                            controller.emitViewportChanged(viewportCssHeight, isStable = true)
+                                            if (hasBridge) {
+                                                controller.dispatchEventToJs("activated")
+                                                controller.emitSafeAreas(currentSafeArea, currentContentSafeArea)
+                                                controller.emitViewportChanged(viewportCssHeight, isStable = true)
+                                            }
                                         }
 
                                         override fun onReceivedError(
-                                            view: WebView?,
-                                            request: WebResourceRequest?,
-                                            error: WebResourceError?
+                                            view: WebView,
+                                            request: WebResourceRequest,
+                                            error: WebResourceError
                                         ) {
-                                            super.onReceivedError(view, request, error)
-                                            if (request?.isForMainFrame == true) {
-                                                val desc = error?.description?.toString().orEmpty()
-                                                if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
-                                                showSplash = false
-                                                isPageLoading = false
-                                                pageError = MiniAppLoadError(
-                                                    title = "Сайт не отвечает",
-                                                    message = buildErrorExplanation(desc, request.url?.toString() ?: effectiveUrl),
-                                                    failingUrl = request.url?.toString() ?: effectiveUrl
-                                                )
+                                            if (!request.isForMainFrame || host !== hostRef) return
+                                            val desc = error.description.toString()
+                                            if (desc.contains("ERR_ABORTED", ignoreCase = true)) return
+                                            val failed = request.url.toString()
+                                            if (error.errorCode == ERROR_FAILED_SSL_HANDSHAKE) {
+                                                failSsl(failed)
+                                            } else {
+                                                failLoad("Сайт не отвечает", buildErrorExplanation(desc, browserUrl(failed)), failed)
                                             }
                                         }
 
-                                        override fun onReceivedSslError(
-                                            view: WebView?,
-                                            handler: SslErrorHandler?,
-                                            error: SslError?
-                                        ) {
-                                            handler?.cancel()
-                                            val failingUrl = error?.url.orEmpty()
-                                            val pageUrl = view?.url ?: effectiveUrl
-                                            val failingHost = Uri.parse(failingUrl).host
-                                            val pageHost = Uri.parse(pageUrl).host
-                                            val isMainDocumentError = failingUrl == pageUrl ||
-                                                (!failingHost.isNullOrBlank() &&
-                                                    failingHost.equals(pageHost, ignoreCase = true))
-                                            if (!isMainDocumentError) return
-                                            showSplash = false
-                                            isPageLoading = false
-                                            pageError = MiniAppLoadError(
-                                                title = "Ошибка защищённого соединения",
-                                                message = "Сервер вернул некорректный SSL-сертификат. Можно повторить или открыть страницу во внешнем браузере.",
-                                                failingUrl = failingUrl.ifBlank { effectiveUrl }
+                                        private fun failSsl(url: String) {
+                                            failLoad(
+                                                "Ошибка защищённого соединения",
+                                                "Не удалось проверить сертификат сайта. Повторите попытку или откройте страницу в браузере.",
+                                                url
                                             )
+                                        }
+
+                                        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                                            handler.cancel()
+                                            if (host === hostRef && sameWebDocument(error.url, pendingDocument)) {
+                                                failSsl(error.url)
+                                            }
+                                        }
+
+                                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                            if (host === hostRef) {
+                                                rendererGone = true
+                                                canGoBack = false
+                                                failLoad("Страница закрылась", "Повторите попытку, чтобы загрузить её заново.", effectiveUrl)
+                                            }
+                                            return true
                                         }
                                     }
                                 }
+                                host
                             },
                             onReset = null,
-                            onRelease = { webView ->
+                            onRelease = { host ->
                                 pendingFilePathCallback?.onReceiveValue(null)
                                 pendingFilePathCallback = null
                                 pendingWebPermissionRequest?.deny()
@@ -1153,21 +1115,22 @@ fun WebAppScreen(
                                 pendingGeoCallback?.let { (origin, cb) -> cb.invoke(origin, false, false) }
                                 pendingGeoCallback = null
                                 runCatching { CookieManager.getInstance().flush() }
-                                if (webViewRef === webView) webViewRef = null
-                                controller.detachFromWebView()
-                                webView.destroy()
+                                if (hostRef === host) hostRef = null
+                                if (controller.webView === host.main) controller.detachFromWebView()
+                                host.release()
                             },
-                            update = { webView ->
-                                val nextLoad = reloadNonce to (internalHtml ?: launchUrl)
-                                if (webView.tag != nextLoad) {
-                                    webView.tag = nextLoad
+                            update = { host ->
+                                val webView = host.main
+                                if (webView.tag != reloadNonce) {
+                                    webView.tag = reloadNonce
                                     pageError = null
                                     showSplash = true
                                     isPageLoading = true
                                     loadingProgress = 10
+                                    pendingDocument = if (internalHtml != null) internalBaseUrl else launchUrl
                                     webView.stopLoading()
                                     if (internalHtml != null) {
-                                        webView.loadDataWithBaseURL(internalBaseUrl, internalHtml, "text/html", "UTF-8", null)
+                                        webView.loadDataWithBaseURL(internalBaseUrl, internalHtml, "text/html", "UTF-8", internalBaseUrl)
                                     } else {
                                         webView.loadUrl(launchUrl)
                                     }
@@ -1219,7 +1182,7 @@ fun WebAppScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 Text(
-                                    text = error.failingUrl,
+                                    text = Uri.parse(error.failingUrl).host.orEmpty(),
                                     color = textSecondary.copy(alpha = 0.72f),
                                     fontSize = 11.sp,
                                     maxLines = 2,
@@ -1228,12 +1191,7 @@ fun WebAppScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Button(
-                                    onClick = {
-                                        pageError = null
-                                        isPageLoading = true
-                                        loadingProgress = 10
-                                        reloadNonce++
-                                    },
+                                    onClick = ::retryLaunch,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                                     modifier = Modifier
@@ -1246,13 +1204,7 @@ fun WebAppScreen(
                                     Text("Повторить", fontWeight = FontWeight.SemiBold)
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(error.failingUrl)))
-                                        }.onFailure {
-                                            Toast.makeText(context, "Не удалось открыть браузер", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
+                                    onClick = { openBrowser(error.failingUrl) },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1303,13 +1255,7 @@ fun WebAppScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Surface(
-                                    onClick = {
-                                        if (controller.backButtonVisible) {
-                                            controller.dispatchEventToJs("backButtonClicked")
-                                        } else {
-                                            controller.requestCloseAttempt()
-                                        }
-                                    },
+                                    onClick = ::goBack,
                                     shape = CircleShape,
                                     color = Color.Black.copy(alpha = 0.56f),
                                     modifier = Modifier
@@ -1318,8 +1264,8 @@ fun WebAppScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = if (controller.backButtonVisible) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
-                                            contentDescription = if (controller.backButtonVisible) "Назад" else "Закрыть",
+                                            imageVector = if (hasBackAction) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Close,
+                                            contentDescription = if (hasBackAction) "Назад" else "Закрыть",
                                             tint = Color.White,
                                             modifier = Modifier.size(19.dp)
                                         )

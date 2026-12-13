@@ -302,13 +302,16 @@ object MiniAppInitDataBuilder {
         themeParams: MiniAppThemeParams,
         version: String = "8.0",
         platform: String = "android",
-        includeInitData: Boolean = true
+        includeInitData: Boolean = true,
+        isGame: Boolean = false
     ): String {
         val trimmed = baseUrl.trim()
         if (trimmed.isBlank() || trimmed.startsWith("internal://", ignoreCase = true)) {
             return trimmed
         }
         val hashIdx = trimmed.indexOf('#')
+        // SPAs own their hash route. Bot pages can still read initData from the scoped SDK.
+        if (!isGame && (hashIdx >= 0 || isExternalSite(Uri.parse(trimmed).host))) return trimmed
         val existingFragment = if (hashIdx >= 0) trimmed.substring(hashIdx + 1) else ""
         if (existingFragment.contains("tgWebAppData=") || existingFragment.contains("tgWebAppVersion=")) {
             return trimmed

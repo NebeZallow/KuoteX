@@ -7,7 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.webkit.JavascriptInterface
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
 import android.webkit.WebView
@@ -18,9 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,13 +50,24 @@ class MiniAppRuntimeController(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     var webView: WebView? = null
-    val allowedOrigins: List<String>? = buildAllowedOrigins(allowedPageUrl, sameOriginRestriction, gameContext)
-    val sdkOrigin: String? = allowedOrigins?.firstOrNull()
-    private var hasScopedBridge = false
-    private var hasDocumentStartScript = false
+    internal val launchOrigins = buildAllowedOrigins(allowedPageUrl).filter { origin ->
+        !isExternalSite(origin.toHttpUrlOrNull()?.host)
+    }.toSet()
+    val allowedOrigins: List<String>? = if (!sameOriginRestriction && gameContext == null && launchOrigins.isNotEmpty()) {
+        null
+    } else {
+        launchOrigins.toList()
+    }
+    private var hasScopedListener = false
+    private var documentStartScript: ScriptHandler? = null
+    private var committedOrigin: String? = null
     private var replyProxy: JavaScriptReplyProxy? = null
     private var fallbackPort: WebMessagePort? = null
+    private var fallbackPortReady = false
+    private val pendingEvents = ArrayDeque<String>()
+    @Volatile
     private var navigationVersion = 0
+    private var locationPermissionNavigation: Int? = null
 
     var launchMode by mutableStateOf(initialLaunchMode)
     var isClosingConfirmationEnabled by mutableStateOf(false)
@@ -93,48 +105,63 @@ class MiniAppRuntimeController(
     )
 
     fun attachToWebView(view: WebView, protectedSdkScript: String, initBundle: MiniAppInitBundle) {
+        detachFromWebView()
         webView = view
-        hasScopedBridge = false
-        hasDocumentStartScript = false
-        runCatching { view.removeJavascriptInterface("Android") }
-        runCatching { view.removeJavascriptInterface("TelegramWebviewProxy") }
-        view.addJavascriptInterface(createJsInterface(), "Android")
-        view.addJavascriptInterface(createTelegramProxyInterface(), "TelegramWebviewProxy")
-
-        val originRules = allowedOrigins?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("*")
+        if (launchOrigins.isEmpty()) return
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             val initMessage = initBundle.toBridgeMessage(gameContext)
-            val attached = runCatching {
-                WebViewCompat.addWebMessageListener(view, "KuoteXNative", originRules) { sender, message, sourceOrigin, isMainFrame, reply ->
-                    if (sender !== webView || !isMainFrame || !isOriginAllowed(sourceOrigin.toString()) ||
-                        message.type != WebMessageCompat.TYPE_STRING
+            hasScopedListener = runCatching {
+                WebViewCompat.addWebMessageListener(view, NATIVE_BRIDGE, launchOrigins) { sender, message, sourceOrigin, isMainFrame, reply ->
+                    val origin = webOrigin(sourceOrigin.toString())
+                    if (sender !== webView || !isMainFrame || origin == null || origin != committedOrigin ||
+                        origin != webOrigin(sender.url) || origin !in launchOrigins || message.type != WebMessageCompat.TYPE_STRING
                     ) {
                         return@addWebMessageListener
                     }
                     if (message.data == BRIDGE_READY) {
                         replyProxy = reply
                         reply.postMessage(initMessage)
-                    } else {
-                        handleBridgeMessage(message.data)
+                        flushPendingEvents(reply::postMessage)
+                    } else if (replyProxy === reply) {
+                        // AndroidX supplies one reply proxy per injected object in each frame.
+                        handleBridgeMessage(message.data, origin)
                     }
                 }
             }.isSuccess
-            hasScopedBridge = attached
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            hasDocumentStartScript = runCatching {
-                WebViewCompat.addDocumentStartJavaScript(view, protectedSdkScript, originRules)
-            }.isSuccess
+            documentStartScript = runCatching {
+                WebViewCompat.addDocumentStartJavaScript(view, protectedSdkScript, launchOrigins)
+            }.getOrNull()
         }
     }
 
     fun onNavigationStarted(view: WebView) {
         if (webView !== view) return
         navigationVersion++
+        committedOrigin = null
         replyProxy = null
-        // A scoped reply proxy stays bound to the document that created it. A new
-        // document's handshake replaces it without depending on callback order.
         closeFallbackPort()
+        pendingEvents.clear()
+        locationPermissionNavigation = null
+        hardware.release()
+        isReady = false
+        isClosingConfirmationEnabled = false
+        isVerticalSwipesEnabled = true
+        isOrientationLocked = false
+        headerColorHex = defaultTheme.headerBgColor
+        backgroundColorHex = defaultTheme.bgColor
+        bottomBarColorHex = defaultTheme.bottomBarBgColor
+        mainButton = MiniAppBottomButtonState(type = "main")
+        secondaryButton = MiniAppBottomButtonState(type = "secondary")
+        backButtonVisible = false
+        settingsButtonVisible = false
+        activePopup = null
+        activeQrScan = null
+        activePermissionPrompt = null
+        activeOidcRequest = null
+        activeDownloadRequest = null
+        showCloseConfirmDialog = false
         showGameScoreShareConfirmation = false
     }
 
@@ -146,17 +173,15 @@ class MiniAppRuntimeController(
         initBundle: MiniAppInitBundle
     ) {
         if (view !== webView) return
-        val candidateUrl = pageUrl ?: view.url
-        val allowedForOrigin = isOriginAllowed(candidateUrl)
-        val scriptToInject = if (allowedForOrigin) protectedSdkScript else publicSdkScript
-
+        val targetOrigin = webOrigin(pageUrl ?: view.url) ?: return
+        if (!isOriginAllowed(targetOrigin) || webOrigin(view.url) != targetOrigin) return
+        committedOrigin = targetOrigin
+        val sdkScript = if (targetOrigin in launchOrigins) protectedSdkScript else publicSdkScript
         val currentNavigation = navigationVersion
-        view.evaluateJavascript(scriptToInject) {
-            if (!allowedForOrigin) return@evaluateJavascript
-            val targetOrigin = webOrigin(view.url ?: candidateUrl)
-            // WebMessage targets the current main frame using WebView's actual origin.
-            if (targetOrigin == null || hasScopedBridge || fallbackPort != null || view !== webView ||
-                currentNavigation != navigationVersion || !isOriginAllowed(targetOrigin)
+        view.evaluateJavascript("if (window === window.top && window.location.origin === ${JSONObject.quote(targetOrigin)}) {\n$sdkScript\n}") {
+            if (hasScopedListener && targetOrigin in launchOrigins) return@evaluateJavascript
+            if (fallbackPort != null || view !== webView || currentNavigation != navigationVersion ||
+                targetOrigin != committedOrigin || webOrigin(view.url) != targetOrigin
             ) {
                 return@evaluateJavascript
             }
@@ -165,19 +190,32 @@ class MiniAppRuntimeController(
                 fallbackPort = localPort
                 localPort.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
                     override fun onMessage(port: WebMessagePort?, message: WebMessage?) {
-                        if (port === fallbackPort && webView === view && isOriginAllowed(view.url)) {
-                            handleBridgeMessage(message?.data)
+                        if (port !== fallbackPort || webView !== view || currentNavigation != navigationVersion ||
+                            targetOrigin != committedOrigin || webOrigin(view.url) != targetOrigin
+                        ) return
+                        if (message?.data == BRIDGE_READY) {
+                            localPort.postMessage(WebMessage(initBundle.toBridgeMessage(gameContext)))
+                            fallbackPortReady = true
+                            flushPendingEvents { localPort.postMessage(WebMessage(it)) }
+                        } else if (fallbackPortReady) {
+                            handleBridgeMessage(message?.data, targetOrigin)
                         }
                     }
                 })
-                view.postWebMessage(WebMessage(initBundle.toBridgeMessage(gameContext), arrayOf(pagePort)), Uri.parse(targetOrigin))
-            }
+                view.postWebMessage(WebMessage(PORT_OFFER, arrayOf(pagePort)), Uri.parse(targetOrigin))
+            }.onFailure { closeFallbackPort() }
         }
     }
 
     fun detachFromWebView() {
+        webView?.let { view ->
+            documentStartScript?.remove()
+            if (hasScopedListener) WebViewCompat.removeWebMessageListener(view, NATIVE_BRIDGE)
+            onNavigationStarted(view)
+        }
+        hasScopedListener = false
+        documentStartScript = null
         replyProxy = null
-        closeFallbackPort()
         webView = null
     }
 
@@ -201,40 +239,40 @@ class MiniAppRuntimeController(
     private fun isOnGameOrigin(): Boolean = allowedOrigins != null && isOriginAllowed(webView?.url)
 
     fun isOriginAllowed(urlOrOrigin: String?): Boolean {
-        val origins = allowedOrigins ?: return true
-        val resolved = webOrigin(urlOrOrigin) ?: return false
-        return resolved in origins
-    }
-
-    private fun isEventAllowedForCurrentPage(eventType: String): Boolean {
-        if (isOriginAllowed(webView?.url)) return true
-        return eventType in SAFE_UI_ONLY_EVENTS
+        val parsed = urlOrOrigin?.toHttpUrlOrNull() ?: return false
+        if (isExternalSite(parsed.host)) return false
+        return allowedOrigins?.contains(parsed.webOrigin()) ?: true
     }
 
     private fun closeFallbackPort() {
         fallbackPort?.close()
         fallbackPort = null
+        fallbackPortReady = false
     }
 
     fun dispatchEventToJs(eventType: String, payload: JSONObject = JSONObject()) {
+        val currentNavigation = navigationVersion
         mainHandler.post {
             val view = webView ?: return@post
-            if (!isOriginAllowed(view.url)) return@post
+            val origin = committedOrigin ?: return@post
+            if (currentNavigation != navigationVersion || webOrigin(view.url) != origin) return@post
             val message = JSONObject().put("type", "event").put("eventType", eventType).put("payload", payload).toString()
             val activeReply = replyProxy
             if (activeReply != null) {
                 activeReply.postMessage(message)
                 return@post
             }
-            val activePort = fallbackPort
+            val activePort = fallbackPort?.takeIf { fallbackPortReady }
             if (activePort != null) {
                 activePort.postMessage(WebMessage(message))
                 return@post
             }
-            val js = "window.Telegram && window.Telegram.WebView && window.Telegram.WebView.receiveEvent(" +
-                "${JSONObject.quote(eventType)}, ${payload});"
-            view.evaluateJavascript(js, null)
+            if (pendingEvents.size < 100) pendingEvents.addLast(message)
         }
+    }
+
+    private fun flushPendingEvents(send: (String) -> Unit) {
+        while (pendingEvents.isNotEmpty()) send(pendingEvents.removeFirst())
     }
 
     fun requestCloseAttempt() {
@@ -308,6 +346,7 @@ class MiniAppRuntimeController(
     }
 
     fun onPermissionResolved(type: MiniAppPermissionType, granted: Boolean, userPhone: String? = null) {
+        if (activePermissionPrompt?.type != type) return
         activePermissionPrompt = null
         when (type) {
             MiniAppPermissionType.WRITE_ACCESS -> {
@@ -353,6 +392,9 @@ class MiniAppRuntimeController(
     }
 
     fun onLocationPermissionResult(granted: Boolean) {
+        val requestedNavigation = locationPermissionNavigation
+        locationPermissionNavigation = null
+        if (requestedNavigation != navigationVersion) return
         hardware.emitLocationManagerStatus()
         if (granted) {
             hardware.emitCurrentLocation()
@@ -378,75 +420,14 @@ class MiniAppRuntimeController(
         return runCatching { Color(android.graphics.Color.parseColor(raw.trim())) }.getOrDefault(fallback)
     }
 
-    private fun createTelegramProxyInterface(): Any = object {
-        @JavascriptInterface
-        fun postEvent(eventType: String, eventData: String?) {
-            val json = eventData?.takeIf { it.isNotBlank() }?.let {
-                runCatching { JSONObject(it) }.getOrNull()
-            } ?: JSONObject()
-            mainHandler.post {
-                if (isEventAllowedForCurrentPage(eventType)) {
-                    handlePostEvent(eventType, json)
-                }
-            }
-        }
-    }
-
-    private fun createJsInterface(): Any = object {
-        @JavascriptInterface
-        fun postEvent(eventType: String, payloadJson: String) {
-            val json = runCatching { JSONObject(payloadJson) }.getOrElse { JSONObject() }
-            mainHandler.post {
-                if (isEventAllowedForCurrentPage(eventType)) {
-                    handlePostEvent(eventType, json)
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun closeWebApp() {
-            mainHandler.post { onClose() }
-        }
-
-        @JavascriptInterface
-        fun sendData(data: String) {
-            mainHandler.post {
-                if (!isOriginAllowed(webView?.url)) return@post
-                onSendData(data)
-                Toast.makeText(context, "Данные отправлены боту", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        @JavascriptInterface
-        fun showAlert(message: String) {
-            mainHandler.post {
-                activePopup = MiniAppPopupRequest(
-                    title = null,
-                    message = message,
-                    buttons = listOf(MiniAppPopupButton("ok", "ok", "OK"))
-                )
-            }
-        }
-
-        @JavascriptInterface
-        fun openLink(url: String) {
-            mainHandler.post { openExternalUrl(url) }
-        }
-
-        @JavascriptInterface
-        fun openInvoice(url: String) {
-            mainHandler.post { openExternalUrl(url) }
-        }
-    }
-
-    private fun handleBridgeMessage(message: String?) {
+    private fun handleBridgeMessage(message: String?, sourceOrigin: String) {
         val packet = message?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
         val eventType = packet.optString("eventType")
         val payload = packet.optJSONObject("payload") ?: JSONObject()
-        handlePostEvent(eventType, payload)
+        handlePostEvent(eventType, payload, sourceOrigin)
     }
 
-    private fun handlePostEvent(eventType: String, data: JSONObject) {
+    private fun handlePostEvent(eventType: String, data: JSONObject, sourceOrigin: String) {
         when (eventType) {
             "share_score" -> requestGameScoreSharing()
             "set_game_score" -> {
@@ -667,6 +648,7 @@ class MiniAppRuntimeController(
                 if (hardware.isLocationPermissionGranted()) {
                     hardware.emitCurrentLocation()
                 } else {
+                    locationPermissionNavigation = navigationVersion
                     onRequestLocationPermission()
                 }
             }
@@ -677,7 +659,7 @@ class MiniAppRuntimeController(
                     nonce = data.optString("nonce"),
                     state = data.optString("state"),
                     redirectUri = data.optString("redirect_uri"),
-                    pageOrigin = data.optString("origin").ifBlank { sdkOrigin.orEmpty() },
+                    pageOrigin = sourceOrigin,
                     requestWriteAccess = data.optBoolean("request_access", false)
                 )
                 val allowed = onValidateOidcRequest?.invoke(req) ?: true
@@ -784,40 +766,12 @@ class MiniAppRuntimeController(
     }
 
     private companion object {
+        const val NATIVE_BRIDGE = "KuoteXNative"
         const val BRIDGE_READY = "kuotex_bridge_ready"
-        val SAFE_UI_ONLY_EVENTS = setOf(
-            "web_app_ready",
-            "iframe_ready",
-            "web_app_expand",
-            "web_app_close",
-            "web_app_request_fullscreen",
-            "web_app_exit_fullscreen",
-            "web_app_request_theme",
-            "web_app_request_viewport",
-            "web_app_request_safe_area",
-            "web_app_request_content_safe_area",
-            "web_app_set_header_color",
-            "web_app_set_background_color",
-            "web_app_set_bottom_bar_color",
-            "web_app_setup_main_button",
-            "web_app_setup_secondary_button",
-            "web_app_setup_back_button",
-            "web_app_setup_settings_button",
-            "web_app_setup_closing_behavior",
-            "web_app_setup_swipe_behavior",
-            "web_app_toggle_orientation_lock",
-            "web_app_trigger_haptic_feedback",
-            "web_app_open_link",
-            "web_app_open_tg_link"
-        )
+        const val PORT_OFFER = "kuotex_bridge_port"
 
-        fun buildAllowedOrigins(
-            allowedPageUrl: String,
-            sameOriginRestriction: Boolean,
-            gameContext: MiniAppGameContext?
-        ): List<String>? {
-            if (!sameOriginRestriction && gameContext == null) return null
-            val parsed = allowedPageUrl.toHttpUrlOrNull() ?: return null
+        fun buildAllowedOrigins(allowedPageUrl: String): List<String> {
+            val parsed = allowedPageUrl.toHttpUrlOrNull() ?: return emptyList()
             val host = parsed.host
             val formattedHost = if (':' in host) "[$host]" else host
             val defaultPort = if (parsed.isHttps) 443 else 80
@@ -842,10 +796,13 @@ class MiniAppRuntimeController(
             return result.toList()
         }
 
-        fun webOrigin(url: String?): String? = url?.toHttpUrlOrNull()?.let {
-            val host = if (':' in it.host) "[${it.host}]" else it.host
-            val defaultPort = if (it.isHttps) 443 else 80
-            "${it.scheme}://$host" + if (it.port == defaultPort) "" else ":${it.port}"
+        fun webOrigin(url: String?): String? = url?.toHttpUrlOrNull()?.webOrigin()
+
+        fun HttpUrl.webOrigin(): String {
+            val formattedHost = if (':' in host) "[$host]" else host
+            val defaultPort = if (isHttps) 443 else 80
+            val portSuffix = if (port == defaultPort) "" else ":$port"
+            return "$scheme://$formattedHost$portSuffix"
         }
 
         fun MiniAppInitBundle.toBridgeMessage(game: MiniAppGameContext?): String = JSONObject()
