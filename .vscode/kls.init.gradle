@@ -1,0 +1,25 @@
+// Only used by kls-classpath.bat. AGP 9 no longer exposes applicationVariants
+// to fwcd's bundled Gradle script. Read the actual Kotlin compiler inputs.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    app.tasks.register('exportKlsClasspath') {
+        dependsOn 'generateDebugRFile', 'generateDebugAndroidTestRFile'
+        doLast {
+            def paths = new LinkedHashSet<File>()
+            def output = app.layout.buildDirectory.get().asFile.toPath()
+            ['compileDebugKotlin', 'compileDebugUnitTestKotlin', 'compileDebugAndroidTestKotlin'].each { name ->
+                app.tasks.getByName(name).libraries.files.each { file ->
+                    // KLS indexes app sources directly. Exclude the tests' potentially
+                    // stale copy of the app and keep only generated resource jars.
+                    if (file.exists() && (!file.toPath().startsWith(output) || file.name == 'R.jar')) {
+                        paths.add(file)
+                    }
+                }
+            }
+            def javaClasses = app.tasks.getByName('compileDebugJavaWithJavac').destinationDirectory.get().asFile
+            if (javaClasses.isDirectory()) paths.add(javaClasses) // generated BuildConfig
+            def target = gradle.rootProject.file('.gradle/kls-classpath.txt')
+            target.setText(paths.join(File.pathSeparator), 'UTF-8')
+        }
+    }
+}
