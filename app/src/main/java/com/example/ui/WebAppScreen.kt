@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Bundle
 import android.os.Build
 import android.util.Log
 import android.view.View
@@ -138,6 +139,22 @@ private data class MiniAppLoadError(
     val message: String,
     val failingUrl: String
 )
+
+private fun isOAuthUrl(uri: Uri): Boolean {
+    val host = uri.host?.lowercase() ?: return false
+    return uri.scheme.equals("https", ignoreCase = true) &&
+        (host == "id.vk.com" || host == "oauth.vk.com" || host == "accounts.google.com")
+}
+
+private fun openOAuthCustomTab(context: Context, uri: Uri, toolbarColor: Int): Boolean {
+    val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        putExtra("android.support.customtabs.extra.SESSION", null as Bundle?)
+        putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", toolbarColor)
+    }
+    val chromeIntent = Intent(customTabIntent).setPackage("com.android.chrome")
+    if (runCatching { context.startActivity(chromeIntent) }.isSuccess) return true
+    return runCatching { context.startActivity(customTabIntent) }.isSuccess
+}
 
 private sealed interface MiniAppJsDialog {
     val message: String
@@ -791,6 +808,16 @@ fun WebAppScreen(
                                     }
                                     controller.attachToWebView(this, protectedSdkScript, initBundle)
                                     webChromeClient = object : WebChromeClient() {
+                                        override fun onCreateWindow(
+                                            view: WebView?,
+                                            isDialog: Boolean,
+                                            isUserGesture: Boolean,
+                                            resultMsg: android.os.Message?
+                                        ): Boolean {
+                                            // Keep popup requests in the existing WebView instead of creating a blank window.
+                                            return false
+                                        }
+
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                             loadingProgress = newProgress
                                             if (newProgress >= 95 || controller.isReady) showSplash = false
@@ -983,6 +1010,11 @@ fun WebAppScreen(
                                                 return true
                                             }
                                             if (scheme in setOf("http", "https", "about", "data", "blob")) {
+                                                if (isOAuthUrl(targetUri) && request.hasGesture() &&
+                                                    openOAuthCustomTab(context, targetUri, headerColor.toArgb())
+                                                ) {
+                                                    return true
+                                                }
                                                 return false
                                             }
                                             if (scheme == "intent") {
@@ -999,10 +1031,11 @@ fun WebAppScreen(
                                                     }.getOrDefault(false)
                                                     if (!launched) {
                                                         val fallbackUrl = parsedIntent.getStringExtra("browser_fallback_url")
-                                                        if (!fallbackUrl.isNullOrBlank() &&
-                                                            (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://"))
-                                                        ) {
-                                                            view?.loadUrl(fallbackUrl)
+                                                        if (!fallbackUrl.isNullOrBlank()) {
+                                                            val fallbackUri = Uri.parse(fallbackUrl)
+                                                            if (fallbackUri.scheme?.lowercase() in setOf("http", "https")) {
+                                                                view?.loadUrl(fallbackUrl)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1092,12 +1125,20 @@ fun WebAppScreen(
                                             error: SslError?
                                         ) {
                                             handler?.cancel()
+                                            val failingUrl = error?.url.orEmpty()
+                                            val pageUrl = view?.url ?: effectiveUrl
+                                            val failingHost = Uri.parse(failingUrl).host
+                                            val pageHost = Uri.parse(pageUrl).host
+                                            val isMainDocumentError = failingUrl == pageUrl ||
+                                                (!failingHost.isNullOrBlank() &&
+                                                    failingHost.equals(pageHost, ignoreCase = true))
+                                            if (!isMainDocumentError) return
                                             showSplash = false
                                             isPageLoading = false
                                             pageError = MiniAppLoadError(
                                                 title = "Ошибка защищённого соединения",
                                                 message = "Сервер вернул некорректный SSL-сертификат. Можно повторить или открыть страницу во внешнем браузере.",
-                                                failingUrl = error?.url ?: effectiveUrl
+                                                failingUrl = failingUrl.ifBlank { effectiveUrl }
                                             )
                                         }
                                     }
