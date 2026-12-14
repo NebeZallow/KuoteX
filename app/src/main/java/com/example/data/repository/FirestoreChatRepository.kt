@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import android.util.Log
 import com.example.analytics.AnalyticsTracker
-import com.example.analytics.FirebaseAnalyticsHelper
 import com.example.data.ChatDao
 import com.example.data.CryptoManager
 import com.example.data.DraftDao
@@ -16,19 +15,25 @@ import com.example.data.FirestoreClientProvider
 import com.example.data.OperationType
 import com.example.data.UserPreferencesRepository
 import com.example.data.handleFirestoreError
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.DocumentSnapshot
+import com.example.data.safeCurrentFirebaseUser
+import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -138,8 +143,6 @@ class FirestoreChatRepositoryImpl(
     private val userPreferencesRepository: UserPreferencesRepository? = null
 ) : FirestoreChatRepository {
 
-    private val repositoryScope = CoroutineScope(Dispatchers.IO)
-
     companion object {
         private const val TAG = "FirestoreChatRepo"
         private const val CHATS_COLLECTION = "chats"
@@ -180,39 +183,63 @@ class FirestoreChatRepositoryImpl(
         }
     }
 
-    /**
-     * Offline queue helper. Stored locally in the SQLCipher-protected Room DB for retry in [syncPendingMessages].
-     */
-    private suspend fun queueForRetry(
-        messageId: String,
-        chatId: String,
-        senderId: String,
-        text: String,
-        audioPath: String?,
-        mediaPath: String?,
-        mediaType: String?,
-        documentData: String?,
-        replyToMessageId: String?,
-        replyToMessageText: String?,
-        expiresIn: Long?,
-        status: String
+    private suspend fun commitMessage(
+        db: FirebaseFirestore,
+        message: QueuedMessage,
+        receiverId: String,
+        retry: Boolean = false
     ) {
-        queuedMessageDao.insertQueuedMessage(
-            QueuedMessage(
-                id = messageId,
-                chatId = chatId,
-                senderId = senderId,
-                text = text,
-                audioPath = audioPath,
-                mediaPath = mediaPath,
-                mediaType = mediaType,
-                documentData = documentData,
-                replyToMessageId = replyToMessageId,
-                replyToMessageText = replyToMessageText,
-                expiresIn = expiresIn,
-                status = status
-            )
+        val payload = mapOf(
+            "id" to message.id,
+            "chatId" to message.chatId,
+            "senderId" to message.senderId,
+            "receiverId" to receiverId,
+            "text" to message.text,
+            "audioPath" to message.audioPath,
+            "mediaPath" to message.mediaPath,
+            "mediaType" to message.mediaType,
+            "documentData" to message.documentData,
+            "locationData" to message.locationData,
+            "replyToMessageId" to message.replyToMessageId,
+            "replyToMessageText" to message.replyToMessageText?.take(500),
+            "timestamp" to message.createdAt,
+            "expiresAt" to message.expiresIn?.let { message.createdAt + it },
+            "isDelivered" to true,
+            "isRead" to false,
+            "createdAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }
+        val chatRef = db.collection(CHATS_COLLECTION).document(message.chatId)
+        val messageRef = chatRef.collection(MESSAGES_SUBCOLLECTION).document(message.id)
+        val preview = mutableMapOf<String, Any>(
+            "lastMessage" to message.text.take(4000),
+            "lastMessageTimestamp" to message.createdAt,
+            "lastSenderId" to message.senderId
         )
+        // set(merge) interprets dotted keys literally. Merge the recipient's
+        // nested unread count without replacing the other participants' counts.
+        if (receiverId.isNotBlank()) {
+            preview["unreadCounts"] = mapOf(receiverId to FieldValue.increment(1L))
+        }
+        if (retry) {
+            // A worker may restart after the server committed but before Room
+            // removed the queued row. Never increment the unread count twice.
+            db.runTransaction { transaction ->
+                val existing = transaction.get(messageRef)
+                if (existing.exists()) {
+                    check(existing.getString("senderId") == message.senderId &&
+                        existing.getString("chatId") == message.chatId)
+                } else {
+                    transaction.set(messageRef, payload)
+                    transaction.set(chatRef, preview, SetOptions.merge())
+                }
+                Unit
+            }.await()
+        } else {
+            val batch = db.batch()
+            batch.set(messageRef, payload)
+            batch.set(chatRef, preview, SetOptions.merge())
+            batch.commit().await()
+        }
     }
 
     override suspend fun getOrCreateDirectChat(
@@ -222,7 +249,7 @@ class FirestoreChatRepositoryImpl(
         otherUserName: String
     ): Result<Chat> = withContext(Dispatchers.IO) {
         val chatId = getDirectChatId(currentUserId, otherUserId)
-        val chatTitle = otherUserName.ifBlank { "User $otherUserId" }
+        val chatTitle = otherUserName.ifBlank { otherUserId }
 
         // 1. Check local Room DB first
         val existingLocalChat = chatDao.getChatById(chatId)
@@ -314,23 +341,14 @@ class FirestoreChatRepositoryImpl(
 
         // 1. Optimistic local persistence in Room
         try {
-            messageDao.insertMessage(
-                localMessage.copy(
-                    text = CryptoManager.encrypt(text),
-                    audioPath = audioPath?.let { CryptoManager.encrypt(it) },
-                    mediaPath = mediaPath?.let { CryptoManager.encrypt(it) },
-                    documentData = documentData?.let { CryptoManager.encrypt(it) }
-                )
-            )
-
-            // Update parent local chat
+            messageDao.insertMessage(localMessage.encryptedForCache())
             val currentChat = chatDao.getChatById(chatId)
             if (currentChat != null) {
                 chatDao.insertChat(
                     currentChat.copy(
                         lastMessage = text,
                         lastMessageTimestamp = timestamp,
-                        lastMessageSenderName = "You"
+                        lastMessageSenderName = "Вы"
                     )
                 )
             }
@@ -339,79 +357,31 @@ class FirestoreChatRepositoryImpl(
             Log.e(TAG, "Local message persistence error", e)
         }
 
-        // 2. Dispatch to Firebase Firestore
+        val outgoing = QueuedMessage(
+            id = messageId,
+            chatId = chatId,
+            senderId = senderId,
+            text = text,
+            audioPath = audioPath,
+            mediaPath = mediaPath,
+            mediaType = mediaType,
+            documentData = documentData,
+            locationData = locationData,
+            replyToMessageId = replyToMessageId,
+            replyToMessageText = replyToMessageText,
+            expiresIn = expiresIn,
+            createdAt = timestamp
+        )
         val db = getFirestore()
         if (db == null) {
-            // Queue for offline background sync
-            val queued = QueuedMessage(
-                id = messageId,
-                chatId = chatId,
-                senderId = senderId,
-                text = text,
-                audioPath = audioPath,
-                mediaPath = mediaPath,
-                mediaType = mediaType,
-                documentData = documentData,
-                replyToMessageId = replyToMessageId,
-                replyToMessageText = replyToMessageText,
-                expiresIn = expiresIn,
-                status = "QUEUED"
-            )
-            queuedMessageDao.insertQueuedMessage(queued)
+            queuedMessageDao.insertQueuedMessage(outgoing)
             return@withContext Result.success(localMessage)
         }
 
         val effectiveReceiverId = receiverId.ifBlank { resolveOtherUserId(chatId, senderId).orEmpty() }
-        val wireText = text
-        val wireLastMessage = text
-        val wireReplyText = replyToMessageText
-        val wireAudioPath = audioPath
-        val wireMediaPath = mediaPath
-        val wireDocumentData = documentData
-        val wireLocationData = locationData
-
         val msgPath = "$CHATS_COLLECTION/$chatId/$MESSAGES_SUBCOLLECTION/$messageId"
         try {
-            val messagePayload = hashMapOf<String, Any?>(
-                "id" to messageId,
-                "chatId" to chatId,
-                "senderId" to senderId,
-                "receiverId" to effectiveReceiverId.ifBlank { receiverId },
-                "text" to wireText,
-                "audioPath" to wireAudioPath,
-                "mediaPath" to wireMediaPath,
-                "mediaType" to mediaType,
-                "documentData" to wireDocumentData,
-                "locationData" to wireLocationData,
-                "replyToMessageId" to replyToMessageId,
-                "replyToMessageText" to wireReplyText,
-                "timestamp" to timestamp,
-                "expiresAt" to expiresAt,
-                "isDelivered" to true,
-                "isRead" to false,
-                "createdAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null }
-
-            val chatRef = db.collection(CHATS_COLLECTION).document(chatId)
-            val msgRef = chatRef.collection(MESSAGES_SUBCOLLECTION).document(messageId)
-
-            // Firestore Batch write
-            val batch = db.batch()
-            batch.set(msgRef, messagePayload)
-            batch.set(
-                chatRef,
-                mapOf(
-                    "lastMessage" to wireLastMessage,
-                    "lastMessageTimestamp" to timestamp,
-                    "lastSenderId" to senderId,
-                    "unreadCounts.$effectiveReceiverId" to FieldValue.increment(1)
-                ),
-                SetOptions.merge()
-            )
-
-            batch.commit().await()
-
-            // 3. Mark delivered in local Room DB
+            commitMessage(db, outgoing, effectiveReceiverId)
             messageDao.updateMessageDelivery(messageId, true)
             Log.d(TAG, "🔥 [Firestore Sync] Message $messageId synced to cloud chat $chatId")
 
@@ -429,167 +399,109 @@ class FirestoreChatRepositoryImpl(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, msgPath)
-            queueForRetry(
-                messageId = messageId,
-                chatId = chatId,
-                senderId = senderId,
-                text = text,
-                audioPath = audioPath,
-                mediaPath = mediaPath,
-                mediaType = mediaType,
-                documentData = documentData,
-                replyToMessageId = replyToMessageId,
-                replyToMessageText = replyToMessageText,
-                expiresIn = expiresIn,
-                status = "FAILED"
-            )
+            queuedMessageDao.insertQueuedMessage(outgoing.copy(status = "FAILED"))
             Result.success(localMessage)
         }
     }
 
-    override fun observeMessagesRealtime(chatId: String): Flow<List<Message>> = callbackFlow {
-        // Offline-first: immediately stream locally cached Room messages so full history is
-        // available instantly while offline or before Firestore delivers network updates.
-        val localCacheJob = launch {
-            messageDao.getMessagesForChat(chatId).collect { cachedList ->
-                trySend(cachedList.map { decryptMessage(it) })
-            }
-        }
-
-        val db = getFirestore()
-        if (db == null) {
-            awaitClose { localCacheJob.cancel() }
-            return@callbackFlow
-        }
-
-        val pathForMessages = "$CHATS_COLLECTION/$chatId/$MESSAGES_SUBCOLLECTION"
-        var listener: ListenerRegistration? = null
-        try {
-            listener = db.collection(CHATS_COLLECTION)
-                .document(chatId)
-                .collection(MESSAGES_SUBCOLLECTION)
-                .orderBy("timestamp", Query.Direction.ASCENDING)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        // Room cache stream stays active even if Firestore listener errors or is offline.
-                        handleFirestoreError(error, OperationType.LIST, pathForMessages)
-                        return@addSnapshotListener
-                    }
-
-                    if (snapshot != null) {
-                        val rawMessages = snapshot.documents.mapNotNull { doc ->
-                            parseMessageDocument(doc, chatId)
+    override fun observeMessagesRealtime(chatId: String): Flow<List<Message>> {
+        // Room is authoritative while caching is enabled. With caching disabled keep
+        // the server history in memory and merge only unsent local messages.
+        val remote = flow<List<Message>?> {
+            emit(null)
+            val db = getFirestore() ?: return@flow
+            val path = "$CHATS_COLLECTION/$chatId/$MESSAGES_SUBCOLLECTION"
+            try {
+                db.collection(path)
+                    .orderBy("timestamp", Query.Direction.ASCENDING)
+                    .snapshots(MetadataChanges.INCLUDE)
+                    .collect { snapshot ->
+                        val cacheEnabled = userPreferencesRepository?.offlineMessageCacheEnabled?.firstOrNull() ?: true
+                        if (!cacheEnabled) {
+                            emit(snapshot.documents.mapNotNull { doc ->
+                                firestoreMessage(doc.id, chatId, doc.data.orEmpty())
+                            })
+                            return@collect
                         }
 
-                        repositoryScope.launch {
-                            val cacheEnabled = userPreferencesRepository?.offlineMessageCacheEnabled?.firstOrNull() ?: true
-                            if (cacheEnabled) {
-                                val toPersist = rawMessages.map { msg ->
-                                    msg.copy(
-                                        text = CryptoManager.encrypt(msg.text),
-                                        audioPath = msg.audioPath?.let { CryptoManager.encrypt(it) },
-                                        mediaPath = msg.mediaPath?.let { CryptoManager.encrypt(it) },
-                                        documentData = msg.documentData?.let { CryptoManager.encrypt(it) }
-                                    )
+                        val changes = snapshot.getDocumentChanges(MetadataChanges.INCLUDE)
+                        val changed = changes.mapNotNull { change ->
+                            val doc = change.document
+                            // An optimistic local write may be rolled back. Only an
+                            // acknowledged snapshot can replace our queued copy.
+                            if (doc.metadata.hasPendingWrites()) return@mapNotNull null
+                            if (change.type == DocumentChange.Type.REMOVED) {
+                                val cached = messageDao.getMessageById(doc.id)
+                                if (cached?.chatId == chatId && cached.isDelivered) {
+                                    messageDao.deleteMessage(doc.id)
                                 }
-                                if (toPersist.isNotEmpty()) {
-                                    messageDao.insertMessages(toPersist)
-                                    val maxPerChat = userPreferencesRepository?.maxCachedMessagesPerChat?.firstOrNull()
-                                        ?: UserPreferencesRepository.DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT
-                                    if (maxPerChat > 0) {
-                                        messageDao.trimChatMessageCache(chatId, maxPerChat)
-                                    }
-                                }
-                                userPreferencesRepository?.recordChatCacheSync(chatId)
+                                null
                             } else {
-                                trySend(rawMessages)
+                                firestoreMessage(doc.id, chatId, doc.data)
                             }
                         }
+                        val maxPerChat = userPreferencesRepository?.maxCachedMessagesPerChat?.firstOrNull()
+                            ?: UserPreferencesRepository.DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT
+                        cacheMessages(chatId, changed, maxPerChat)
+                        emit(null)
                     }
-                }
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, pathForMessages)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.LIST, path)
+            }
         }
+        return getLocalMessages(chatId).combine(remote) { local, online ->
+            if (online == null) local
+            else (online + local.filterNot { it.isDelivered }).distinctBy { it.id }.sortedBy { it.timestamp }
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
 
-        awaitClose {
-            localCacheJob.cancel()
-            listener?.remove()
+    internal suspend fun cacheMessages(chatId: String, messages: List<Message>, maxPerChat: Int) {
+        if (messages.isNotEmpty()) {
+            messageDao.insertMessages(messages.map { it.encryptedForCache() })
+            if (maxPerChat > 0) messageDao.trimChatMessageCache(chatId, maxPerChat)
         }
-    }.flowOn(Dispatchers.IO)
+        userPreferencesRepository?.recordChatCacheSync(chatId)
+    }
 
-    override fun observeUserChatsRealtime(userId: String): Flow<List<Chat>> = callbackFlow {
-        // Offline-first: emit locally cached Room chats immediately
-        val localChatsJob = launch {
-            chatDao.getAllChats().collect { cachedChats ->
-                trySend(cachedChats)
+    override fun observeUserChatsRealtime(userId: String): Flow<List<Chat>> = channelFlow<List<Chat>> {
+        if (userId.isBlank()) {
+            send(emptyList())
+            return@channelFlow
+        }
+        launch {
+            getLocalChats().collect { chats ->
+                send(chats.filter { !it.id.startsWith("direct_") || resolveOtherUserId(it.id, userId) != null })
             }
         }
 
-        val db = getFirestore()
-        if (db == null) {
-            awaitClose { localChatsJob.cancel() }
-            return@callbackFlow
-        }
-
-        var listener: ListenerRegistration? = null
+        val db = getFirestore() ?: return@channelFlow
         try {
-            listener = db.collection(CHATS_COLLECTION)
+            // Room orders chats by lastMessageTimestamp. Ordering this query would
+            // require a composite index and omit chats without a first message.
+            db.collection(CHATS_COLLECTION)
                 .whereArrayContains("participants", userId)
-                .orderBy("lastMessageTimestamp", Query.Direction.DESCENDING)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        handleFirestoreError(error, OperationType.LIST, CHATS_COLLECTION)
-                        return@addSnapshotListener
-                    }
-
-                    if (snapshot != null) {
-                        val chats = snapshot.documents.mapNotNull { doc ->
-                            val id = doc.getString("id") ?: doc.id
-                            val participants = (doc.get("participants") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                            val otherId = participants.firstOrNull { it != userId } ?: ""
-                            val participantNames = doc.get("participantNames") as? Map<*, *>
-                            val title = (participantNames?.get(otherId) as? String)?.ifBlank { null }
-                                ?: "User $otherId"
-                            val lastMessage = doc.getString("lastMessage") ?: ""
-                            val lastTimestamp = doc.getLong("lastMessageTimestamp") ?: 0L
-                            val unreadMap = doc.get("unreadCounts") as? Map<*, *>
-                            val unread = (unreadMap?.get(userId) as? Number)?.toInt() ?: 0
-
-                            Chat(
-                                id = id,
-                                title = title,
-                                lastMessage = lastMessage,
-                                lastMessageTimestamp = lastTimestamp,
-                                unreadCount = unread
-                            )
-                        }
-
-                        // Persist to local Room; localChatsJob automatically emits updated list
-                        repositoryScope.launch {
-                            for (chat in chats) {
-                                val existing = chatDao.getChatById(chat.id)
-                                if (existing != null) {
-                                    chatDao.insertChat(existing.copy(
-                                        lastMessage = chat.lastMessage,
-                                        lastMessageTimestamp = chat.lastMessageTimestamp,
-                                        unreadCount = chat.unreadCount
-                                    ))
-                                } else {
-                                    chatDao.insertChat(chat)
-                                }
-                            }
-                        }
+                .snapshots()
+                .collect { snapshot ->
+                    for (change in snapshot.documentChanges) {
+                        if (change.type == DocumentChange.Type.REMOVED) continue
+                        cacheChat(change.document.id, change.document.data, userId)
                     }
                 }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.LIST, CHATS_COLLECTION)
         }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-        awaitClose {
-            localChatsJob.cancel()
-            listener?.remove()
-        }
-    }.flowOn(Dispatchers.IO)
+    internal suspend fun cacheChat(chatId: String, fields: Map<String, Any>, userId: String): Chat? {
+        val existing = chatDao.getChatById(chatId)
+        val chat = firestoreChat(chatId, fields, userId, existing) ?: return null
+        if (chat != existing) chatDao.insertChat(chat)
+        return chat
+    }
 
     override suspend fun markMessagesAsRead(
         chatId: String,
@@ -622,7 +534,7 @@ class FirestoreChatRepositoryImpl(
 
             // Reset current user's unread counter
             val chatRef = db.collection(CHATS_COLLECTION).document(chatId)
-            batch.update(chatRef, "unreadCounts.$currentUserId", 0)
+            batch.update(chatRef, FieldPath.of("unreadCounts", currentUserId), 0)
 
             batch.commit().await()
             Log.d(TAG, "✅ Marked ${unreadDocs.size()} messages as read for chat $chatId")
@@ -748,54 +660,20 @@ class FirestoreChatRepositoryImpl(
 
     override suspend fun syncPendingMessages(): Result<Int> = withContext(Dispatchers.IO) {
         val db = getFirestore() ?: return@withContext Result.failure(Exception("Firestore unavailable"))
+        val currentUser = safeCurrentFirebaseUser() ?: return@withContext Result.success(0)
         val pending = queuedMessageDao.getPendingQueueList()
         var syncedCount = 0
-
         for (queued in pending) {
+            if (queued.senderId != currentUser.uid) continue
+            val receiverId = resolveOtherUserId(queued.chatId, currentUser.uid) ?: continue
             val msgPath = "$CHATS_COLLECTION/${queued.chatId}/$MESSAGES_SUBCOLLECTION/${queued.id}"
             try {
-                val receiverId = resolveOtherUserId(queued.chatId, queued.senderId)
-                val wireText = queued.text
-                val wireLastMessage = queued.text
-                val wireReplyText = queued.replyToMessageText
-                val wireAudioPath = queued.audioPath
-                val wireMediaPath = queued.mediaPath
-                val wireDocumentData = queued.documentData
-
-                val payload = hashMapOf<String, Any?>(
-                    "id" to queued.id,
-                    "chatId" to queued.chatId,
-                    "senderId" to queued.senderId,
-                    "receiverId" to receiverId,
-                    "text" to wireText,
-                    "audioPath" to wireAudioPath,
-                    "mediaPath" to wireMediaPath,
-                    "mediaType" to queued.mediaType,
-                    "documentData" to wireDocumentData,
-                    "replyToMessageId" to queued.replyToMessageId,
-                    "replyToMessageText" to wireReplyText,
-                    "timestamp" to queued.createdAt,
-                    "isDelivered" to true,
-                    "isRead" to false,
-                    "createdAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-
-                val chatRef = db.collection(CHATS_COLLECTION).document(queued.chatId)
-                val msgRef = chatRef.collection(MESSAGES_SUBCOLLECTION).document(queued.id)
-
-                val batch = db.batch()
-                batch.set(msgRef, payload)
-                batch.set(
-                    chatRef,
-                    mapOf(
-                        "lastMessage" to wireLastMessage,
-                        "lastMessageTimestamp" to queued.createdAt,
-                        "lastSenderId" to queued.senderId
-                    ),
-                    SetOptions.merge()
+                // An offline first message may precede creation of its chat on the server.
+                getOrCreateDirectChat(
+                    currentUser.uid, receiverId, currentUser.displayName.orEmpty(),
+                    chatDao.getChatById(queued.chatId)?.title.orEmpty()
                 )
-                batch.commit().await()
-
+                commitMessage(db, queued, receiverId, retry = true)
                 messageDao.updateMessageDelivery(queued.id, true)
                 queuedMessageDao.deleteQueuedMessage(queued.id)
                 syncedCount++
@@ -831,51 +709,6 @@ class FirestoreChatRepositoryImpl(
 
     override suspend fun clearDraft(chatId: String) = draftDao.clearDraft(chatId)
 
-    private fun parseMessageDocument(doc: DocumentSnapshot, chatId: String): Message? {
-        val id = doc.getString("id") ?: doc.id
-        val senderId = doc.getString("senderId") ?: return null
-        val text = doc.getString("text") ?: ""
-        val timestamp = doc.getLong("timestamp") ?: System.currentTimeMillis()
-        val isDelivered = doc.getBoolean("isDelivered") ?: true
-        val isRead = doc.getBoolean("isRead") ?: false
-        val audioPath = doc.getString("audioPath")
-        val mediaPath = doc.getString("mediaPath")
-        val mediaType = doc.getString("mediaType")
-        val documentData = doc.getString("documentData")
-        val locationData = doc.getString("locationData")
-        val replyToMessageId = doc.getString("replyToMessageId")
-        val replyToMessageText = doc.getString("replyToMessageText")
-        val replyAuthorName = doc.getString("replyAuthorName")
-        val replySourceChatId = doc.getString("replySourceChatId")
-        val replySourceChatTitle = doc.getString("replySourceChatTitle")
-        val replyIsFragmentQuote = doc.getBoolean("replyIsFragmentQuote") ?: false
-        val reaction = doc.getString("reaction")
-        val expiresAt = doc.getLong("expiresAt")
-
-        return Message(
-            id = id,
-            chatId = chatId,
-            senderId = senderId,
-            text = text,
-            audioPath = audioPath,
-            mediaPath = mediaPath,
-            mediaType = mediaType,
-            documentData = documentData,
-            locationData = locationData,
-            replyToMessageId = replyToMessageId,
-            replyToMessageText = replyToMessageText,
-            replyAuthorName = replyAuthorName,
-            replySourceChatId = replySourceChatId,
-            replySourceChatTitle = replySourceChatTitle,
-            replyIsFragmentQuote = replyIsFragmentQuote,
-            timestamp = timestamp,
-            reaction = reaction,
-            expiresAt = expiresAt,
-            isDelivered = isDelivered,
-            isRead = isRead
-        )
-    }
-
     private fun decryptMessage(msg: Message): Message {
         return msg.copy(
             text = CryptoManager.decrypt(msg.text),
@@ -885,3 +718,89 @@ class FirestoreChatRepositoryImpl(
         )
     }
 }
+
+internal fun firestoreChat(
+    chatId: String,
+    fields: Map<String, Any>,
+    userId: String,
+    existing: Chat?
+): Chat? {
+    val participants = fields["participants"] as? List<*> ?: return null
+    if (userId.isBlank() || userId !in participants) return null
+    val peer = participants.filterIsInstance<String>().firstOrNull { it != userId }
+    val names = fields["participantNames"] as? Map<*, *>
+    val isChannel = fields["isChannel"] as? Boolean ?: existing?.isChannel ?: false
+    val isGroup = fields["isGroup"] as? Boolean ?: existing?.isGroup ?: (participants.size > 2 && !isChannel)
+    val title = (fields["title"] as? String)?.takeIf { it.isNotBlank() }
+        ?: (fields["name"] as? String)?.takeIf { it.isNotBlank() }
+    val peerName = (names?.get(peer) as? String)?.takeIf { it.isNotBlank() }
+    val displayTitle = if (isGroup || isChannel) title else peerName ?: title
+    val chat = existing ?: Chat(id = chatId, title = "", lastMessage = "")
+    val timestamp = (fields["lastMessageTimestamp"] as? Number)?.toLong() ?: 0L
+    val unreadCounts = fields["unreadCounts"] as? Map<*, *>
+    val sender = fields["lastSenderId"] as? String
+    val keepPreview = chat.lastMessage.isNotBlank() && chat.lastMessageTimestamp > timestamp
+    return chat.copy(
+        title = displayTitle ?: chat.title.ifBlank { if (isGroup || isChannel) chatId else peer ?: chatId },
+        isGroup = isGroup,
+        isChannel = isChannel,
+        lastMessage = if (keepPreview) chat.lastMessage else fields["lastMessage"] as? String ?: chat.lastMessage,
+        lastMessageTimestamp = if (keepPreview) chat.lastMessageTimestamp else timestamp,
+        lastMessageSenderName = when {
+            keepPreview -> chat.lastMessageSenderName
+            sender == userId -> "Вы"
+            else -> names?.get(sender) as? String
+        },
+        unreadCount = (unreadCounts?.get(userId) as? Number)?.toInt() ?: 0,
+        pinnedMessageId = fields["pinnedMessageId"] as? String ?: chat.pinnedMessageId,
+        linkedDiscussionGroupId = fields["linkedDiscussionGroupId"] as? String
+            ?: fields["linked_discussion_group_id"] as? String ?: chat.linkedDiscussionGroupId,
+        linkedChannelId = fields["linkedChannelId"] as? String ?: chat.linkedChannelId
+    )
+}
+
+internal fun firestoreMessage(id: String, chatId: String, fields: Map<String, Any>): Message? {
+    val senderId = fields["senderId"] as? String ?: return null
+    val timestamp = (fields["timestamp"] as? Number)?.toLong() ?: return null
+    val expiresAt = (fields["expiresAt"] as? Number)?.toLong()
+    if (expiresAt != null && expiresAt <= System.currentTimeMillis()) return null
+    return Message(
+        id = id,
+        chatId = chatId,
+        senderId = senderId,
+        text = fields["text"] as? String ?: "",
+        audioPath = fields["audioPath"] as? String,
+        mediaPath = fields["mediaPath"] as? String,
+        mediaType = fields["mediaType"] as? String,
+        documentData = fields["documentData"] as? String,
+        locationData = fields["locationData"] as? String,
+        replyToMessageId = fields["replyToMessageId"] as? String,
+        replyToMessageText = fields["replyToMessageText"] as? String,
+        replyAuthorName = fields["replyAuthorName"] as? String,
+        replySourceChatId = fields["replySourceChatId"] as? String,
+        replySourceChatTitle = fields["replySourceChatTitle"] as? String,
+        replyIsFragmentQuote = fields["replyIsFragmentQuote"] as? Boolean ?: false,
+        isForwarded = fields["isForwarded"] as? Boolean ?: false,
+        forwardOriginalSenderId = fields["forwardOriginalSenderId"] as? String,
+        forwardOriginalSenderName = fields["forwardOriginalSenderName"] as? String,
+        senderIdentityId = fields["senderIdentityId"] as? String,
+        senderIdentityType = fields["senderIdentityType"] as? String,
+        senderDisplayName = fields["senderDisplayName"] as? String,
+        senderAvatarUrl = fields["senderAvatarUrl"] as? String,
+        senderCustomTag = fields["senderCustomTag"] as? String,
+        senderEmojiStatus = fields["senderEmojiStatus"] as? String,
+        timestamp = timestamp,
+        reaction = fields["reaction"] as? String,
+        expiresAt = expiresAt,
+        isPinned = fields["isPinned"] as? Boolean ?: false,
+        isDelivered = fields["isDelivered"] as? Boolean ?: true,
+        isRead = fields["isRead"] as? Boolean ?: false
+    )
+}
+
+private fun Message.encryptedForCache(): Message = copy(
+    text = CryptoManager.encrypt(text),
+    audioPath = audioPath?.let { CryptoManager.encrypt(it) },
+    mediaPath = mediaPath?.let { CryptoManager.encrypt(it) },
+    documentData = documentData?.let { CryptoManager.encrypt(it) }
+)

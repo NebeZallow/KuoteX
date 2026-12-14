@@ -152,15 +152,14 @@ fun ChatTargetPickerScreen(
 
     BackHandler(onBack = navigateBack)
 
-    val handleTargetSelected: (targetChatId: String, targetTitle: String, ensureDirect: Boolean) -> Unit = { targetChatId, targetTitle, ensureDirect ->
+    val pickerContext = LocalContext.current
+    val handleTargetSelected: (String) -> Unit = { targetChatId ->
         focusManager.clearFocus()
         keyboardController?.hide()
 
         val activeSession = session
         if (targetChatId == "saved_messages") {
             viewModel.ensureSavedMessagesChat()
-        } else if (ensureDirect) {
-            viewModel.ensureDirectChatExists(targetChatId, targetTitle)
         }
 
         if (activeSession != null) {
@@ -368,7 +367,7 @@ fun ChatTargetPickerScreen(
                     val presence = userPresences[replyAuthorId]
                     val statusSubtitle = formatPickerPresence(presence)
                     val matchingExistingChat = chats.find {
-                        !it.isGroup && !it.isChannel && (it.id == replyAuthorId || it.title.equals(replyAuthorName, ignoreCase = true))
+                        it.id.startsWith("direct_") && viewModel.resolvePeerIdForDirectChat(it.id) == replyAuthorId
                     }
                     val targetId = matchingExistingChat?.id ?: replyAuthorId
                     val avatarUrl = session?.replyDraft?.authorAvatarUrl?.takeIf { it.isNotBlank() }
@@ -379,7 +378,10 @@ fun ChatTargetPickerScreen(
                             .fillMaxWidth()
                             .heightIn(min = 64.dp)
                             .clickable {
-                                handleTargetSelected(targetId, replyAuthorName, matchingExistingChat == null)
+                                if (matchingExistingChat != null) handleTargetSelected(targetId)
+                                else viewModel.openChatByUid(replyAuthorId, { message ->
+                                    android.widget.Toast.makeText(pickerContext, message, android.widget.Toast.LENGTH_LONG).show()
+                                }, handleTargetSelected)
                             }
                             .testTag("picker_original_author_row")
                             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -433,7 +435,7 @@ fun ChatTargetPickerScreen(
                             .fillMaxWidth()
                             .heightIn(min = 64.dp)
                             .clickable {
-                                handleTargetSelected("saved_messages", "Избранное", false)
+                                handleTargetSelected("saved_messages")
                             }
                             .testTag("picker_saved_messages_row")
                             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -493,7 +495,7 @@ fun ChatTargetPickerScreen(
                         draftText = drafts[targetChat.id],
                         accentPurple = accentPurple,
                         onClick = {
-                            handleTargetSelected(targetChat.id, targetChat.title, false)
+                            handleTargetSelected(targetChat.id)
                         }
                     )
                 }

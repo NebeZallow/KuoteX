@@ -1987,7 +1987,13 @@ fun ChatListScreen(
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = "Нажмите «Настроить папку», чтобы добавить чаты или настроить правила включения.",
+                                        text = when (pageTab) {
+                                            is ChatTabItem.Custom -> "Нажмите «Настроить папку», чтобы добавить чаты или настроить правила включения."
+                                            is ChatTabItem.Groups -> "Создайте группу или присоединитесь по приглашению."
+                                            is ChatTabItem.Channels -> "Здесь появятся каналы, на которые вы подпишетесь."
+                                            is ChatTabItem.Bots -> "Найдите бота по имени или @username и начните диалог."
+                                            else -> "Найдите собеседника по имени или @username и напишите первое сообщение."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -4034,6 +4040,20 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
 
     val context = androidx.compose.ui.platform.LocalContext.current
     val dbContacts by viewModel.contacts.collectAsState()
+    val account = LocalActiveAccount.current
+    val directory by remember(searchQuery) {
+        if (searchQuery.any { it.isLetter() }) com.example.data.FirestoreUserDirectory.search(searchQuery)
+        else kotlinx.coroutines.flow.flowOf(com.example.data.DirectoryPage())
+    }.collectAsState(initial = com.example.data.DirectoryPage())
+    val directoryUsers = directory.users.distinctBy { it.id }.filterNot { it.id == account?.id }
+    val showContactError: (String) -> Unit = { message ->
+        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+    val openChat: (String) -> Unit = { id -> navController.navigate("chat/$id") }
+    val openContact: (Contact) -> Unit = { contact ->
+        if (contact.isRegistered) viewModel.openChatByUid(contact.id, showContactError, openChat)
+        else showContactError("Это контакт телефона. Найдите его профиль KuoteX по имени или @username.")
+    }
     
     val permissionState = com.google.accompanist.permissions.rememberPermissionState(
         android.Manifest.permission.READ_CONTACTS
@@ -4073,13 +4093,13 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
     }
 
     val filteredContacts = dbContacts.filter { 
-        it.name.contains(searchQuery, ignoreCase = true) && it.isRegistered
+        it.name.contains(searchQuery, ignoreCase = true)
     }
 
     val sortedContacts = if (sortByName) {
         filteredContacts.sortedBy { it.name }
     } else {
-        filteredContacts.sortedByDescending { it.name.hashCode() } // Pseudo-random time sort for demo
+        filteredContacts.sortedByDescending { it.name }
     }
 
     val groupedContacts = if (sortByName) sortedContacts.groupBy { it.name.firstOrNull()?.uppercaseChar() ?: '#' } else emptyMap()
@@ -4120,7 +4140,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Поиск контактов") },
+                placeholder = { Text("Имя или @username в KuoteX") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -4200,7 +4220,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
             
             Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f))) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    val sortText = if (sortByName) "Сортировка по имени" else "Сортировка по времени захода"
+                    val sortText = if (sortByName) "По имени · А–Я" else "По имени · Я–А"
                     Text(
                         text = sortText,
                         style = MaterialTheme.typography.labelLarge,
@@ -4209,6 +4229,33 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
                     )
                     
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        if (directoryUsers.isNotEmpty()) {
+                            item { Text("Пользователи KuoteX", modifier = Modifier.padding(horizontal = 16.dp)) }
+                            items(directoryUsers, key = { "directory_${it.id}" }) { user ->
+                                ListItem(
+                                    headlineContent = { Text(user.displayName) },
+                                    supportingContent = { Text(user.username) },
+                                    modifier = Modifier.clickable {
+                                        viewModel.openOrCreateUserChat(user, true, showContactError, openChat)
+                                    }
+                                )
+                            }
+                        }
+                        if (sortedContacts.isNotEmpty()) {
+                            item { Text("Мои контакты", modifier = Modifier.padding(horizontal = 16.dp)) }
+                        } else if (directoryUsers.isEmpty()) {
+                            item {
+                                Text(
+                                    if (searchQuery.isBlank()) "Найдите собеседника по имени или @username."
+                                    else when (directory.status) {
+                                        com.example.data.DirectoryStatus.LOADING -> "Ищем пользователей…"
+                                        com.example.data.DirectoryStatus.UNAVAILABLE -> "Каталог временно недоступен"
+                                        else -> "Никого не найдено"
+                                    },
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
                         if (sortByName) {
                             groupedContacts.forEach { (letter, contactsList) ->
                                 itemsIndexed(contactsList) { index: Int, contact: com.example.ui.Contact ->
@@ -4216,7 +4263,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
                                         contact = contact,
                                         showLetter = index == 0,
                                         letter = letter.toString(),
-                                        onClick = { navController.navigate("chat/${contact.id}") }
+                                        onClick = { openContact(contact) }
                                     )
                                 }
                             }
@@ -4226,7 +4273,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
                                     contact = contact,
                                     showLetter = false,
                                     letter = "",
-                                    onClick = { navController.navigate("chat/${contact.id}") }
+                                    onClick = { openContact(contact) }
                                 )
                             }
                         }
@@ -4290,7 +4337,8 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
                 onDismiss = { showAddContactDialog = false },
                 onContactCreated = { contact ->
                     showAddContactDialog = false
-                    navController.navigate("chat/${contact.id}")
+                    if (contact.isRegistered) openContact(contact)
+                    else showContactError("Контакт сохранён. Для переписки найдите его профиль в KuoteX.")
                 }
             )
         }
@@ -4344,9 +4392,8 @@ fun ContactRowItem(contact: com.example.ui.Contact, showLetter: Boolean, letter:
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onBackground
             )
-            val isRecently = remember(contact.id) { Math.random() > 0.5 }
             Text(
-                text = if (isRecently) "был(а) недавно" else "был(а) давно",
+                text = contact.phoneNumber?.takeIf { it.isNotBlank() } ?: "Контакт",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

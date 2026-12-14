@@ -58,92 +58,16 @@ data class Story(
     val ringColors: List<Color> = emptyList()
 )
 
-val defaultSampleStories = listOf(
-    Story(
-        id = "1", 
-        author = "Моя история", 
-        avatarUrl = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=1", 
-        isViewed = false, 
-        isLive = false, 
-        isVerified = false,
-        ringColors = listOf(Color(0xFF7C4DFF), Color(0xFF00E5FF), Color(0xFF00E676), Color(0xFF7C4DFF))
-    ),
-    Story(
-        id = "2", 
-        author = "KuoteX", 
-        avatarUrl = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=2", 
-        isViewed = false, 
-        isLive = false, 
-        isVerified = true,
-        ringColors = listOf(Color(0xFF00E676), Color(0xFF00E5FF), Color(0xFF2979FF), Color(0xFF00E676))
-    ),
-    Story(
-        id = "3", 
-        author = "BIOAURA", 
-        avatarUrl = "https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=3", 
-        isViewed = false, 
-        isLive = false, 
-        isVerified = true,
-        ringColors = listOf(Color(0xFF9C27B0), Color(0xFF00E5FF), Color(0xFF00E676), Color(0xFF9C27B0))
-    ),
-    Story(
-        id = "4", 
-        author = "Ebout Data", 
-        avatarUrl = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=4", 
-        isViewed = false, 
-        isLive = false, 
-        isVerified = false,
-        ringColors = listOf(Color(0xFF00E676), Color(0xFF69F0AE), Color(0xFF00B0FF), Color(0xFF00E676))
-    ),
-    Story(
-        id = "5", 
-        author = "PHYGITAL+", 
-        avatarUrl = "https://images.unsplash.com/photo-1550684848-fac1c5b4e853?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=5", 
-        isViewed = false, 
-        isLive = false, 
-        isVerified = true,
-        ringColors = listOf(Color(0xFFD500F9), Color(0xFFFF4081), Color(0xFF7C4DFF), Color(0xFFD500F9))
-    ),
-    Story(
-        id = "6", 
-        author = "Alice", 
-        avatarUrl = "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=6", 
-        isViewed = false, 
-        isLive = true, 
-        isVerified = false,
-        ringColors = listOf(Color(0xFFFF1744), Color(0xFFFF4081), Color(0xFF00E5FF), Color(0xFFFF1744))
-    ),
-    Story(
-        id = "7", 
-        author = "Pavel", 
-        avatarUrl = "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=200", 
-        mediaUrl = "https://picsum.photos/400/800?random=7", 
-        isViewed = true, 
-        isLive = false, 
-        isVerified = false,
-        ringColors = listOf(Color(0xFF757575), Color(0xFF9E9E9E), Color(0xFF757575))
-    )
-)
-
 fun getEffectiveStories(
     activeAccount: UserAccount?,
     activeStreams: Map<String, LiveStreamSession> = emptyMap(),
     isSelfStreaming: Boolean = false
-): List<Story> {
-    return defaultSampleStories.map { s ->
-        val isMyStory = s.id == "1"
-        val isHostStreaming = if (isMyStory) isSelfStreaming else (activeStreams.containsKey(s.id) || s.isLive)
-        s.copy(
-            author = if (isMyStory && activeAccount != null) "Моя история" else s.author,
-            avatarUrl = if (isMyStory && activeAccount != null && activeAccount.profilePicUrl.isNotBlank()) activeAccount.profilePicUrl else s.avatarUrl,
-            isLive = isHostStreaming
-        )
+): List<Story> = buildList {
+    if (activeAccount != null) {
+        add(Story("1", "Моя история", activeAccount.profilePicUrl, "", isLive = isSelfStreaming))
+    }
+    activeStreams.values.filter { it.isLive && it.hostUserId != activeAccount?.id }.forEach { stream ->
+        add(Story(stream.hostUserId, stream.hostDisplayName, stream.hostAvatarUrl, "", isLive = true))
     }
 }
 
@@ -484,15 +408,7 @@ fun StoriesPanel(
     val isSelfStreaming = activeAccount?.let { viewModel?.isUserStreaming(it.id) } ?: false
 
     val stories = remember(activeStreams, isSelfStreaming, activeAccount) {
-        defaultSampleStories.map { s ->
-            val isMyStory = s.id == "1"
-            val isHostStreaming = if (isMyStory) isSelfStreaming else (activeStreams.containsKey(s.id) || s.isLive)
-            s.copy(
-                author = if (isMyStory && activeAccount != null) "Моя история" else s.author,
-                avatarUrl = if (isMyStory && activeAccount != null && activeAccount?.profilePicUrl?.isNotBlank() == true) activeAccount!!.profilePicUrl else s.avatarUrl,
-                isLive = isHostStreaming
-            )
-        }
+        getEffectiveStories(activeAccount, activeStreams, isSelfStreaming)
     }
 
     // Horizontal scroll inside stories panel shouldn't toggle the vertical stories panel visibility

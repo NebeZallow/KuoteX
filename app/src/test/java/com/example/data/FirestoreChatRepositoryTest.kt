@@ -4,10 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.example.data.repository.FirestoreChatRepository
 import com.example.data.repository.FirestoreChatRepositoryImpl
+import com.example.data.repository.firestoreMessage
 import com.example.ui.Chat
-import com.example.ui.Message
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -30,7 +29,7 @@ class FirestoreChatRepositoryTest {
     private lateinit var messageDao: MessageDao
     private lateinit var queuedMessageDao: QueuedMessageDao
     private lateinit var draftDao: DraftDao
-    private lateinit var firestoreChatRepository: FirestoreChatRepository
+    private lateinit var firestoreChatRepository: FirestoreChatRepositoryImpl
 
     @Before
     fun setup() {
@@ -112,6 +111,69 @@ class FirestoreChatRepositoryTest {
         // Verify offline queue entry was created when cloud was unavailable
         val queued = queuedMessageDao.getPendingQueueList()
         assertTrue(queued.any { it.text == "Hello via Firestore repository!" })
+    }
+
+    @Test
+    fun syncParticipantChats_updatesPreviewAndPreservesLocalPreferences() = runBlocking {
+        val id = "direct_alice_bob"
+        val existing = Chat(
+            id = id, title = "User bob", lastMessage = "Old", isArchived = true,
+            isMuted = true, isPinned = true, pinnedTimestamp = 123, isContact = true, isBlocked = true
+        )
+        chatDao.insertChat(existing)
+        val fields = mapOf(
+            "participants" to listOf("bob", "alice"),
+            "participantNames" to mapOf("alice" to "Алиса", "bob" to "Борис"),
+            "lastSenderId" to "bob",
+            "lastMessage" to "Привет",
+            "lastMessageTimestamp" to 456L,
+            "unreadCounts" to mapOf("alice" to 2L, "bob" to 0L)
+        )
+        firestoreChatRepository.cacheChat(id, fields, "alice")
+        assertEquals(
+            existing.copy(
+                title = "Борис", lastMessage = "Привет", lastMessageSenderName = "Борис",
+                lastMessageTimestamp = 456L, unreadCount = 2
+            ),
+            chatDao.getChatById(id)
+        )
+        assertNull(firestoreChatRepository.cacheChat(id, fields, "carol"))
+        assertTrue(firestoreChatRepository.observeUserChatsRealtime("carol").first().isEmpty())
+    }
+
+    @Test
+    fun observeUserChats_includesEmptyConversationsAndGroupTitles() = runBlocking {
+        val fields = mapOf(
+            "participants" to listOf("alice", "bob", "carol"),
+            "participantNames" to mapOf("bob" to "Борис"),
+            "isGroup" to true,
+            "title" to "Рабочая группа"
+        )
+        firestoreChatRepository.cacheChat("group_test", fields, "alice")
+        val chat = firestoreChatRepository.observeUserChatsRealtime("alice").first().single()
+        assertTrue(chat.isGroup)
+        assertEquals("Рабочая группа", chat.title)
+        assertEquals(0L, chat.lastMessageTimestamp)
+    }
+
+    @Test
+    fun observeMessages_readsRemoteContentFromRoomInOrder() = runBlocking {
+        val chatId = "direct_alice_bob"
+        val fields = mapOf(
+            "senderId" to "bob", "text" to "Привет", "timestamp" to 30L,
+            "senderDisplayName" to "Борис", "mediaPath" to "photo.jpg",
+            "replyToMessageId" to "previous", "replyToMessageText" to "Вопрос",
+            "isRead" to true, "reaction" to "👍"
+        )
+        val latest = requireNotNull(firestoreMessage("latest", chatId, fields))
+        val earlier = latest.copy(id = "earlier", timestamp = 20L, text = "Первое")
+        firestoreChatRepository.cacheMessages(chatId, listOf(latest, earlier), 2)
+        val cached = firestoreChatRepository.observeMessagesRealtime(chatId).first()
+        assertEquals(listOf(earlier, latest), cached)
+        assertEquals("Борис", cached.last().senderDisplayName)
+        assertEquals("Вопрос", cached.last().replyToMessageText)
+        assertTrue(cached.last().isRead)
+        assertNull(firestoreMessage("expired", chatId, fields + ("expiresAt" to 1L)))
     }
 
     @Test

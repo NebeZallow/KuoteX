@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import com.example.data.repository.FirestoreChatRepositoryImpl.Companion.resolveOtherUserId
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -433,11 +434,7 @@ class AppViewModel(
     }
 
     fun markChatsAsRead(chatIds: List<String>, myUserId: String) {
-        viewModelScope.launch {
-            chatIds.forEach { chatId ->
-                repository.markAsRead(chatId, myUserId)
-            }
-        }
+        chatIds.forEach { markMessagesAsRead(it, myUserId) }
     }
 
     fun toggleChatsMute(chatIds: List<String>, isMuted: Boolean) {
@@ -693,7 +690,7 @@ class AppViewModel(
     val totalCachedMessagesCount: StateFlow<Int> = repository.observeTotalCachedMessageCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    private var activeChatSyncJob: kotlinx.coroutines.Job? = null
+    private val activeChatId = MutableStateFlow<String?>(null)
 
     fun observeChatLastSyncTime(chatId: String): Flow<Long?> = userPrefs.observeChatLastSyncTime(chatId)
 
@@ -884,12 +881,17 @@ class AppViewModel(
         com.example.ui.rating.UserRatingManager.recordBoostActivity(targetId)
     }
 
-    val chats: StateFlow<List<Chat>> = repository.allChats
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+    private val activeFirebaseUid = combine(com.example.data.safeAuthStateFlow(), activeAccount) { user, account ->
+        user?.takeIf { !it.isAnonymous && it.uid == account?.id }?.uid
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val chats: StateFlow<List<Chat>> = activeFirebaseUid.flatMapLatest { uid ->
+        if (uid == null) flowOf(emptyList())
+        else firestoreChatRepository?.observeUserChatsRealtime(uid) ?: repository.allChats.map { cached ->
+            cached.filter { !it.id.startsWith("direct_") || resolveOtherUserId(it.id, uid) != null }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
     val undeliveredMessagesCount: StateFlow<Int> = repository.undeliveredMessagesCount
         .stateIn(
@@ -909,7 +911,6 @@ class AppViewModel(
         if (account == null) return true
         val cleanPhone = account.phoneNumber.filter { it.isDigit() }
         return account.id == "1" ||
-               account.id == "123456789" ||
                cleanPhone == "79226692682" ||
                cleanPhone.endsWith("79226692682") ||
                account.phoneNumber.contains("+79226692682") ||
@@ -922,7 +923,7 @@ class AppViewModel(
     fun triggerBackgroundMessageSync(context: android.content.Context) {
         viewModelScope.launch {
             try {
-                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository)
+                syncOutgoingMessages()
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Manual message sync failed", e)
             }
@@ -951,22 +952,6 @@ class AppViewModel(
                         id = "saved_messages",
                         title = "Избранное",
                         lastMessage = "Сохранить на память.",
-                        lastMessageTimestamp = System.currentTimeMillis()
-                    )
-                )
-            }
-        }
-    }
-
-    fun ensureDirectChatExists(chatId: String, title: String) {
-        if (chatId.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            if (repository.getChatById(chatId) == null) {
-                repository.insertChat(
-                    Chat(
-                        id = chatId,
-                        title = title.ifBlank { "Пользователь" },
-                        lastMessage = "",
                         lastMessageTimestamp = System.currentTimeMillis()
                     )
                 )
@@ -1045,8 +1030,8 @@ class AppViewModel(
         userComment: String
     ): com.example.data.ContentReport {
         val currentAccount = activeAccount.value
-        val reporterId = currentAccount?.id ?: "123456789"
-        val reporterName = currentAccount?.displayName ?: "Neo"
+        val reporterId = currentAccount?.id ?: com.example.data.safeCurrentFirebaseUser()?.uid.orEmpty()
+        val reporterName = currentAccount?.displayName ?: com.example.data.safeCurrentFirebaseUser()?.displayName.orEmpty()
 
         val report = com.example.data.ReportManager.submitReport(
             messageId = messageId,
@@ -1155,247 +1140,9 @@ class AppViewModel(
                 }
             }
             
-            // Seed initial data if empty
-            val accs = repository.allAccounts.firstOrNull()
-            if (accs.isNullOrEmpty()) {
-                repository.insertAccount(UserAccount("123456789", "@neo_hacker", "Neo", "https://i.pravatar.cc/150?img=11", true, true, phoneNumber = "+7 (922) 669-26-82", bio = "Matrix architect & cybersecurity engineer"))
-                repository.insertAccount(UserAccount("987654321", "@synth_wave", "Synth Wave", "https://i.pravatar.cc/150?img=33", false, false, phoneNumber = "+7 (999) 111-22-33", bio = "80s retro synth lover & sound designer"))
-                repository.insertAccount(UserAccount("456789123", "@cyber_punk", "Cyber P.", "https://i.pravatar.cc/150?img=55", false, false, phoneNumber = "+7 (777) 444-55-66", bio = "Night City wanderer"))
-                
-                repository.insertChat(Chat("c1", "KuoteX Coders", isGroup = true, lastMessage = "Let's build in Compose! \uD83D\uDD25", unreadCount = 4))
-                repository.insertChat(Chat("botfather", "BotFather", isBot = true, lastMessage = "KuoteX bot management and creation", unreadCount = 0))
-                repository.insertChat(Chat("c2", "Cyberpunk Daily", isChannel = true, lastMessage = "Cyberpunk news, tech aesthetics & lifestyle", unreadCount = 0))
-                repository.insertChat(Chat("c3", "SynthBot", isBot = true, lastMessage = "Synthesizer audio generator bot", unreadCount = 0))
-                repository.insertChat(Chat("c4", "@trinity", isGroup = false, lastMessage = "", unreadCount = 0))
-
-                repository.insertGroupMember(GroupMember("c1", "u1", "Sarah Connor", isAdmin = true, role = "creator"))
-                repository.insertGroupMember(GroupMember("c1", "u2", "John Doe", isAdmin = false, role = "subscriber"))
-                repository.insertGroupMember(GroupMember("c1", "u3", "Crypto Alpha", isAdmin = false, role = "subscriber"))
-                repository.insertGroupMember(GroupMember("c1", "u4", "KuoteX Hacker", isAdmin = false, role = "subscriber"))
-            } else {
-                // Seamlessly migrate legacy chat title if present
-                val c1 = repository.allChats.firstOrNull()?.find { it.id == "c1" }
-                if (c1 != null && c1.title == "Neon Coders") {
-                    repository.insertChat(c1.copy(title = "KuoteX Coders"))
-                }
-            }
-
-            // Seed extended public catalog into Room database so database search returns real results
-            val currentAccs = repository.allAccounts.firstOrNull() ?: emptyList()
-            val currentAccIds = currentAccs.map { it.id }.toSet()
-            val extraAccounts = listOf(
-                UserAccount("u10", "@durov", "Pavel Durov", "https://i.pravatar.cc/150?img=60", false, false, phoneNumber = "+1 (555) 010-20-30", bio = "Freedom, privacy and open digital platforms"),
-                UserAccount("u11", "@alice_dev", "Alice Hacker", "https://i.pravatar.cc/150?img=47", false, false, phoneNumber = "+1 (555) 011-22-33", bio = "Android engineer & Kotlin enthusiast"),
-                UserAccount("u12", "@alex_kuotex", "Alex KuoteX", "https://i.pravatar.cc/150?img=12", false, false, phoneNumber = "+1 (555) 012-34-56", bio = "KuoteX Messenger Core Developer"),
-                UserAccount("u13", "@elena_star", "Elena Star", "https://i.pravatar.cc/150?img=49", false, false, phoneNumber = "+1 (555) 013-45-67", bio = "Product Design & Neon UI lead"),
-                UserAccount("u14", "@john_crypto", "John Satoshi", "https://i.pravatar.cc/150?img=68", false, false, phoneNumber = "+1 (555) 014-56-78", bio = "Crypto analyst & decentralized systems"),
-                UserAccount("u15", "@morpheus", "Morpheus", "https://i.pravatar.cc/150?img=59", false, false, phoneNumber = "+1 (555) 015-67-89", bio = "Take the red pill"),
-                UserAccount("u16", "@trinity", "Trinity Hacker", "https://i.pravatar.cc/150?img=44", false, false, phoneNumber = "+1 (555) 016-78-90", bio = "Security & protocol researcher")
-            )
-            extraAccounts.forEach { acc ->
-                if (!currentAccIds.contains(acc.id)) {
-                    repository.insertAccount(acc)
-                }
-            }
-
-            val currentChats = repository.allChats.firstOrNull() ?: emptyList()
-            val currentChatIds = currentChats.map { it.id }.toSet()
-            val extraChats = listOf(
-                // Public Groups
-                Chat("g1", "OpenAI Developers", isGroup = true, lastMessage = "Discussing LLM integration and prompt tuning", unreadCount = 0),
-                Chat("g2", "Android Kotlin Developers", isGroup = true, lastMessage = "Jetpack Compose best practices and tips", unreadCount = 0),
-                Chat("g3", "Cyber Security Hub", isGroup = true, lastMessage = "MTProto security and protocol discussion", unreadCount = 0),
-                Chat("g4", "KuoteX Global Community", isGroup = true, lastMessage = "Welcome everyone to KuoteX community!", unreadCount = 0),
-                Chat("g5", "Compose UI Designers", isGroup = true, lastMessage = "New neon themes and animations showcased", unreadCount = 0),
-
-                // Public Channels
-                Chat("c5", "Android News & Releases", isChannel = true, lastMessage = "Latest Android features and Kotlin releases", unreadCount = 0),
-                Chat("c6", "KuoteX Official", isChannel = true, lastMessage = "Official updates, features and news of KuoteX", unreadCount = 0),
-                Chat("c7", "Tech & AI Breakthroughs", isChannel = true, lastMessage = "Frontier AI research and real-time models", unreadCount = 0),
-                Chat("c8", "Crypto Signals & Markets", isChannel = true, lastMessage = "Market analytics, Bitcoin and Web3 trends", unreadCount = 0),
-                Chat("c9", "Design & Aesthetics", isChannel = true, lastMessage = "Modern UX/UI trends and design systems", unreadCount = 0),
-
-                // Bots
-                Chat("weather_bot", "Weather Bot", isBot = true, lastMessage = "Check live weather forecasts anywhere", unreadCount = 0),
-                Chat("reminder_bot", "Reminder Bot", isBot = true, lastMessage = "Smart reminders and schedule notifications", unreadCount = 0),
-                Chat("crypto_bot", "Crypto Bot", isBot = true, lastMessage = "Real-time cryptocurrency price alerts", unreadCount = 0),
-                Chat("news_bot", "News Bot", isBot = true, lastMessage = "Daily tech and global news feed", unreadCount = 0),
-                Chat("shop_bot", "Shop Bot", isBot = true, lastMessage = "Digital goods, stickers and Stars payment", unreadCount = 0),
-                Chat("kuotex_vip_bot", "KuoteX VIP Bot", isBot = true, lastMessage = "VIP membership and channel boost status", unreadCount = 0),
-                Chat("echo_bot", "Echo Bot", isBot = true, lastMessage = "Test message delivery and latency", unreadCount = 0)
-            )
-            extraChats.forEach { ch ->
-                if (!currentChatIds.contains(ch.id)) {
-                    repository.insertChat(ch)
-                }
-            }
-
-            // Ensure seeded public/other groups have explicit foreign creators so creator-only link check is accurate
-            val nowTs = System.currentTimeMillis()
-            val foreignGroupCreators = mapOf(
-                "c1" to ("u1" to "Sarah Connor"),
-                "g1" to ("u10" to "Pavel Durov"),
-                "g2" to ("u12" to "Alex KuoteX"),
-                "g3" to ("u12" to "Alex KuoteX"),
-                "g4" to ("u10" to "Pavel Durov"),
-                "g5" to ("u12" to "Alex KuoteX")
-            )
-            foreignGroupCreators.forEach { (gId, ownerPair) ->
-                val members = repository.getGroupMembers(gId).firstOrNull().orEmpty()
-                if (members.none { it.role == "creator" }) {
-                    repository.insertGroupMember(
-                        GroupMember(
-                            chatId = gId,
-                            userId = ownerPair.first,
-                            userName = ownerPair.second,
-                            isAdmin = true,
-                            role = "creator",
-                            joinedAt = nowTs - 86400_000L * 40,
-                            canChangeChannelInfo = true,
-                            canPostMessages = true,
-                            canEditMessages = true,
-                            canDeleteMessages = true,
-                            canBanUsers = true,
-                            canManageInvites = true
-                        )
-                    )
-                }
-            }
-
-            // Seed channel roles so creators/admins and regular subscribers are strictly separated
-            val c2Members = repository.getGroupMembers("c2").firstOrNull().orEmpty()
-            if (c2Members.isEmpty()) {
-                val active = repository.activeAccountFlow.firstOrNull()
-                val ownerId = active?.id ?: "123456789"
-                val ownerName = active?.displayName?.ifBlank { "Neo" } ?: "Neo"
-                listOf(
-                    GroupMember(
-                        chatId = "c2",
-                        userId = ownerId,
-                        userName = ownerName,
-                        isAdmin = true,
-                        role = "creator",
-                        joinedAt = nowTs - 86400_000L * 30,
-                        canPostMessages = true,
-                        canEditMessages = true,
-                        canDeleteMessages = true,
-                        canManageStreams = true,
-                        canAddAdmins = true,
-                        canChangeChannelInfo = true,
-                        canPostStories = true,
-                        canEditStories = true,
-                        canDeleteStories = true,
-                        canAccessDirectMessages = true,
-                        canManageGreetings = true,
-                        canManageInvites = true,
-                        canBanUsers = true
-                    ),
-                    GroupMember(
-                        chatId = "c2",
-                        userId = "u12",
-                        userName = "Alex KuoteX",
-                        isAdmin = true,
-                        role = "admin",
-                        promotedBy = ownerName,
-                        joinedAt = nowTs - 86400_000L * 20,
-                        customTitle = "Редактор",
-                        canPostMessages = true,
-                        canEditMessages = true,
-                        canDeleteMessages = true,
-                        canManageStreams = true,
-                        canAddAdmins = false,
-                        canChangeChannelInfo = true,
-                        canPostStories = true,
-                        canEditStories = false,
-                        canDeleteStories = false,
-                        canAccessDirectMessages = true,
-                        canManageGreetings = false,
-                        canManageInvites = true,
-                        canBanUsers = false
-                    ),
-                    GroupMember("c2", "shop_bot", "Shop Bot", isAdmin = false, role = "bot", canReadMessages = false, canSendMessages = false, joinedAt = nowTs - 86400_000L * 15),
-                    GroupMember("c2", "u11", "Alice Hacker", isAdmin = false, role = "subscriber", joinedAt = nowTs - 86400_000L * 10),
-                    GroupMember("c2", "u13", "Elena Star", isAdmin = false, role = "subscriber", joinedAt = nowTs - 86400_000L * 7),
-                    GroupMember("c2", "u14", "John Satoshi", isAdmin = false, role = "subscriber", joinedAt = nowTs - 86400_000L * 3)
-                ).forEach { repository.insertGroupMember(it) }
-            }
-
-            listOf("c5", "c6", "c7", "c8", "c9").forEach { chId ->
-                val chMembers = repository.getGroupMembers(chId).firstOrNull().orEmpty()
-                if (chMembers.isEmpty()) {
-                    val active = repository.activeAccountFlow.firstOrNull()
-                    val currentId = active?.id ?: "123456789"
-                    val currentName = active?.displayName?.ifBlank { "Neo" } ?: "Neo"
-                    val seeded = mutableListOf(
-                        GroupMember(
-                            chatId = chId,
-                            userId = "u10",
-                            userName = "Pavel Durov",
-                            isAdmin = true,
-                            role = "creator",
-                            joinedAt = nowTs - 86400_000L * 60,
-                            canPostMessages = true,
-                            canEditMessages = true,
-                            canDeleteMessages = true,
-                            canManageStreams = true,
-                            canAddAdmins = true,
-                            canChangeChannelInfo = true,
-                            canPostStories = true,
-                            canEditStories = true,
-                            canDeleteStories = true,
-                            canAccessDirectMessages = true,
-                            canManageGreetings = true,
-                            canManageInvites = true,
-                            canBanUsers = true
-                        ),
-                        GroupMember(chId, "u12", "Alex KuoteX", isAdmin = true, role = "admin", promotedBy = "Pavel Durov", joinedAt = nowTs - 86400_000L * 45, canPostMessages = true, canEditMessages = true),
-                        GroupMember(chId, "u13", "Elena Star", isAdmin = true, role = "admin", promotedBy = "Pavel Durov", joinedAt = nowTs - 86400_000L * 30, canPostMessages = true),
-                        GroupMember(chId, "shop_bot", "Shop Bot", isAdmin = false, role = "bot", canReadMessages = false, canSendMessages = false, joinedAt = nowTs - 86400_000L * 25),
-                        GroupMember(chId, "u11", "Alice Hacker", isAdmin = false, role = "subscriber", joinedAt = nowTs - 86400_000L * 14),
-                        GroupMember(chId, "u14", "John Satoshi", isAdmin = false, role = "subscriber", joinedAt = nowTs - 86400_000L * 8)
-                    )
-                    if (currentId != "u10" && currentId != "u12" && currentId != "u13") {
-                        seeded.add(
-                            GroupMember(chId, currentId, currentName, isAdmin = false, role = "subscriber", joinedAt = nowTs - 86400_000L * 5)
-                        )
-                    }
-                    seeded.forEach { repository.insertGroupMember(it) }
-                }
-            }
-
-            // Seed default contacts so "Добавить участников" works immediately
-            val existingContacts = repository.allContacts.firstOrNull().orEmpty()
-            if (existingContacts.isEmpty()) {
-                listOf(
-                    Contact("u11", "Alice Hacker", "+15550112233", true),
-                    Contact("u12", "Alex KuoteX", "+15550123456", true),
-                    Contact("u13", "Elena Star", "+15550134567", true),
-                    Contact("u14", "John Satoshi", "+15550145678", true),
-                    Contact("u15", "Morpheus", "+15550156789", true),
-                    Contact("u16", "Trinity Hacker", "+15550167890", true)
-                ).forEach { repository.insertContact(it) }
-            }
-
-            // Seed realistic user group-invite privacy policies for contacts/users
-            val existingPrivacy = repository.getAllPrivacyRules().firstOrNull().orEmpty()
-            if (existingPrivacy.isEmpty()) {
-                listOf(
-                    com.example.ui.group.UserPrivacyRuleEntity("123456789", com.example.ui.group.GroupInvitePrivacy.EVERYBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("987654321", com.example.ui.group.GroupInvitePrivacy.EVERYBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("456789123", com.example.ui.group.GroupInvitePrivacy.MY_CONTACTS.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u10", com.example.ui.group.GroupInvitePrivacy.NOBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u11", com.example.ui.group.GroupInvitePrivacy.NOBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u12", com.example.ui.group.GroupInvitePrivacy.EVERYBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u13", com.example.ui.group.GroupInvitePrivacy.MY_CONTACTS.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u14", com.example.ui.group.GroupInvitePrivacy.NOBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u15", com.example.ui.group.GroupInvitePrivacy.EVERYBODY.code),
-                    com.example.ui.group.UserPrivacyRuleEntity("u16", com.example.ui.group.GroupInvitePrivacy.EVERYBODY.code)
-                ).forEach { repository.upsertPrivacyRule(it) }
-            }
-
             // Ensure every group has a primary invite link persisted in Room
-            val allSeededChats = repository.allChats.firstOrNull().orEmpty()
-            allSeededChats.filter { it.isGroup && !it.isChannel }.forEach { grp ->
+            val existingChats = repository.allChats.firstOrNull().orEmpty()
+            existingChats.filter { it.isGroup && !it.isChannel }.forEach { grp ->
                 val links = repository.getInviteLinksForChatSync(grp.id)
                 if (links.isEmpty()) {
                     val generatedUrl = com.example.ui.group.generateTelegramStyleInviteUrl(grp.id)
@@ -1438,14 +1185,18 @@ class AppViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+    private suspend fun syncOutgoingMessages() {
+        val remote = firestoreChatRepository ?: return
+        val uid = activeFirebaseUid.value ?: return
+        com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository, remote, uid)
+        userPrefs.saveLastSyncTime(System.currentTimeMillis())
+    }
+
     fun syncMessages() {
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
-                // Silently sync any pending messages with Firebase and Firestore
-                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(repository)
-                firestoreChatRepository?.syncPendingMessages()
-                userPrefs.saveLastSyncTime(System.currentTimeMillis())
+                syncOutgoingMessages()
             } catch (e: Exception) {
                 // Silent background sync
             }
@@ -1530,25 +1281,22 @@ class AppViewModel(
         _isLoadingMoreMessages.update { it - chatId }
     }
 
-    private fun isMultiUserChannelOrDiscussion(chat: Chat?): Boolean {
-        if (chat == null) return false
-        if (chat.isChannel) return true
-        if (!chat.isGroup) return false
-        if (!chat.linkedChannelId.isNullOrBlank()) return true
-        return com.example.ui.channel.ChannelCustomizationManager
-            .getAllCustomizationsFlow()
-            .value
-            .values
-            .any { it.discussionChatId == chat.id }
-    }
-
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun getPagedMessages(chatId: String): Flow<List<Message>> =
-        _chatPageSizes.map { it[chatId] ?: DEFAULT_CHAT_PAGE_SIZE }
-            .distinctUntilChanged()
-            .flatMapLatest { limit ->
-                repository.getPagedMessages(chatId, limit)
+    fun getPagedMessages(chatId: String): Flow<List<Message>> {
+        val limits = _chatPageSizes.map { it[chatId] ?: DEFAULT_CHAT_PAGE_SIZE }.distinctUntilChanged()
+        val local = limits.flatMapLatest { repository.getPagedMessages(chatId, it) }
+        val direct = chatId.startsWith("direct_")
+        if (!direct && !chatId.startsWith("group_")) return local
+        return activeFirebaseUid.flatMapLatest { uid ->
+            if (uid == null || (direct && resolveOtherUserId(chatId, uid) == null)) {
+                return@flatMapLatest flowOf(emptyList())
             }
+            val remote = firestoreChatRepository ?: return@flatMapLatest local
+            combine(remote.observeMessagesRealtime(chatId), limits) { messages, limit ->
+                messages.takeLast(limit)
+            }
+        }
+    }
 
     fun getMessageCountForChat(chatId: String): Flow<Int> = repository.getMessageCountForChat(chatId)
 
@@ -1659,12 +1407,13 @@ class AppViewModel(
     
     fun syncContacts(deviceContacts: List<Contact>) {
         viewModelScope.launch {
-            // For simplicity in UI, we can just insert them all into the repository.
-            // Since this is a demo, let's pretend some are registered if they have a phone number.
+            val saved = repository.allContacts.firstOrNull().orEmpty()
+                .mapNotNull { it.phoneNumber?.filter(Char::isDigit) }.toMutableSet()
             deviceContacts.forEach { contact ->
-                // random or deterministic check for isRegistered
-                val isReg = contact.phoneNumber?.hashCode()?.rem(2) == 0
-                repository.insertContact(contact.copy(isRegistered = isReg))
+                val digits = contact.phoneNumber?.filter(Char::isDigit).orEmpty()
+                if (digits.isNotEmpty() && saved.add(digits)) {
+                    repository.insertContact(contact.copy(isRegistered = false))
+                }
             }
         }
     }
@@ -1685,7 +1434,7 @@ class AppViewModel(
                         id = java.util.UUID.randomUUID().toString(),
                         name = devContact.name,
                         phoneNumber = devContact.phoneNumber,
-                        isRegistered = true
+                        isRegistered = false
                     )
                     repository.insertContact(newContact)
                     addedCount++
@@ -1725,7 +1474,7 @@ class AppViewModel(
                 id = contactId,
                 name = fullName,
                 phoneNumber = cleanPhone,
-                isRegistered = true
+                isRegistered = false
             )
             repository.insertContact(newContact)
             onComplete?.invoke(newContact)
@@ -1740,7 +1489,7 @@ class AppViewModel(
                 id = contactId,
                 name = name.ifBlank { cleanValue },
                 phoneNumber = cleanValue,
-                isRegistered = true
+                isRegistered = false
             )
             repository.insertContact(newContact)
             onComplete?.invoke(newContact)
@@ -1868,14 +1617,22 @@ class AppViewModel(
         }
     }
 
-    private val _typingChats = MutableStateFlow<Set<String>>(emptySet())
-    val typingChats: StateFlow<Set<String>> = _typingChats.asStateFlow()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val typingChats: StateFlow<Set<String>> = combine(activeChatId, activeFirebaseUid) { id, uid ->
+        id to uid
+    }.flatMapLatest { (id, uid) ->
+        val peer = if (id != null && uid != null) resolveOtherUserId(id, uid) else null
+        if (id == null || peer == null) flowOf(emptySet())
+        else firestoreChatRepository?.observeTypingStatus(id, peer)?.map { typing ->
+            if (typing) setOf(id) else emptySet()
+        } ?: flowOf(emptySet())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, replayExpirationMillis = 0), emptySet())
 
-    fun simulateTyping(chatId: String) {
+    fun setTyping(chatId: String, typing: Boolean) {
+        val uid = activeFirebaseUid.value ?: return
+        if (resolveOtherUserId(chatId, uid) == null) return
         viewModelScope.launch {
-            _typingChats.update { it + chatId }
-            kotlinx.coroutines.delay(3000)
-            _typingChats.update { it - chatId }
+            firestoreChatRepository?.setTypingStatus(chatId, uid, typing)
         }
     }
 
@@ -2584,17 +2341,14 @@ class AppViewModel(
 
             val sanitizedText = MessageSanitizer.sanitize(text)
             val safeReplyToText = replyToMessageText
-            val usePlaintextStorage = isMultiUserChannelOrDiscussion(targetChat)
-            val firebaseUid = runCatching {
-                com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-            }.getOrNull()?.takeIf { it.isNotBlank() }
+            val firebaseUid = activeFirebaseUid.value
 
             // Direct cross-user Firestore chats route through FirestoreChatRepositoryImpl
-            if (chatId.startsWith("direct_") && targetChat?.isBot != true && !usePlaintextStorage && firebaseUid != null) {
-                val remotePeerId = com.example.data.repository.FirestoreChatRepositoryImpl
-                    .resolveOtherUserId(chatId, firebaseUid)
+            if (chatId.startsWith("direct_")) {
+                val remotePeerId = firebaseUid?.let { resolveOtherUserId(chatId, it) }
                 val fsRepo = firestoreChatRepository
-                if (remotePeerId != null && fsRepo != null) {
+                if (firebaseUid != null && remotePeerId != null && fsRepo != null &&
+                    com.example.data.safeCurrentFirebaseUser()?.uid == firebaseUid) {
                     val fsResult = fsRepo.sendMessage(
                         chatId = chatId,
                         senderId = firebaseUid,
@@ -2619,6 +2373,8 @@ class AppViewModel(
                     fsResult.getOrNull()?.let { onSaved?.invoke(it) }
                     return@launch
                 }
+                _moderationAlertMessage.value = "Не удалось отправить сообщение. Проверьте вход в аккаунт."
+                return@launch
             }
 
             val storedBody = sanitizedText
@@ -2783,10 +2539,6 @@ class AppViewModel(
                     wasCachedOffline = false
                 )
 
-                // Process immediately if online
-                kotlinx.coroutines.delay(1000)
-                simulateTyping(chatId)
-                
                 val chat = repository.allChats.firstOrNull()?.find { it.id == chatId }
                 if (chat != null) {
                     if (chat.isBot || chat.isGroup || chat.isChannel) {
@@ -2911,12 +2663,7 @@ class AppViewModel(
         viewModelScope.launch {
             _isSyncingQueue.value = true
             try {
-                // Auto-push all Room-cached outgoing messages to Firebase & Firestore
-                com.example.data.FirebaseMessageSyncManager.syncAllCachedMessages(
-                    repository = repository
-                )
-                firestoreChatRepository?.syncPendingMessages()
-                userPrefs.saveLastSyncTime(System.currentTimeMillis())
+                syncOutgoingMessages()
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Error auto-pushing Room offline queue to Firebase", e)
             } finally {
@@ -2949,42 +2696,22 @@ class AppViewModel(
     fun setActiveChat(chatId: String?) {
         repository.currentActiveChatId = chatId
         com.example.notifications.InAppNotificationManager.setActiveChatId(chatId)
-        if (chatId == null) {
-            activeChatSyncJob?.cancel()
-            activeChatSyncJob = null
-        } else {
-            startRealtimeChatSync(chatId)
-        }
+        activeChatId.value = chatId
     }
 
-    fun startRealtimeChatSync(chatId: String) {
-        activeChatSyncJob?.cancel()
-        val isCloudChat = chatId.startsWith("direct_") || chatId.startsWith("group_")
-        val firebaseUid = runCatching {
-            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-        }.getOrNull()
-        val fsRepo = firestoreChatRepository
-        if (!isCloudChat || firebaseUid.isNullOrBlank() || fsRepo == null) {
-            return
-        }
-        activeChatSyncJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                fsRepo.observeMessagesRealtime(chatId).collect {
-                    // Messages are decrypted, cached into Room, and DataStore sync timestamp updated
-                }
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                // Normal lifecycle cancellation when leaving chat
-            } catch (e: Exception) {
-                android.util.Log.w("AppViewModel", "Chat sync notice for $chatId: ${e.message}")
+    fun markMessagesAsRead(chatId: String, myUserId: String) {
+        if (myUserId.isBlank()) return
+        viewModelScope.launch {
+            if (chatId.startsWith("direct_")) {
+                if (myUserId != activeFirebaseUid.value) return@launch
+                val peer = resolveOtherUserId(chatId, myUserId) ?: return@launch
+                firestoreChatRepository?.markMessagesAsRead(chatId, myUserId, peer)
+            } else {
+                repository.markAsRead(chatId, myUserId)
             }
         }
     }
-    
-    fun markMessagesAsRead(chatId: String, myUserId: String) {
-        viewModelScope.launch {
-            repository.markAsRead(chatId, myUserId)
-        }
-    }
+
     fun addReaction(messageId: String, reaction: String) {
         viewModelScope.launch {
             repository.updateReaction(messageId, reaction)
@@ -3054,14 +2781,14 @@ class AppViewModel(
         onCreated: ((Chat) -> Unit)? = null
     ) {
         viewModelScope.launch {
+            val active = activeAccount.value ?: repository.activeAccountFlow.firstOrNull() ?: return@launch
             val newChatId = java.util.UUID.randomUUID().toString()
             val chat = Chat(id = newChatId, title = name, isGroup = isGroup, isSecret = false, isChannel = isChannel, lastMessage = "")
             repository.insertChat(chat)
 
             if (isChannel || isGroup) {
-                val active = activeAccount.value ?: repository.activeAccountFlow.firstOrNull()
-                val ownerId = active?.id ?: "123456789"
-                val ownerName = active?.displayName?.ifBlank { "Вы" } ?: "Вы"
+                val ownerId = active.id
+                val ownerName = active.displayName.ifBlank { "Вы" }
                 repository.insertGroupMember(
                     GroupMember(
                         chatId = newChatId,
@@ -3315,7 +3042,13 @@ class AppViewModel(
         onResult: (com.example.ui.group.GroupAddMembersOutcome) -> Unit
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val inviterId = activeAccount.value?.id ?: "123456789"
+            val inviterId = activeAccount.value?.id ?: repository.activeAccountFlow.firstOrNull()?.id
+            if (inviterId == null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onResult(com.example.ui.group.GroupAddMembersOutcome(emptyList(), candidates))
+                }
+                return@launch
+            }
             val rules = repository.getAllPrivacyRules().firstOrNull().orEmpty()
                 .associate { it.userId to com.example.ui.group.GroupInvitePrivacy.fromCode(it.groupInvitePrivacy) }
 
@@ -3376,7 +3109,11 @@ class AppViewModel(
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val active = activeAccount.value ?: repository.activeAccountFlow.firstOrNull()
-            val inviterId = active?.id ?: "123456789"
+            val inviterId = active?.id
+            if (inviterId == null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) { onComplete(0) }
+                return@launch
+            }
             val groupChat = repository.getChatById(groupChatId)
             val links = repository.getInviteLinksForChatSync(groupChatId)
             val activePrimary = links.firstOrNull { it.isPrimary && it.isActive() }
@@ -3401,27 +3138,11 @@ class AppViewModel(
             }
 
             val fullUrl = "https://$invitePath"
-            val allChatsList = repository.allChats.firstOrNull().orEmpty()
             var sentCount = 0
 
-            targetUsers.forEach { target ->
-                val dmChat = allChatsList.find { ch ->
-                    !ch.isGroup && !ch.isChannel && !ch.isBot && (
-                        ch.id == target.userId ||
-                            ch.id == "dm_${target.userId}" ||
-                            (target.username.isNotBlank() && ch.title.equals(target.username, ignoreCase = true)) ||
-                            ch.title.equals(target.displayName, ignoreCase = true)
-                        )
-                } ?: Chat(
-                    id = "dm_${target.userId}",
-                    title = target.displayName,
-                    isGroup = false,
-                    isChannel = false,
-                    isBot = false,
-                    lastMessage = fullUrl,
-                    isContact = target.isContact
-                ).also { repository.insertChat(it) }
-
+            targetUsers.distinctBy { it.userId }.forEach { target ->
+                if (activeFirebaseUid.value != inviterId) return@forEach
+                val dmChat = registeredChat(target.userId) ?: return@forEach
                 val cardJson = org.json.JSONObject().apply {
                     put("type", "group_invite_card")
                     put("groupId", groupChatId)
@@ -3430,20 +3151,14 @@ class AppViewModel(
                     put("requiresApproval", activePrimary?.requiresApproval == true)
                 }.toString()
 
-                val msg = Message(
-                    id = java.util.UUID.randomUUID().toString(),
+                val sent = firestoreChatRepository?.sendMessage(
                     chatId = dmChat.id,
                     senderId = inviterId,
+                    receiverId = target.userId,
                     text = fullUrl,
-                    timestamp = System.currentTimeMillis(),
-                    isDelivered = true,
-                    documentData = cardJson,
-                    senderIdentityId = inviterId,
-                    senderIdentityType = "PERSONAL",
-                    senderDisplayName = active?.displayName ?: "Вы"
-                )
-                repository.insertMessageAndUpdateChat(msg, "Приглашение в группу «${groupChat?.title ?: "Группа"}»", active?.displayName)
-                sentCount++
+                    documentData = cardJson
+                )?.getOrNull()
+                if (sent?.isDelivered == true) sentCount++
             }
 
             kotlinx.coroutines.withContext(Dispatchers.Main) {
@@ -3996,26 +3711,7 @@ class AppViewModel(
     }
 
     // --- Live Stream Management ---
-    private val _activeStreams = MutableStateFlow<Map<String, LiveStreamSession>>(
-        mapOf(
-            "2" to LiveStreamSession(
-                id = "stream_alice",
-                hostUserId = "2",
-                hostDisplayName = "Alice",
-                hostUsername = "@alice_crypto",
-                hostAvatarUrl = "https://i.pravatar.cc/150?u=alice",
-                title = "KuoteX Live Stream 🚀",
-                viewerCount = 142,
-                isLive = true,
-                commentPriceStars = 50,
-                comments = listOf(
-                    LiveComment(senderId = "u1", senderName = "Pavel", text = "Отличная картинка и звук!", starsDonated = 50),
-                    LiveComment(senderId = "u2", senderName = "Michael", text = "Привет всем на трансляции! 👋", starsDonated = 50),
-                    LiveComment(senderId = "u3", senderName = "Svetlana", text = "Подскажите, когда следующий апдейт?", starsDonated = 100)
-                )
-            )
-        )
-    )
+    private val _activeStreams = MutableStateFlow<Map<String, LiveStreamSession>>(emptyMap())
     val activeStreams: StateFlow<Map<String, LiveStreamSession>> = _activeStreams.asStateFlow()
 
     // --- Picture-in-Picture (PiP) & Background Audio State ---
@@ -4243,27 +3939,36 @@ class AppViewModel(
         }
     }
 
-    fun openOrCreateUserChat(user: UserAccount, fromDirectory: Boolean, onReady: (String) -> Unit) {
+    private suspend fun registeredChat(peerId: String, directoryUser: UserAccount? = null): Chat? {
+        val uid = activeFirebaseUid.value ?: return null
+        if (uid == peerId || peerId.isBlank()) return null
+        val peer = directoryUser ?: FirestoreUserDirectory.findByUid(peerId) ?: return null
+        val current = activeAccount.value?.takeIf { it.id == uid } ?: return null
+        if (com.example.data.safeCurrentFirebaseUser()?.uid != uid) return null
+        return firestoreChatRepository?.getOrCreateDirectChat(
+            uid, peer.id, current.displayName.ifBlank { current.username },
+            peer.displayName.ifBlank { peer.username }
+        )?.getOrNull()?.takeIf { com.example.data.safeCurrentFirebaseUser()?.uid == uid }
+    }
+
+    fun openOrCreateUserChat(
+        user: UserAccount,
+        fromDirectory: Boolean,
+        onFailure: (String) -> Unit = { _moderationAlertMessage.value = it },
+        onReady: (String) -> Unit
+    ) {
         viewModelScope.launch {
-            val title = if (user.displayName.isNotBlank()) user.displayName else user.username
-            if (fromDirectory) {
-                val me = com.example.data.safeCurrentFirebaseUser() ?: return@launch
-                if (me.uid == user.id) return@launch
-                val current = activeAccount.value?.takeIf { it.id == me.uid }
-                val chat = firestoreChatRepository?.getOrCreateDirectChat(
-                    me.uid, user.id, current?.displayName.orEmpty().ifBlank { current?.username.orEmpty() }, title
-                )?.getOrNull()
-                if (chat == null) {
-                    _moderationAlertMessage.value = "Не удалось открыть личный чат"
-                } else if (com.example.data.safeCurrentFirebaseUser()?.uid == me.uid) {
-                    onReady(chat.id)
-                }
-            } else {
-                if (repository.getChatById(user.id) == null) {
-                    repository.insertChat(Chat(id = user.id, title = title, lastMessage = user.bio))
-                }
-                onReady(user.id)
-            }
+            val chat = registeredChat(user.id, user.takeIf { fromDirectory })
+            if (chat == null) onFailure("Не удалось открыть чат. Найдите пользователя по имени или @username.")
+            else onReady(chat.id)
+        }
+    }
+
+    fun openChatByUid(uid: String, onFailure: (String) -> Unit, onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            val chat = registeredChat(uid)
+            if (chat == null) onFailure("Профиль KuoteX не найден. Введите имя или @username в поиске.")
+            else onReady(chat.id)
         }
     }
 

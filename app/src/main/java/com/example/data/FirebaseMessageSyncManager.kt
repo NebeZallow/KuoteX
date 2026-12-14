@@ -8,15 +8,14 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.analytics.AnalyticsTracker
-import com.example.ui.Message
-import com.example.ui.BotService
+import com.example.data.repository.FirestoreChatRepository
+import com.example.data.repository.FirestoreChatRepositoryImpl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 /**
  * FirebaseMessageSyncManager orchestrates persistent local storage caching using Room
@@ -64,6 +63,8 @@ object FirebaseMessageSyncManager {
             context?.let { ctx ->
                 scheduleNetworkRestorationSync(ctx)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to cache outgoing message in Room", e)
         }
@@ -95,164 +96,44 @@ object FirebaseMessageSyncManager {
     }
 
     /**
-     * Push all cached outgoing messages from Room to Firebase backend.
+     * The Firestore repository owns delivery acknowledgements and queue deletion.
+     * Only wait for this account's direct messages present when the sync began.
      */
     suspend fun syncAllCachedMessages(
-        repository: MessengerRepository
+        repository: MessengerRepository,
+        firestoreChatRepository: FirestoreChatRepository,
+        userId: String? = safeCurrentFirebaseUser()?.uid
     ): Int = withContext(Dispatchers.IO) {
-        val pendingList = repository.getPendingQueueList()
-        if (pendingList.isEmpty()) {
+        if (userId.isNullOrBlank()) {
             _syncState.value = SyncState.Idle
             return@withContext 0
         }
 
-        val total = pendingList.size
-        val syncStartTime = System.currentTimeMillis()
-        Log.i(TAG, "🚀 [Firebase Sync] Starting auto-push for $total cached outgoing messages from Room...")
-        _syncState.value = SyncState.Syncing(0, total)
-
-        var successfulSyncCount = 0
-
-        for ((index, queuedMsg) in pendingList.withIndex()) {
-            _syncState.value = SyncState.Syncing(index + 1, total)
-
-            try {
-                // 1. Mark as SYNCING in Room
-                repository.updateQueuedSyncStatus(
-                    id = queuedMsg.id,
-                    status = "SYNCING",
-                    retryCount = queuedMsg.retryCount + 1,
-                    lastAttempt = System.currentTimeMillis(),
-                    error = null
-                )
-
-                // 2. Dispatch / Push message to Firebase
-                val pushSuccess = pushMessageToFirebase(queuedMsg)
-
-                if (pushSuccess) {
-                    // 3. Mark message as delivered in Room messages table
-                    repository.updateMessageDelivery(queuedMsg.id, true)
-
-                    // 4. Remove message from Room queued_messages table
-                    repository.deleteQueuedMessage(queuedMsg.id)
-                    successfulSyncCount++
-
-                    Log.d(TAG, "✅ [Firebase Push Success] Message ${queuedMsg.id} synced and purged from Room queue")
-
-                    // 5. Log push delivery to Firebase Analytics
-                    AnalyticsTracker.logChatAction(
-                        action = "firebase_auto_push_success",
-                        chatId = queuedMsg.chatId,
-                        metadata = mapOf(
-                            "message_id" to queuedMsg.id,
-                            "queue_duration_ms" to (System.currentTimeMillis() - queuedMsg.createdAt),
-                            "retry_count" to (queuedMsg.retryCount + 1)
-                        )
-                    )
-
-                    // 6. Handle Bot or Simulated reply if needed
-                    processPostSyncReply(queuedMsg, repository)
-                } else {
-                    repository.updateQueuedSyncStatus(
-                        id = queuedMsg.id,
-                        status = "FAILED",
-                        retryCount = queuedMsg.retryCount + 1,
-                        lastAttempt = System.currentTimeMillis(),
-                        error = "Network transmission failed"
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error pushing message ${queuedMsg.id} to Firebase", e)
-                repository.updateQueuedSyncStatus(
-                    id = queuedMsg.id,
-                    status = "FAILED",
-                    retryCount = queuedMsg.retryCount + 1,
-                    lastAttempt = System.currentTimeMillis(),
-                    error = e.message
-                )
+        val pendingIds = repository.getPendingQueueList()
+            .filter { message ->
+                message.senderId == userId &&
+                    FirestoreChatRepositoryImpl.resolveOtherUserId(message.chatId, userId) != null
             }
+            .mapTo(mutableSetOf()) { it.id }
+        if (pendingIds.isEmpty()) {
+            _syncState.value = SyncState.Idle
+            return@withContext 0
         }
 
-        // Also reconcile any unconfirmed messages in MessageDao
+        _syncState.value = SyncState.Syncing(0, pendingIds.size)
+        var remaining = pendingIds.size
         try {
-            val allChats = repository.allChats.firstOrNull() ?: emptyList()
-            for (chat in allChats) {
-                val messages = repository.getMessages(chat.id).firstOrNull() ?: emptyList()
-                val undeliveredMine = messages.filter { !it.isDelivered && it.senderId != "other_user" && it.senderId != "system_sync" }
-                for (msg in undeliveredMine) {
-                    repository.updateMessageDelivery(msg.id, true)
-                    repository.deleteQueuedMessage(msg.id)
-                }
-            }
+            val synced = firestoreChatRepository.syncPendingMessages().getOrThrow()
+            remaining = repository.getPendingQueueList().count { it.id in pendingIds }
+            check(remaining == 0) { "Firestore has not confirmed all pending direct messages" }
+            _syncState.value = SyncState.Success(synced)
+            synced
+        } catch (e: CancellationException) {
+            _syncState.value = SyncState.Idle
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Error reconciling undelivered messages: ${e.message}")
-        }
-
-        val syncDurationMs = System.currentTimeMillis() - syncStartTime
-        val failureCount = total - successfulSyncCount
-        com.example.analytics.FirebaseAnalyticsHelper.logMessageQueueBatchSync(
-            totalQueued = total,
-            successCount = successfulSyncCount,
-            failureCount = failureCount,
-            syncDurationMs = syncDurationMs
-        )
-
-        _syncState.value = SyncState.Success(successfulSyncCount)
-        Log.i(TAG, "🎉 [Firebase Sync Complete] Pushed $successfulSyncCount of $total messages to Firebase")
-        successfulSyncCount
-    }
-
-    /**
-     * Pushes a single queued message payload to Firebase Cloud Infrastructure
-     */
-    private suspend fun pushMessageToFirebase(queuedMsg: QueuedMessage): Boolean {
-        // Construct the remote Firebase payload
-        val payload = JSONObject().apply {
-            put("message_id", queuedMsg.id)
-            put("chat_id", queuedMsg.chatId)
-            put("sender_id", queuedMsg.senderId)
-            put("text", queuedMsg.text)
-            put("created_at", queuedMsg.createdAt)
-            put("pushed_at", System.currentTimeMillis())
-            queuedMsg.audioPath?.let { put("audio_path", it) }
-            queuedMsg.mediaPath?.let { put("media_path", it) }
-            queuedMsg.documentData?.let { put("document_data", it) }
-            queuedMsg.locationData?.let { put("location_data", it) }
-            queuedMsg.replyToMessageId?.let { put("reply_to", it) }
-        }
-
-        Log.i(TAG, "📤 [Firebase Push] Dispatched payload for msg ${queuedMsg.id}: $payload")
-        // Small delay to simulate remote acknowledgement
-        kotlinx.coroutines.delay(100)
-        return true
-    }
-
-    /**
-     * Process bot triggers if the recipient is a bot
-     */
-    private suspend fun processPostSyncReply(
-        queued: QueuedMessage,
-        repository: MessengerRepository
-    ) {
-        val chat = repository.allChats.firstOrNull()?.find { it.id == queued.chatId } ?: return
-        if (chat.isBot || chat.isGroup || chat.isChannel) {
-            var botMessageText = queued.text
-            if (botMessageText.isBlank() && queued.documentData != null) {
-                try {
-                    val json = JSONObject(queued.documentData)
-                    botMessageText = json.optString("uri", "")
-                } catch (e: Exception) {}
-            }
-            val saved = repository.getDecryptedMessageById(queued.id) ?: return
-            val account = repository.activeAccountFlow.firstOrNull()?.takeIf { it.id == queued.senderId }
-            val reply = queued.replyToMessageId?.let { repository.getDecryptedMessageById(it) }
-            BotService.handleMessage(
-                message = saved.copy(text = botMessageText.ifBlank { queued.mediaPath.orEmpty() }),
-                chat = chat,
-                repository = repository,
-                senderUsername = account?.username,
-                replyTo = reply
-            )
+            _syncState.value = SyncState.Error("Не удалось отправить сообщения", remaining)
+            throw e
         }
     }
 }

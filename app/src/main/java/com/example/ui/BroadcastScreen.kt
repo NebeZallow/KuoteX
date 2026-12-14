@@ -93,8 +93,24 @@ fun BroadcastScreen(
     val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
     val activeStreams by viewModel.activeStreams.collectAsStateWithLifecycle()
     
-    val myUserId = activeAccount?.id ?: "1"
-    val isHost = targetStreamId == null || targetStreamId == myUserId || targetStreamId == "1"
+    val account = activeAccount ?: return
+    val myUserId = account.id
+    val streamHostId = targetStreamId ?: myUserId
+    val isHost = streamHostId == myUserId
+    val currentStream = activeStreams[streamHostId]
+    val isCurrentlyLive = currentStream?.isLive == true
+    if (!isHost && !isCurrentlyLive) {
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("Трансляция недоступна")
+            TextButton(onClick = { navController.popBackStack() }) { Text("Назад") }
+        }
+        return
+    }
+    val accountName = account.displayName.ifBlank { account.username }
     
     var cameraMode by remember { mutableStateOf(BroadcastCameraMode.STREAM) }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_FRONT) }
@@ -127,8 +143,8 @@ fun BroadcastScreen(
     
     var selectedAudience by remember { mutableStateOf("Все") }
     var excludedUserIds by remember { mutableStateOf(setOf<String>()) }
-    var closeFriendIds by remember { mutableStateOf(setOf("u1", "u2")) }
-    var selectedUserIds by remember { mutableStateOf(setOf("u1", "u3")) }
+    var closeFriendIds by remember { mutableStateOf(emptySet<String>()) }
+    var selectedUserIds by remember { mutableStateOf(emptySet<String>()) }
     
     var commentsEnabled by remember { mutableStateOf(true) }
     var isPaidMessagingEnabled by remember { mutableStateOf(false) }
@@ -136,31 +152,12 @@ fun BroadcastScreen(
     var commentPriceStars by remember { mutableFloatStateOf(50f) } // 0 = Free, max 35000
     var isExternalAppBroadcast by remember { mutableStateOf(false) }
     
-    val isCurrentlyLive = if (isHost) {
-        viewModel.isUserStreaming(myUserId)
-    } else {
-        true
+    var durationSeconds by remember(currentStream?.id) { mutableIntStateOf(0) }
+    val viewerCount = currentStream?.viewerCount ?: 0
+    var peakViewersSeen by remember(currentStream?.id) { mutableIntStateOf(viewerCount) }
+    LaunchedEffect(viewerCount) {
+        peakViewersSeen = maxOf(peakViewersSeen, viewerCount)
     }
-    
-    val currentStream = if (isHost) {
-        viewModel.getActiveStream(myUserId)
-    } else {
-        viewModel.getActiveStream(targetStreamId ?: "2") ?: LiveStreamSession(
-            id = targetStreamId ?: "2",
-            hostUserId = targetStreamId ?: "2",
-            hostDisplayName = "Alice",
-            hostUsername = "@alice_crypto",
-            hostAvatarUrl = "https://i.pravatar.cc/150?u=alice",
-            title = "KuoteX Live Stream 🚀",
-            viewerCount = 142,
-            commentPriceStars = 50,
-            isLive = true
-        )
-    }
-    
-    var durationSeconds by remember { mutableIntStateOf(0) }
-    var viewerCount by remember { mutableIntStateOf(currentStream?.viewerCount ?: 128) }
-    var peakViewersSeen by remember { mutableIntStateOf(currentStream?.viewerCount ?: 128) }
     var isMuted by remember { mutableStateOf(false) }
     var showHostMenu by remember { mutableStateOf(false) }
     var commentInputText by remember { mutableStateOf("") }
@@ -174,18 +171,7 @@ fun BroadcastScreen(
     var myStarsDonatedAmount by remember { mutableIntStateOf(0) }
     var dropOffReason by remember { mutableStateOf("user_exit") }
     
-    // Local list of stream comments
-    var streamComments by remember {
-        mutableStateOf(
-            currentStream?.comments?.ifEmpty {
-                listOf(
-                    LiveComment(senderId = "u1", senderName = "Pavel", text = "Качество супер! 🔥", starsDonated = 0),
-                    LiveComment(senderId = "u2", senderName = "Daria", text = "Всем привет из KuoteX Messenger!", starsDonated = 50),
-                    LiveComment(senderId = "u3", senderName = "Alex", text = "Когда запуск маркетплейса ботов?", starsDonated = 100)
-                )
-            } ?: emptyList()
-        )
-    }
+    val streamComments = currentStream?.comments.orEmpty().takeLast(40)
 
     // Track screen view in Firebase Analytics
     com.example.analytics.TrackScreen(
@@ -260,74 +246,20 @@ fun BroadcastScreen(
     // Intercept back gesture for live stream viewer and transition smoothly into PiP
     BackHandler(enabled = !isHost && isCurrentlyLive) {
         dropOffReason = "pip_minimize"
-        val sessionToPip = currentStream ?: LiveStreamSession(
-            id = targetStreamId ?: "2",
-            hostUserId = targetStreamId ?: "2",
-            hostDisplayName = "Alice",
-            hostUsername = "@alice_crypto",
-            hostAvatarUrl = "https://i.pravatar.cc/150?u=alice",
-            title = "KuoteX Live Stream 🚀",
-            viewerCount = viewerCount,
-            isLive = true
-        )
-        viewModel.enterPipMode(sessionToPip)
+        currentStream?.let { viewModel.enterPipMode(it) }
         navController.popBackStack()
         Toast.makeText(context, "Трансляция свернута в режим «Картинка в картинке»", Toast.LENGTH_SHORT).show()
     }
     
-    // Simulated live timer and dynamic viewers
-    LaunchedEffect(isCurrentlyLive) {
+    LaunchedEffect(currentStream?.id, isCurrentlyLive) {
         if (isCurrentlyLive) {
             while (true) {
                 delay(1000)
                 durationSeconds++
-                if (durationSeconds % 5 == 0) {
-                    val delta = Random.nextInt(-3, 6)
-                    viewerCount = (viewerCount + delta).coerceAtLeast(1)
-                    peakViewersSeen = maxOf(peakViewersSeen, viewerCount)
-                    if (isHost) {
-                        viewModel.updateStreamViewerCount(myUserId, viewerCount)
-                    }
-                }
             }
         }
     }
-    
-    // Simulated incoming comments from audience during live stream
-    LaunchedEffect(isCurrentlyLive) {
-        if (isCurrentlyLive) {
-            val sampleAudienceComments = listOf(
-                "Отличный стрим!",
-                "⭐️ Отправил 100 звезд на развитие проекта!",
-                "Очень крутой дизайн и анимации в KuoteX",
-                "Привет из Москвы! 🇷🇺",
-                "Как работает шифрование?",
-                "Ура, прямой эфир! 🎉",
-                "Супер качество видео!",
-                "⭐️ Донат 250 звезд!",
-                "KuoteX лучший мессенджер 🚀"
-            )
-            val sampleSenders = listOf("Artem", "Elena", "Dmitry", "Olga", "Nikita", "Sophia", "Vlad")
-            
-            while (true) {
-                delay(Random.nextLong(4000, 9000))
-                val randomSender = sampleSenders.random()
-                val randomText = sampleAudienceComments.random()
-                val stars = if (randomText.contains("⭐️")) Random.nextInt(50, 300) else 0
-                val newComment = LiveComment(
-                    senderId = UUID.randomUUID().toString(),
-                    senderName = randomSender,
-                    text = randomText,
-                    starsDonated = stars
-                )
-                streamComments = (streamComments + newComment).takeLast(40)
-                if (isHost) {
-                    viewModel.addStreamComment(myUserId, newComment)
-                }
-            }
-        }
-    }
-    
+
     // Clean up reaction particles
     LaunchedEffect(floatingReactions) {
         if (floatingReactions.isNotEmpty()) {
@@ -381,7 +313,7 @@ fun BroadcastScreen(
                 ) {
                     LivePulsatingRing(modifier = Modifier.size(120.dp)) {
                         AsyncImage(
-                            model = currentStream?.hostAvatarUrl?.takeIf { it.isNotBlank() } ?: "https://i.pravatar.cc/150?u=alice",
+                            model = currentStream?.hostAvatarUrl?.takeIf { it.isNotBlank() },
                             contentDescription = "Host Avatar",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -391,7 +323,7 @@ fun BroadcastScreen(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = currentStream?.hostDisplayName ?: "Host",
+                        text = currentStream?.hostDisplayName.orEmpty(),
                         style = MaterialTheme.typography.titleLarge,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
@@ -492,17 +424,7 @@ fun BroadcastScreen(
                         showEndStreamConfirmDialog = true
                     } else if (!isHost && isCurrentlyLive) {
                         dropOffReason = "pip_minimize"
-                        val sessionToPip = currentStream ?: LiveStreamSession(
-                            id = targetStreamId ?: "2",
-                            hostUserId = targetStreamId ?: "2",
-                            hostDisplayName = "Alice",
-                            hostUsername = "@alice_crypto",
-                            hostAvatarUrl = "https://i.pravatar.cc/150?u=alice",
-                            title = "KuoteX Live Stream 🚀",
-                            viewerCount = viewerCount,
-                            isLive = true
-                        )
-                        viewModel.enterPipMode(sessionToPip)
+                        currentStream?.let { viewModel.enterPipMode(it) }
                         navController.popBackStack()
                         Toast.makeText(context, "Трансляция свернута в режим «Картинка в картинке»", Toast.LENGTH_SHORT).show()
                     } else {
@@ -579,9 +501,8 @@ fun BroadcastScreen(
                     }
                 }
             } else if (isHost) {
-                // Header account selector (SARATOSHI / изменить >) as shown in the video
-                val userDisplayName = activeAccount?.displayName?.ifBlank { "SARATOSHI" } ?: "SARATOSHI"
-                val avatarUrl = activeAccount?.profilePicUrl?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/my/100"
+                val userDisplayName = accountName
+                val avatarUrl = account.profilePicUrl
                 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -698,17 +619,7 @@ fun BroadcastScreen(
                                 },
                                 onClick = {
                                     showHostMenu = false
-                                    val sessionToPip = currentStream ?: LiveStreamSession(
-                                        id = targetStreamId ?: (if (isHost) myUserId else "2"),
-                                        hostUserId = if (isHost) myUserId else (targetStreamId ?: "2"),
-                                        hostDisplayName = if (isHost) (activeAccount?.displayName ?: "Host") else (currentStream?.hostDisplayName ?: "Alice"),
-                                        hostUsername = if (isHost) (activeAccount?.username ?: "@host") else (currentStream?.hostUsername ?: "@alice_crypto"),
-                                        hostAvatarUrl = if (isHost) (activeAccount?.profilePicUrl ?: "") else (currentStream?.hostAvatarUrl ?: ""),
-                                        title = currentStream?.title ?: "KuoteX Live Stream 🚀",
-                                        viewerCount = viewerCount,
-                                        isLive = true
-                                    )
-                                    viewModel.enterPipMode(sessionToPip)
+                                    currentStream?.let { viewModel.enterPipMode(it) }
                                     navController.popBackStack()
                                     Toast.makeText(context, "Режим «Картинка в картинке» включен", Toast.LENGTH_SHORT).show()
                                 }
@@ -720,17 +631,7 @@ fun BroadcastScreen(
                                 },
                                 onClick = {
                                     showHostMenu = false
-                                    val sessionToAudio = currentStream ?: LiveStreamSession(
-                                        id = targetStreamId ?: (if (isHost) myUserId else "2"),
-                                        hostUserId = if (isHost) myUserId else (targetStreamId ?: "2"),
-                                        hostDisplayName = if (isHost) (activeAccount?.displayName ?: "Host") else (currentStream?.hostDisplayName ?: "Alice"),
-                                        hostUsername = if (isHost) (activeAccount?.username ?: "@host") else (currentStream?.hostUsername ?: "@alice_crypto"),
-                                        hostAvatarUrl = if (isHost) (activeAccount?.profilePicUrl ?: "") else (currentStream?.hostAvatarUrl ?: ""),
-                                        title = currentStream?.title ?: "KuoteX Live Stream 🚀",
-                                        viewerCount = viewerCount,
-                                        isLive = true
-                                    )
-                                    viewModel.startBackgroundAudio(context, sessionToAudio)
+                                    currentStream?.let { viewModel.startBackgroundAudio(context, it) }
                                     navController.popBackStack()
                                     Toast.makeText(context, "Фоновое аудио включено. Уведомление создано.", Toast.LENGTH_SHORT).show()
                                 }
@@ -810,7 +711,7 @@ fun BroadcastScreen(
         // --- FLOATING COMMENTS STREAM OVERLAY ---
         if (isCurrentlyLive && (currentStream?.commentsEnabled != false)) {
             val listState = rememberLazyListState()
-            LaunchedEffect(streamComments.size) {
+            LaunchedEffect(streamComments.lastOrNull()?.id) {
                 if (streamComments.isNotEmpty()) {
                     listState.animateScrollToItem(streamComments.size - 1)
                 }
@@ -1112,20 +1013,19 @@ fun BroadcastScreen(
                                 if (commentInputText.isNotBlank()) {
                                     IconButton(
                                         onClick = {
-                                            val senderName = if (isHost) "Вы" else (activeAccount?.displayName?.ifBlank { "User" } ?: "User")
+                                            val senderName = accountName
                                             val newComment = LiveComment(
                                                 senderId = myUserId,
                                                 senderName = senderName,
                                                 text = commentInputText.trim(),
                                                 starsDonated = if (!isHost) price else 0
                                             )
-                                            streamComments = (streamComments + newComment).takeLast(40)
                                             myCommentsSentCount++
                                             if (!isHost && price > 0) {
                                                 myStarsDonatedAmount += price
                                                 viewModel.recordMarketOrPaidActionRating(price)
                                             }
-                                            val hostId = if (isHost) myUserId else (targetStreamId ?: "2")
+                                            val hostId = streamHostId
                                             viewModel.addStreamComment(hostId, newComment)
                                             com.example.analytics.AnalyticsTracker.logStreamAction(
                                                 action = "send_comment",
@@ -1155,18 +1055,17 @@ fun BroadcastScreen(
                             // Quick Star Donate Pill for Viewers
                             IconButton(
                                 onClick = {
-                                    val senderName = activeAccount?.displayName?.ifBlank { "User" } ?: "User"
+                                    val senderName = accountName
                                     val newComment = LiveComment(
                                         senderId = myUserId,
                                         senderName = senderName,
                                         text = "⭐️ Отправил 50 звезд!",
                                         starsDonated = 50
                                     )
-                                    streamComments = (streamComments + newComment).takeLast(40)
                                     myCommentsSentCount++
                                     myStarsDonatedAmount += 50
                                     viewModel.recordMarketOrPaidActionRating(50)
-                                    val hostId = targetStreamId ?: "2"
+                                    val hostId = streamHostId
                                     viewModel.addStreamComment(hostId, newComment)
                                     com.example.analytics.AnalyticsTracker.logStreamAction(
                                         action = "donate_stars",
@@ -1476,23 +1375,20 @@ fun BroadcastScreen(
                 Button(
                     onClick = {
                         showStartStreamSheet = false
-                        val hostName = activeAccount?.displayName?.ifBlank { "SARATOSHI" } ?: "SARATOSHI"
-                        val hostUser = activeAccount?.username ?: "@saratoshi"
-                        val hostAvatar = activeAccount?.profilePicUrl?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/$myUserId/100"
                         val finalCommentPrice = if (commentsEnabled && isPaidMessagingEnabled) commentPriceStars.toInt() else 0
                         val newSession = LiveStreamSession(
                             id = "live_${myUserId}_${System.currentTimeMillis()}",
                             hostUserId = myUserId,
-                            hostDisplayName = hostName,
-                            hostUsername = hostUser,
-                            hostAvatarUrl = hostAvatar,
+                            hostDisplayName = accountName,
+                            hostUsername = account.username,
+                            hostAvatarUrl = account.profilePicUrl,
                             title = "Прямой эфир",
                             audience = selectedAudience,
                             isExternalApp = isExternalAppBroadcast,
                             commentsEnabled = commentsEnabled,
                             allowScreenshots = screenshotsEnabled,
                             commentPriceStars = finalCommentPrice,
-                            viewerCount = Random.nextInt(40, 120)
+                            viewerCount = 0
                         )
                         viewModel.startLiveStream(newSession)
                         durationSeconds = 0
@@ -1524,8 +1420,8 @@ fun BroadcastScreen(
 
     // --- "ВЕСТИ ТРАНСЛЯЦИЮ ОТ ИМЕНИ" BOTTOM SHEET ---
     if (showAccountPickerSheet) {
-        val hostName = activeAccount?.displayName?.ifBlank { "SARATOSHI" } ?: "SARATOSHI"
-        val hostAvatar = activeAccount?.profilePicUrl?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/$myUserId/100"
+        val hostName = accountName
+        val hostAvatar = account.profilePicUrl
 
         ModalBottomSheet(
             onDismissRequest = { showAccountPickerSheet = false },
@@ -1631,16 +1527,7 @@ fun BroadcastScreen(
 
     // --- EXCLUSIONS / PRIVACY USERS PICKER DIALOG ---
     if (showExclusionsDialog) {
-        val sampleContacts = remember {
-            listOf(
-                Triple("u1", "Alice Vance", "@alice"),
-                Triple("u2", "Bob Martin", "@bob_m"),
-                Triple("u3", "Crypto Whale", "@cwhale"),
-                Triple("u4", "Daria Design", "@daria_ui"),
-                Triple("u5", "Elena Smirnova", "@elena_s"),
-                Triple("u6", "Pavel Durov", "@durov")
-            )
-        }
+        val contacts by viewModel.contacts.collectAsStateWithLifecycle()
         var searchQuery by remember { mutableStateOf("") }
         val isExclusionMode = selectedAudience == "Все" || selectedAudience == "Мои контакты"
         val currentSet = when (selectedAudience) {
@@ -1700,10 +1587,16 @@ fun BroadcastScreen(
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val filteredContacts = sampleContacts.filter {
-                            it.second.contains(searchQuery, ignoreCase = true) || it.third.contains(searchQuery, ignoreCase = true)
+                        val filteredContacts = contacts.filter {
+                            it.id != myUserId && it.isRegistered &&
+                                (it.name.contains(searchQuery, ignoreCase = true) || it.phoneNumber.orEmpty().contains(searchQuery))
                         }
-                        items(filteredContacts, key = { it.first }) { (id, name, username) ->
+                        if (filteredContacts.isEmpty()) {
+                            item { Text(if (searchQuery.isBlank()) "Нет доступных контактов" else "Ничего не найдено") }
+                        }
+                        items(filteredContacts, key = { it.id }) { contact ->
+                            val id = contact.id
+                            val name = contact.name.ifBlank { contact.phoneNumber.orEmpty() }
                             val isChecked = workingSet.contains(id)
                             Row(
                                 modifier = Modifier
@@ -1714,17 +1607,18 @@ fun BroadcastScreen(
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AsyncImage(
-                                    model = "https://i.pravatar.cc/150?u=$id",
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                )
+                                Box(
+                                    modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(text = name, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                    Text(text = username, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    contact.phoneNumber?.takeIf { it.isNotBlank() && it != name }?.let {
+                                        Text(text = it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                                 Checkbox(
                                     checked = isChecked,
@@ -2170,17 +2064,7 @@ fun BroadcastScreen(
                         Surface(
                             onClick = {
                                 showPlayerSettingsSheet = false
-                                val sessionToPip = currentStream ?: LiveStreamSession(
-                                    id = targetStreamId ?: (if (isHost) myUserId else "2"),
-                                    hostUserId = if (isHost) myUserId else (targetStreamId ?: "2"),
-                                    hostDisplayName = if (isHost) (activeAccount?.displayName ?: "Host") else (currentStream?.hostDisplayName ?: "Alice"),
-                                    hostUsername = if (isHost) (activeAccount?.username ?: "@host") else (currentStream?.hostUsername ?: "@alice_crypto"),
-                                    hostAvatarUrl = if (isHost) (activeAccount?.profilePicUrl ?: "") else (currentStream?.hostAvatarUrl ?: ""),
-                                    title = currentStream?.title ?: "KuoteX Live Stream 🚀",
-                                    viewerCount = viewerCount,
-                                    isLive = true
-                                )
-                                viewModel.enterPipMode(sessionToPip)
+                                currentStream?.let { viewModel.enterPipMode(it) }
                                 navController.popBackStack()
                                 Toast.makeText(context, "Режим «Картинка в картинке» включен", Toast.LENGTH_SHORT).show()
                             },
@@ -2226,17 +2110,7 @@ fun BroadcastScreen(
                         Surface(
                             onClick = {
                                 showPlayerSettingsSheet = false
-                                val sessionToAudio = currentStream ?: LiveStreamSession(
-                                    id = targetStreamId ?: (if (isHost) myUserId else "2"),
-                                    hostUserId = if (isHost) myUserId else (targetStreamId ?: "2"),
-                                    hostDisplayName = if (isHost) (activeAccount?.displayName ?: "Host") else (currentStream?.hostDisplayName ?: "Alice"),
-                                    hostUsername = if (isHost) (activeAccount?.username ?: "@host") else (currentStream?.hostUsername ?: "@alice_crypto"),
-                                    hostAvatarUrl = if (isHost) (activeAccount?.profilePicUrl ?: "") else (currentStream?.hostAvatarUrl ?: ""),
-                                    title = currentStream?.title ?: "KuoteX Live Stream 🚀",
-                                    viewerCount = viewerCount,
-                                    isLive = true
-                                )
-                                viewModel.startBackgroundAudio(context, sessionToAudio)
+                                currentStream?.let { viewModel.startBackgroundAudio(context, it) }
                                 navController.popBackStack()
                                 Toast.makeText(context, "Фоновое воспроизведение звука включено", Toast.LENGTH_SHORT).show()
                             },

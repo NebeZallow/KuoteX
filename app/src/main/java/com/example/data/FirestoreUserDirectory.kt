@@ -100,6 +100,23 @@ internal object FirestoreUserDirectory {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun findByUid(uid: String): UserAccount? {
+        if (uid.isBlank() || '/' in uid) return null
+        val db = FirestoreClientProvider.getFirestoreOrNull() ?: return null
+        return try {
+            val profile = db.collection(COLLECTION).document(uid).get().await()
+            UserAccount(
+                id = uid,
+                username = profile.getString("username") ?: return null,
+                displayName = profile.getString("display_name") ?: return null,
+                profilePicUrl = ""
+            )
+        } catch (e: FirebaseFirestoreException) {
+            logFailure("lookup", e)
+            null
+        }
+    }
+
     fun search(raw: String): Flow<DirectoryPage> {
         val query = raw.trim().removePrefix("@").trim().lowercase()
         if (query.isBlank()) return flowOf(DirectoryPage())

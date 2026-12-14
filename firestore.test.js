@@ -361,6 +361,56 @@ test("Presence subcollection: owner write, peer get, list denial, and future tim
 // 3. CHATS, MESSAGES & TYPING (/chats/{chatId}, messages, typing)
 // =========================================================================
 
+test("Direct chat: live inbox, message and read receipt across two accounts", { timeout: 30000 }, async () => {
+  const { increment, serverTimestamp } = require("firebase/firestore");
+  const sender = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const recipient = testEnv.authenticatedContext(BOB_UID).firestore();
+  const id = directChatId(ALICE_UID, BOB_UID);
+  const chat = sender.collection("chats").doc(id);
+  const inbox = recipient.collection("chats").where("participants", "array-contains", BOB_UID);
+  const peerChat = recipient.collection("chats").doc(id);
+  const subscriptions = [];
+  function nextMatching(query, predicate) {
+    return new Promise((resolve, reject) => {
+      subscriptions.push(query.onSnapshot(snapshot => {
+        if (predicate(snapshot)) resolve(snapshot);
+      }, reject));
+    });
+  }
+  try {
+    const appeared = nextMatching(inbox, snap => snap.docs.some(doc => doc.id === id));
+    await chat.set(validChatPayload({ createdAt: serverTimestamp() }), { merge: true });
+    assert.equal((await appeared).size, 1);
+
+    const received = nextMatching(peerChat.collection("messages").orderBy("timestamp"),
+      snap => snap.docs.some(doc => doc.id === "msg_1"));
+    const unread = nextMatching(inbox, snap => snap.docs.some(doc => doc.data().unreadCounts[BOB_UID] === 1));
+    const message = validMessagePayload(id, ALICE_UID, { createdAt: serverTimestamp() });
+    const send = sender.batch();
+    send.set(chat.collection("messages").doc(message.id), message);
+    send.set(chat, {
+      lastMessage: message.text, lastMessageTimestamp: message.timestamp, lastSenderId: ALICE_UID,
+      unreadCounts: { [BOB_UID]: increment(1) },
+    }, { merge: true });
+    await send.commit();
+    assert.equal((await received).docs[0].data().text, message.text);
+    assert.equal((await unread).docs[0].data().lastMessage, message.text);
+
+    const receipt = nextMatching(chat.collection("messages").doc(message.id), snap => snap.data()?.isRead);
+    const pending = await peerChat.collection("messages")
+      .where("senderId", "==", ALICE_UID).where("isRead", "==", false).get();
+    assert.equal(pending.size, 1);
+    const read = recipient.batch();
+    read.update(pending.docs[0].ref, { isRead: true });
+    read.update(peerChat, { [`unreadCounts.${BOB_UID}`]: 0 });
+    await read.commit();
+    await receipt;
+    assert.deepEqual((await chat.get()).data().unreadCounts, { [ALICE_UID]: 0, [BOB_UID]: 0 });
+  } finally {
+    subscriptions.forEach(stop => stop());
+  }
+});
+
 test("Chats & Messages: participant queries, batch create, reactions, read receipts, typing, and isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -386,7 +436,6 @@ test("Chats & Messages: participant queries, batch create, reactions, read recei
     aliceDb
       .collection("chats")
       .where("participants", "array-contains", ALICE_UID)
-      .orderBy("lastMessageTimestamp", "desc")
       .get()
   );
   // Unfiltered list on /chats must fail
@@ -406,7 +455,7 @@ test("Chats & Messages: participant queries, batch create, reactions, read recei
   );
   await assertSucceeds(batch.commit());
 
-  // 4. Send message in existing chat + update unreadCounts dot-path (mirrors sendMessage)
+  // 4. Send a message and merge nested counters in the existing chat.
   const sendBatch = aliceDb.batch();
   sendBatch.set(
     aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_1"),

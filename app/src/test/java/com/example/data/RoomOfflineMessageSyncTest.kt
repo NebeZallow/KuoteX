@@ -4,13 +4,14 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.example.ui.Chat
+import com.example.data.repository.FirestoreChatRepository
+import com.example.data.repository.FirestoreChatRepositoryImpl
 import com.example.ui.Message
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -90,71 +91,67 @@ class RoomOfflineMessageSyncTest {
         assertEquals(1, countForChat)
     }
 
+    private fun offlineFirestore() = FirestoreChatRepositoryImpl(
+        chatDao, messageDao, queuedMessageDao, database.draftDao(),
+        firestoreProvider = { null }
+    )
+
+    private suspend fun queue(id: String, chatId: String, sender: String = "me") {
+        messageDao.insertMessage(Message(id = id, chatId = chatId, senderId = sender, text = id))
+        repository.insertQueuedMessage(QueuedMessage(id = id, chatId = chatId, senderId = sender, text = id))
+    }
+
     @Test
-    fun testAutoPushRoomCachedMessagesToFirebase() = runBlocking {
-        val chatId = "chat_test_firebase"
-        val messageId1 = "msg_fb_001"
-        val messageId2 = "msg_fb_002"
+    fun unavailableFirestorePreservesQueuedMessages() = runBlocking {
+        queue("pending", "direct_me_peer")
+        val result = runCatching {
+            FirebaseMessageSyncManager.syncAllCachedMessages(repository, offlineFirestore(), "me")
+        }
+        assertTrue(result.isFailure)
+        assertEquals(listOf("pending"), repository.getPendingQueueList().map { it.id })
+        assertFalse(requireNotNull(messageDao.getMessageById("pending")).isDelivered)
+        val state = FirebaseMessageSyncManager.syncState.value
+        assertEquals(1, (state as FirebaseMessageSyncManager.SyncState.Error).pendingCount)
+    }
 
-        // Insert chat in Room
-        chatDao.insertChat(
-            Chat(
-                id = chatId,
-                title = "Test Chat",
-                lastMessage = "",
-                lastMessageTimestamp = System.currentTimeMillis()
-            )
-        )
-
-        // Insert initial undelivered messages in Room
-        messageDao.insertMessage(
-            Message(
-                id = messageId1,
-                chatId = chatId,
-                senderId = "me",
-                text = "First offline message",
-                timestamp = System.currentTimeMillis(),
-                isDelivered = false
-            )
-        )
-        messageDao.insertMessage(
-            Message(
-                id = messageId2,
-                chatId = chatId,
-                senderId = "me",
-                text = "Second offline message",
-                timestamp = System.currentTimeMillis(),
-                isDelivered = false
-            )
-        )
-
-        // Cache in Room queued_messages table
-        repository.insertQueuedMessage(
-            QueuedMessage(id = messageId1, chatId = chatId, senderId = "me", text = "First offline message")
-        )
-        repository.insertQueuedMessage(
-            QueuedMessage(id = messageId2, chatId = chatId, senderId = "me", text = "Second offline message")
-        )
-
+    @Test
+    fun signedOutAndUnrelatedMessagesDoNotTriggerFirestore() = runBlocking {
+        queue("other", "direct_alice_bob", "alice")
+        queue("group", "group_test")
+        val offline = offlineFirestore()
+        assertEquals(0, FirebaseMessageSyncManager.syncAllCachedMessages(repository, offline, "me"))
+        assertEquals(0, FirebaseMessageSyncManager.syncAllCachedMessages(repository, offline, null))
         assertEquals(2, repository.getPendingQueueList().size)
+        assertFalse(requireNotNull(messageDao.getMessageById("other")).isDelivered)
+        assertFalse(requireNotNull(messageDao.getMessageById("group")).isDelivered)
+    }
 
-        // Execute Firebase sync push
-        val syncedCount = FirebaseMessageSyncManager.syncAllCachedMessages(
-            repository = repository
-        )
+    @Test
+    fun onlyConfirmedMessagesLeaveTheQueue() = runBlocking {
+        queue("first", "direct_me_peer")
+        queue("second", "direct_me_peer")
+        queue("group", "group_test")
+        val firestore = object : FirestoreChatRepository by offlineFirestore() {
+            override suspend fun syncPendingMessages(): Result<Int> {
+                val pending = repository.getPendingQueueList().first { it.chatId == "direct_me_peer" }
+                messageDao.updateMessageDelivery(pending.id, true)
+                queuedMessageDao.deleteQueuedMessage(pending.id)
+                return Result.success(1)
+            }
+        }
 
-        assertEquals(2, syncedCount)
-
-        // Verify queue is purged from Room
-        val remainingQueue = repository.getPendingQueueList()
-        assertTrue(remainingQueue.isEmpty())
-
-        // Verify message delivery status in Room messages table is updated to delivered
-        val msg1 = messageDao.getMessageById(messageId1)
-        val msg2 = messageDao.getMessageById(messageId2)
-        assertNotNull(msg1)
-        assertNotNull(msg2)
-        assertTrue(msg1!!.isDelivered)
-        assertTrue(msg2!!.isDelivered)
+        val partial = runCatching {
+            FirebaseMessageSyncManager.syncAllCachedMessages(repository, firestore, "me")
+        }
+        assertTrue(partial.isFailure)
+        val state = FirebaseMessageSyncManager.syncState.value
+        assertEquals(1, (state as FirebaseMessageSyncManager.SyncState.Error).pendingCount)
+        assertEquals(2, repository.getPendingQueueList().size)
+        assertEquals(1, FirebaseMessageSyncManager.syncAllCachedMessages(repository, firestore, "me"))
+        assertEquals(listOf("group"), repository.getPendingQueueList().map { it.id })
+        assertTrue(requireNotNull(messageDao.getMessageById("first")).isDelivered)
+        assertTrue(requireNotNull(messageDao.getMessageById("second")).isDelivered)
+        assertFalse(requireNotNull(messageDao.getMessageById("group")).isDelivered)
+        assertNull(queuedMessageDao.getQueuedMessageById("first"))
     }
 }

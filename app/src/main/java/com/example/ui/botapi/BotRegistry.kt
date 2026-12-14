@@ -93,11 +93,9 @@ object BotRegistry {
     init {
         registerBot(WeatherBot())
         registerBot(ReminderBot())
-        registerBot(EchoBot())
         registerBot(CryptoBot())
         registerBot(BotFather())
         registerBot(NewsBot())
-        registerBot(ShopBot())
         registerBot(KuoteXVipBot())
     }
 

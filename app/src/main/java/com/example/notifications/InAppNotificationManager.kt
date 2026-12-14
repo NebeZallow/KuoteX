@@ -141,8 +141,7 @@ object InAppNotificationManager {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val db = SecureDatabaseHelper.getInstance(context).database
-                val activeAccount = db.userDao().getActiveAccount().firstOrNull()
-                val currentUserId = activeAccount?.id ?: "123456789"
+                val currentUserId = db.userDao().getActiveAccount().firstOrNull()?.id ?: return@launch
                 db.messageDao().markAsRead(chatId, currentUserId)
                 val chat = db.chatDao().getChatById(chatId)
                 if (chat != null) {
@@ -170,8 +169,7 @@ object InAppNotificationManager {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val db = SecureDatabaseHelper.getInstance(context).database
-                val activeAccount = db.userDao().getActiveAccount().firstOrNull()
-                val currentUserId = activeAccount?.id ?: "123456789"
+                val currentUserId = db.userDao().getActiveAccount().firstOrNull()?.id ?: return@launch
                 val sanitizedReply = com.example.utils.MessageSanitizer.sanitize(replyText)
                 val encryptedText = com.example.data.CryptoManager.encrypt(sanitizedReply)
                 val messageId = UUID.randomUUID().toString()

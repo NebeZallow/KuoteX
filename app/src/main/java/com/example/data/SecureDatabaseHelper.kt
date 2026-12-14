@@ -24,7 +24,7 @@ class SecureDatabaseHelper private constructor(context: Context) {
             dbName
         )
             .openHelperFactory(LazyCipherOpenHelperFactory(appContext, dbName))
-            .addMigrations(MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32)
+            .addMigrations(MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -254,6 +254,12 @@ class SecureDatabaseHelper private constructor(context: Context) {
         val MIGRATION_31_32 = object : Migration(31, 32) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `custom_bots` ADD COLUMN `extendedConfigJson` TEXT")
+            }
+        }
+
+        val MIGRATION_32_33 = object : Migration(32, 33) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                LegacyDemoData.clean(db)
             }
         }
 

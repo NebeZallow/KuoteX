@@ -103,135 +103,29 @@ object FirestoreUserRoleManager {
     val lastSyncStatusMessage: StateFlow<String?> = _lastSyncStatusMessage.asStateFlow()
 
     /**
-     * Initializes the manager, seeding default registered users and merging with local cache.
+     * Restores moderation state and merges any signed-in accounts.
      */
     @Synchronized
     fun init(context: Context, localAccounts: List<UserAccount> = emptyList()) {
         if (sharedPrefs != null) return
         sharedPrefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-        // Initialize connected managers
         ReportManager.init(context)
         AdminAuditLogManager.init(context)
 
         val cachedUsers = loadFromPrefs()
-        if (cachedUsers.isNotEmpty()) {
-            _users.value = cachedUsers
-            checkAndExpireBans()
-        } else {
-            // Seed initial verified registered users with emails and roles
-            val initialList = mutableListOf(
-                RegisteredUserRole(
-                    id = "123456789",
-                    username = "@neo_hacker",
-                    displayName = "Neo",
-                    email = "neo@neon.im",
-                    phoneNumber = "+7 (922) 669-26-82",
-                    profilePicUrl = "https://i.pravatar.cc/150?img=11",
-                    isAdmin = true,
-                    isModerator = true,
-                    customStatus = "App Creator & Lead Developer",
-                    isOnline = true,
-                    registeredTimestamp = System.currentTimeMillis() - (86400000L * 60)
-                ),
-                RegisteredUserRole(
-                    id = "987654321",
-                    username = "@synth_wave",
-                    displayName = "Synth Wave",
-                    email = "synth@wave.net",
-                    phoneNumber = "+7 (999) 111-22-33",
-                    profilePicUrl = "https://i.pravatar.cc/150?img=33",
-                    isAdmin = false,
-                    isModerator = true,
-                    customStatus = "Community Moderator",
-                    isOnline = true,
-                    registeredTimestamp = System.currentTimeMillis() - (86400000L * 30)
-                ),
-                RegisteredUserRole(
-                    id = "456789123",
-                    username = "@cyber_punk",
-                    displayName = "Cyber P.",
-                    email = "cyber@cyberpunk.io",
-                    phoneNumber = "+7 (777) 444-55-66",
-                    profilePicUrl = "https://i.pravatar.cc/150?img=55",
-                    isAdmin = false,
-                    isModerator = false,
-                    customStatus = "Beta Tester",
-                    isOnline = false,
-                    registeredTimestamp = System.currentTimeMillis() - (86400000L * 18)
-                ),
-                RegisteredUserRole(
-                    id = "u1_sarah",
-                    username = "@sarah_connor",
-                    displayName = "Sarah Connor",
-                    email = "sarah@resistance.ai",
-                    phoneNumber = "+7 (911) 234-56-78",
-                    profilePicUrl = "https://i.pravatar.cc/150?img=47",
-                    isAdmin = false,
-                    isModerator = true,
-                    customStatus = "Security Auditor",
-                    isOnline = true,
-                    registeredTimestamp = System.currentTimeMillis() - (86400000L * 45)
-                ),
-                RegisteredUserRole(
-                    id = "u2_john",
-                    username = "@john_doe",
-                    displayName = "John Doe",
-                    email = "john.doe@gmail.com",
-                    phoneNumber = "+7 (905) 876-54-32",
-                    profilePicUrl = "https://i.pravatar.cc/150?img=60",
-                    isAdmin = false,
-                    isModerator = false,
-                    customStatus = "Active member",
-                    isOnline = false,
-                    registeredTimestamp = System.currentTimeMillis() - (86400000L * 10)
-                ),
-                RegisteredUserRole(
-                    id = "u3_crypto",
-                    username = "@crypto_alpha",
-                    displayName = "Crypto Alpha",
-                    email = "crypto@defi.trade",
-                    phoneNumber = "+7 (995) 321-76-54",
-                    profilePicUrl = "https://i.pravatar.cc/150?img=68",
-                    isAdmin = false,
-                    isModerator = false,
-                    customStatus = "Trader & Bot Creator",
-                    isOnline = true,
-                    registeredTimestamp = System.currentTimeMillis() - (86400000L * 25),
-                    isBlocked = true,
-                    blockReason = "Рассылка спама и подозрительных ссылок",
-                    blockedAtTimestamp = System.currentTimeMillis() - (3600000L * 4),
-                    blockedUntilTimestamp = System.currentTimeMillis() + (3600000L * 20),
-                    banDurationLabel = "24 часа",
-                    blockedBy = "Dev Admin (+79226692682)"
-                )
-            )
-
-            // Incorporate any extra dynamic accounts from local DB
-            for (acc in localAccounts) {
-                if (initialList.none { it.id == acc.id }) {
-                    val fallbackEmail = "${acc.username.removePrefix("@").lowercase()}@neon.im"
-                    initialList.add(
-                        RegisteredUserRole(
-                            id = acc.id,
-                            username = acc.username,
-                            displayName = acc.displayName,
-                            email = fallbackEmail,
-                            phoneNumber = acc.phoneNumber,
-                            profilePicUrl = acc.profilePicUrl,
-                            isAdmin = acc.id == "123456789" || acc.phoneNumber.contains("79226692682"),
-                            isModerator = false,
-                            customStatus = acc.customStatus.ifBlank { "Registered User" },
-                            isOnline = true
-                        )
-                    )
-                }
-            }
-
-            _users.value = initialList
-            saveToPrefs(initialList)
-        }
+        _users.value = cachedUsers.filterNot { isLegacyDemoAccount(it.id, it.username) }
+        if (_users.value.size != cachedUsers.size) saveToPrefs(_users.value)
+        checkAndExpireBans()
+        syncLocalAccounts(localAccounts)
     }
+
+    private fun isLegacyDemoAccount(id: String, username: String): Boolean =
+        username == when (id) {
+            "u1_sarah" -> "@sarah_connor"
+            "u2_john" -> "@john_doe"
+            "u3_crypto" -> "@crypto_alpha"
+            else -> LegacyDemoData.accounts[id]
+        }
 
     /**
      * Checks if any temporary bans have expired and automatically restores user access.
@@ -528,6 +422,7 @@ object FirestoreUserRoleManager {
         _users.update { current ->
             val updated = current.toMutableList()
             for (acc in accounts) {
+                if (isLegacyDemoAccount(acc.id, acc.username)) continue
                 val index = updated.indexOfFirst { it.id == acc.id }
                 val fallbackEmail = "${acc.username.removePrefix("@").lowercase()}@neon.im"
                 val role = RegisteredUserRole(
@@ -537,7 +432,7 @@ object FirestoreUserRoleManager {
                     email = fallbackEmail,
                     phoneNumber = acc.phoneNumber,
                     profilePicUrl = acc.profilePicUrl,
-                    isAdmin = acc.id == "123456789" || acc.phoneNumber.contains("79226692682"),
+                    isAdmin = acc.phoneNumber.contains("79226692682"),
                     isModerator = false,
                     customStatus = acc.customStatus.ifBlank { "Registered User" },
                     isOnline = true

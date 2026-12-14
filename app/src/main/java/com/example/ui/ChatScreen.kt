@@ -195,8 +195,10 @@ fun ChatScreen(
         )
     )
     
-        val messages by viewModel.getPagedMessages(chatId).collectAsStateWithLifecycle(initialValue = emptyList())
-        val totalMessageCount by viewModel.getMessageCountForChat(chatId).collectAsStateWithLifecycle(initialValue = 0)
+        val messages by remember(viewModel, chatId) { viewModel.getPagedMessages(chatId) }
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        val totalMessageCount by remember(viewModel, chatId) { viewModel.getMessageCountForChat(chatId) }
+            .collectAsStateWithLifecycle(initialValue = 0)
         val isLoadingMoreMap by viewModel.isLoadingMoreMessages.collectAsStateWithLifecycle()
         val isLoadingMore = isLoadingMoreMap[chatId] == true
         val hasMoreMessages = totalMessageCount > messages.size
@@ -303,9 +305,30 @@ fun ChatScreen(
         }
     }
 
+    var typingSent by remember(chatId) { mutableStateOf(false) }
+    var lastEdit by remember(chatId) { mutableLongStateOf(0L) }
+    val onComposerEdit: (String) -> Unit = { value ->
+        inputText = value
+        if (chatId.startsWith("direct_")) lastEdit = android.os.SystemClock.elapsedRealtime()
+    }
+    LaunchedEffect(chatId, lastEdit, inputText.isBlank()) {
+        if (lastEdit == 0L) return@LaunchedEffect
+        if (inputText.isNotBlank()) {
+            if (!typingSent) {
+                viewModel.setTyping(chatId, true)
+                typingSent = true
+            }
+            kotlinx.coroutines.delay(3000)
+        }
+        if (typingSent) {
+            viewModel.setTyping(chatId, false)
+            typingSent = false
+        }
+    }
     DisposableEffect(chatId) {
         viewModel.setActiveChat(chatId)
         onDispose {
+            if (typingSent) viewModel.setTyping(chatId, false)
             viewModel.setActiveChat(null)
             // Persist unsent draft locally in Room when navigating away
             if (currentInputText.isNotBlank()) {
@@ -631,7 +654,12 @@ fun ChatScreen(
             MediaExpressionManager.init(context)
             ChannelCustomizationManager.init(context)
         }
-        viewModel.markMessagesAsRead(chatId, activeAccount?.id ?: "")
+    }
+
+    LaunchedEffect(chatId, activeAccount?.id, chat.unreadCount) {
+        if (chat.unreadCount > 0 || !chatId.startsWith("direct_")) {
+            activeAccount?.let { viewModel.markMessagesAsRead(chatId, it.id) }
+        }
     }
 
     LaunchedEffect(chatId, chat.isChannel) {
@@ -2330,7 +2358,7 @@ fun ChatScreen(
                                             }
                                             BasicTextField(
                                                 value = inputText,
-                                                onValueChange = { inputText = it },
+                                                onValueChange = onComposerEdit,
                                                 textStyle = TextStyle(
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                     fontSize = if (isCompactWidth) 15.sp else 16.sp
@@ -3429,7 +3457,7 @@ fun ChatScreen(
 
                         OutlinedTextField(
                             value = inputText,
-                            onValueChange = { inputText = it },
+                            onValueChange = onComposerEdit,
                             label = { Text("Добавить подпись...") },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
@@ -5335,21 +5363,20 @@ fun ChatScreen(
 
         if (messageToReport != null) {
             val targetMsg = messageToReport!!
-            val msgSenderName = when {
-                targetMsg.senderId == "1" || targetMsg.senderId == "123456789" -> "Вы"
-                targetMsg.senderId == "botfather" -> "BotFather"
-                targetMsg.senderId == "c3" -> "SynthBot"
-                targetMsg.senderId == "456789123" -> "Cyber P."
-                targetMsg.senderId == "987654321" -> "Synth Wave"
-                else -> "Пользователь (${targetMsg.senderId.take(8)})"
-            }
+            val msgSenderName = resolveMessageAuthorDisplayName(
+                message = targetMsg,
+                chat = chat,
+                allChats = chats,
+                parentLinkedChannel = parentLinkedChannel,
+                groupMembers = groupMembers,
+                activeAccount = activeAccount
+            )
+            val registeredUsers by viewModel.registeredUsers.collectAsStateWithLifecycle()
             val msgSenderUsername = when {
-                targetMsg.senderId == "1" || targetMsg.senderId == "123456789" -> "@neo_hacker"
+                activeAccount != null && targetMsg.senderId == activeAccount.id -> activeAccount.username
+                currentCustomBot != null && targetMsg.senderId == currentCustomBot.id -> "@${currentCustomBot.getPrimaryUsername()}"
                 targetMsg.senderId == "botfather" -> "@BotFather"
-                targetMsg.senderId == "c3" -> "@SynthBot"
-                targetMsg.senderId == "456789123" -> "@cyber_punk"
-                targetMsg.senderId == "987654321" -> "@synth_wave"
-                else -> "@user_${targetMsg.senderId.takeLast(4)}"
+                else -> registeredUsers.find { it.id == targetMsg.senderId }?.username.orEmpty()
             }
 
             ReportMessageDialog(

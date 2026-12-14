@@ -30,8 +30,8 @@ class FCMService : FirebaseMessagingService() {
 
         val data = remoteMessage.data
 
-        val rawChatId = data["chat_id"] ?: data["chatId"] ?: "c1"
-        val rawSenderId = data["sender_id"] ?: data["senderId"] ?: "remote_user"
+        val rawChatId = (data["chat_id"] ?: data["chatId"])?.takeIf { it.isNotBlank() } ?: return
+        val rawSenderId = (data["sender_id"] ?: data["senderId"])?.takeIf { it.isNotBlank() } ?: return
         val rawSenderName = data["sender_name"] ?: data["senderName"] ?: remoteMessage.notification?.title ?: "Пользователь"
         val rawText = data["text"] ?: data["body"] ?: data["message"] ?: remoteMessage.notification?.body ?: "Новое сообщение"
         val chatTitle = data["chat_title"] ?: data["chatTitle"]
@@ -42,20 +42,15 @@ class FCMService : FirebaseMessagingService() {
 
         // Check if message mentions active user
         val isExplicitMention = data["is_mention"]?.toBooleanStrictOrNull() == true ||
-                data["isMention"]?.toBooleanStrictOrNull() == true ||
-                sanitizedText.contains("@neo", ignoreCase = true) ||
-                sanitizedText.contains("@")
+                data["isMention"]?.toBooleanStrictOrNull() == true
 
         // Persist message to encrypted Room DB and update UI & Notifications
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val db = SecureDatabaseHelper.getInstance(applicationContext).database
-                val activeAccount = db.userDao().getActiveAccount().firstOrNull()
-                val myUserId = activeAccount?.id ?: "123456789"
-                val myUsername = activeAccount?.username ?: "@neo_hacker"
-
-                val isMention = isExplicitMention ||
-                        (myUsername.isNotBlank() && sanitizedText.contains(myUsername.removePrefix("@"), ignoreCase = true))
+                val activeAccount = db.userDao().getActiveAccount().firstOrNull() ?: return@launch
+                val myUsername = activeAccount.username.removePrefix("@").takeIf { it.isNotBlank() }?.let { "@$it" }
+                val isMention = isExplicitMention || (myUsername != null && sanitizedText.contains(myUsername, ignoreCase = true))
 
                 // Insert into Room
                 val messageId = data["message_id"] ?: UUID.randomUUID().toString()

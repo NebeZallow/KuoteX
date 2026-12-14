@@ -116,16 +116,6 @@ class AdvancedMessengerSandboxImpl(private val context: Context) : MessengerSand
                         return "Send /calc <expression>"
                     }
                 """.trimIndent()
-            ),
-            SandboxTemplate(
-                id = "echo_bot",
-                name = "Echo Assistant",
-                description = "Echoes whatever the user sends with timestamp",
-                code = """
-                    fun handleMessage(msg: String): String {
-                        return "Echo: " + msg
-                    }
-                """.trimIndent()
             )
         )
     }

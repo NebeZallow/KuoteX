@@ -13,9 +13,6 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.analytics.AnalyticsTracker
-import com.example.data.AppDatabase
-import com.example.data.CryptoManager
-import com.example.data.FirebaseMessageSyncManager
 import com.example.data.FirestoreClientProvider
 import com.example.data.OperationType
 import com.example.data.SecureDatabaseHelper
@@ -23,8 +20,7 @@ import com.example.data.UserPreferencesRepository
 import com.example.data.dataStore
 import com.example.data.handleFirestoreError
 import com.example.data.repository.FirestoreChatRepositoryImpl
-import com.example.ui.Chat
-import com.example.ui.Message
+import com.example.data.repository.firestoreMessage
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
@@ -167,18 +163,15 @@ class FirestoreBackgroundSyncWorker(
             val maxCachedPerChat = runCatching { userPrefs.maxCachedMessagesPerChat.first() }
                 .getOrDefault(UserPreferencesRepository.DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT)
 
-            // 1. Sync pending offline queued messages to Firestore & Firebase
+            val firestoreChatRepo = FirestoreChatRepositoryImpl(
+                chatDao = db.chatDao(),
+                messageDao = db.messageDao(),
+                queuedMessageDao = db.queuedMessageDao(),
+                draftDao = db.draftDao(),
+                firestoreProvider = { firestore },
+                userPreferencesRepository = userPrefs
+            )
             try {
-                val queuedDao = db.queuedMessageDao()
-                val messageDao = db.messageDao()
-                val firestoreChatRepo = FirestoreChatRepositoryImpl(
-                    chatDao = db.chatDao(),
-                    messageDao = messageDao,
-                    queuedMessageDao = queuedDao,
-                    draftDao = db.draftDao(),
-                    firestoreProvider = { firestore },
-                    userPreferencesRepository = userPrefs
-                )
                 val syncResult = firestoreChatRepo.syncPendingMessages()
                 if (syncResult.isSuccess) {
                     totalSyncedMessages += syncResult.getOrDefault(0)
@@ -189,121 +182,39 @@ class FirestoreBackgroundSyncWorker(
                 handleFirestoreError(e, OperationType.WRITE, "chats")
             }
 
-            // 2. Fetch updated Firestore remote chats and messages into Room cache
             try {
-                // Query all direct/group chats where current user is a participant
-                val chatsSnapshot = firestore.collection("chats")
+                // Keep the membership query identical to the active listener. Apply
+                // the background history budget to the most recent chats locally.
+                val chats = firestore.collection("chats")
                     .whereArrayContains("participants", currentUserId)
-                    .orderBy("lastMessageTimestamp", Query.Direction.DESCENDING)
-                    .limit(50)
                     .get()
                     .await()
+                    .documents
+                    .sortedByDescending { (it.get("lastMessageTimestamp") as? Number)?.toLong() ?: 0L }
 
-                val chatDao = db.chatDao()
-                val messageDao = db.messageDao()
-
-                for (chatDoc in chatsSnapshot.documents) {
-                    val chatId = chatDoc.getString("id") ?: chatDoc.id
-                    val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                    val otherUserId = participants.firstOrNull { it != currentUserId } ?: ""
-                    val participantNames = chatDoc.get("participantNames") as? Map<*, *>
-                    val title = (participantNames?.get(otherUserId) as? String)?.ifBlank { null }
-                        ?: chatDoc.getString("title")
-                        ?: "Chat with $otherUserId"
-                    val lastMessage = chatDoc.getString("lastMessage") ?: ""
-                    val lastTimestamp = chatDoc.getLong("lastMessageTimestamp") ?: System.currentTimeMillis()
-                    val unreadMap = chatDoc.get("unreadCounts") as? Map<*, *>
-                    val unread = (unreadMap?.get(currentUserId) as? Long)?.toInt() ?: 0
-
-                    val existingChat = chatDao.getChatById(chatId)
-                    if (existingChat != null) {
-                        chatDao.insertChat(
-                            existingChat.copy(
-                                lastMessage = lastMessage,
-                                lastMessageTimestamp = lastTimestamp,
-                                unreadCount = unread
-                            )
-                        )
-                    } else {
-                        chatDao.insertChat(
-                            Chat(
-                                id = chatId,
-                                title = title,
-                                lastMessage = lastMessage,
-                                lastMessageTimestamp = lastTimestamp,
-                                unreadCount = unread
-                            )
-                        )
+                for ((index, chatDoc) in chats.withIndex()) {
+                    if (FirebaseAuth.getInstance().currentUser?.uid != currentUserId) {
+                        return@withContext Result.success()
                     }
+                    val chatId = chatDoc.id
+                    firestoreChatRepo.cacheChat(chatId, chatDoc.data.orEmpty(), currentUserId) ?: continue
                     totalSyncedChats++
+                    if (!cacheEnabled || index >= 50) continue
 
-                    // Pull latest messages for this chat and update Room cache
-                    if (cacheEnabled) {
-                        try {
-                            val messagesSnapshot = chatDoc.reference.collection("messages")
-                                .orderBy("timestamp", Query.Direction.DESCENDING)
-                                .limit(30)
-                                .get()
-                                .await()
-
-                            val batchToCache = mutableListOf<Message>()
-                            for (msgDoc in messagesSnapshot.documents) {
-                                val msgId = msgDoc.getString("id") ?: msgDoc.id
-                                val senderId = msgDoc.getString("senderId") ?: continue
-                                val resolvedText = msgDoc.getString("text") ?: ""
-                                val audioPath = msgDoc.getString("audioPath")
-                                val mediaPath = msgDoc.getString("mediaPath")
-                                val mediaType = msgDoc.getString("mediaType")
-                                val documentData = msgDoc.getString("documentData")
-                                val locationData = msgDoc.getString("locationData")
-                                val timestamp = msgDoc.getLong("timestamp") ?: System.currentTimeMillis()
-                                val isDelivered = msgDoc.getBoolean("isDelivered") ?: true
-                                val isRead = msgDoc.getBoolean("isRead") ?: false
-                                val replyToMessageId = msgDoc.getString("replyToMessageId")
-                                val replyToMessageText = msgDoc.getString("replyToMessageText")
-                                val replyAuthorName = msgDoc.getString("replyAuthorName")
-                                val replySourceChatId = msgDoc.getString("replySourceChatId")
-                                val replySourceChatTitle = msgDoc.getString("replySourceChatTitle")
-                                val replyIsFragmentQuote = msgDoc.getBoolean("replyIsFragmentQuote") ?: false
-                                val reaction = msgDoc.getString("reaction")
-                                val expiresAt = msgDoc.getLong("expiresAt")
-
-                                val encryptedMsg = Message(
-                                    id = msgId,
-                                    chatId = chatId,
-                                    senderId = senderId,
-                                    text = CryptoManager.encrypt(resolvedText),
-                                    audioPath = audioPath?.let { CryptoManager.encrypt(it) },
-                                    mediaPath = mediaPath?.let { CryptoManager.encrypt(it) },
-                                    mediaType = mediaType,
-                                    documentData = documentData?.let { CryptoManager.encrypt(it) },
-                                    locationData = locationData,
-                                    replyToMessageId = replyToMessageId,
-                                    replyToMessageText = replyToMessageText,
-                                    replyAuthorName = replyAuthorName,
-                                    replySourceChatId = replySourceChatId,
-                                    replySourceChatTitle = replySourceChatTitle,
-                                    replyIsFragmentQuote = replyIsFragmentQuote,
-                                    timestamp = timestamp,
-                                    reaction = reaction,
-                                    expiresAt = expiresAt,
-                                    isDelivered = isDelivered,
-                                    isRead = isRead
-                                )
-                                batchToCache.add(encryptedMsg)
+                    try {
+                        val messages = chatDoc.reference.collection("messages")
+                            .orderBy("timestamp", Query.Direction.DESCENDING)
+                            .limit(30)
+                            .get()
+                            .await()
+                            .documents.mapNotNull { doc ->
+                                firestoreMessage(doc.id, chatId, doc.data.orEmpty())
                             }
-                            if (batchToCache.isNotEmpty()) {
-                                messageDao.insertMessages(batchToCache)
-                                if (maxCachedPerChat > 0) {
-                                    messageDao.trimChatMessageCache(chatId, maxCachedPerChat)
-                                }
-                            }
-                            userPrefs.recordChatCacheSync(chatId)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            handleFirestoreError(e, OperationType.LIST, "chats/$chatId/messages")
-                        }
+                        firestoreChatRepo.cacheMessages(chatId, messages, maxCachedPerChat)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        handleFirestoreError(e, OperationType.LIST, "chats/$chatId/messages")
                     }
                 }
             } catch (e: CancellationException) {
@@ -330,6 +241,8 @@ class FirestoreBackgroundSyncWorker(
             )
 
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firestore background sync encountered error", e)
             if (runAttemptCount < 3) {

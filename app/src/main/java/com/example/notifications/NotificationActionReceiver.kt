@@ -26,8 +26,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val db = SecureDatabaseHelper.getInstance(context).database
-                val activeAccount = db.userDao().getActiveAccount().firstOrNull()
-                val currentUserId = activeAccount?.id ?: "123456789"
+                val currentUserId = db.userDao().getActiveAccount().firstOrNull()?.id ?: return@launch
 
                 when (action) {
                     NotificationHelper.ACTION_REPLY -> {

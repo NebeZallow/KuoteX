@@ -63,62 +63,10 @@ object AdminAuditLogManager {
             sharedPrefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
         val cached = loadFromPrefs()
-        if (cached.isNotEmpty()) {
-            _logs.value = cached
-        } else {
-            // Seed initial historical audit logs for a rich look
-            val sampleLogs = listOf(
-                AdminActionLog(
-                    id = "log_001",
-                    actionType = ActionType.ROLE_PROMOTED_ADMIN,
-                    targetUserId = "123456789",
-                    targetUserName = "Neo (@neo_hacker)",
-                    performedBy = "System Root",
-                    reason = "Главный разработчик и супер-администратор системы",
-                    timestamp = System.currentTimeMillis() - (86400000L * 25)
-                ),
-                AdminActionLog(
-                    id = "log_002",
-                    actionType = ActionType.ROLE_PROMOTED_MOD,
-                    targetUserId = "987654321",
-                    targetUserName = "Synth Wave (@synth_wave)",
-                    performedBy = "Dev Admin (+79226692682)",
-                    reason = "Назначение модератором сообщества разработчиков",
-                    timestamp = System.currentTimeMillis() - (86400000L * 18)
-                ),
-                AdminActionLog(
-                    id = "log_003",
-                    actionType = ActionType.ROLE_PROMOTED_MOD,
-                    targetUserId = "u1_sarah",
-                    targetUserName = "Sarah Connor (@sarah_connor)",
-                    performedBy = "Dev Admin (+79226692682)",
-                    reason = "Назначение аудитором безопасности чатов",
-                    timestamp = System.currentTimeMillis() - (86400000L * 12)
-                ),
-                AdminActionLog(
-                    id = "log_004",
-                    actionType = ActionType.USER_BANNED_TEMP,
-                    targetUserId = "u3_crypto",
-                    targetUserName = "Crypto Alpha (@crypto_alpha)",
-                    performedBy = "Dev Admin (+79226692682)",
-                    reason = "Рассылка рекламы и спам-ссылок",
-                    durationLabel = "24 часа",
-                    timestamp = System.currentTimeMillis() - (3600000L * 4)
-                ),
-                AdminActionLog(
-                    id = "log_005",
-                    actionType = ActionType.USER_SPAM_RESTRICTED,
-                    targetUserId = "456789123",
-                    targetUserName = "Cyber P. (@cyber_punk)",
-                    performedBy = "Synth Wave (@synth_wave)",
-                    reason = "Частые запросы в незнакомые личные чаты (Telegram SpamBot)",
-                    durationLabel = "7 дней",
-                    timestamp = System.currentTimeMillis() - (3600000L * 16)
-                )
-            )
-            _logs.value = sampleLogs
-            saveToPrefs(sampleLogs)
-        }
+        // Real log IDs use unpadded timestamps. These were the only fixed sample IDs.
+        val sampleIds = setOf("log_001", "log_002", "log_003", "log_004", "log_005")
+        _logs.value = cached.filterNot { it.id in sampleIds }
+        if (_logs.value.size != cached.size) saveToPrefs(_logs.value)
     }
 
     fun logAction(
