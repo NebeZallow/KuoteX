@@ -39,7 +39,6 @@ interface UserDataRepository {
         bio: String,
         profilePicUrl: String,
         customStatus: String,
-        phoneNumber: String,
         dateOfBirth: String,
         socialMedia: String
     )
@@ -136,11 +135,10 @@ class UserDataRepositoryImpl(
         bio: String,
         profilePicUrl: String,
         customStatus: String,
-        phoneNumber: String,
         dateOfBirth: String,
         socialMedia: String
     ) {
-        userDao.updateProfile(accountId, username, displayName, bio, profilePicUrl, customStatus, phoneNumber, dateOfBirth, socialMedia)
+        userDao.updateProfile(accountId, username, displayName, bio, profilePicUrl, customStatus, dateOfBirth, socialMedia)
     }
 
     override suspend fun deleteAccount(accountId: String) {

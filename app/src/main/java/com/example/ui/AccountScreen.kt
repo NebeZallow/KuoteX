@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -22,6 +21,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.CircularProgressIndicator
 
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -29,12 +29,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.koin.androidx.compose.koinViewModel
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.FirebaseAuthManager
 
 import coil.compose.AsyncImage
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -60,10 +60,17 @@ fun Modifier.shimmerEffect(): Modifier = composed {
     background(color = Color.Gray.copy(alpha = alpha))
 }
 
+@Composable
+internal fun currentAccountPhone(accountId: String?): String {
+    val user by FirebaseAuthManager.currentUser.collectAsStateWithLifecycle()
+    return user?.takeIf { it.uid == accountId }?.phoneNumber.orEmpty().trim()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(
     onBack: () -> Unit,
+    onChangePhone: () -> Unit,
     appViewModel: com.example.ui.AppViewModel,
     viewModel: AccountViewModel = koinViewModel()
 ) {
@@ -72,21 +79,20 @@ fun AccountScreen(
     }
     val state by viewModel.uiState.collectAsState()
     
-    var firstName by remember(state.firstName) { mutableStateOf(state.firstName) }
-    var lastName by remember(state.lastName) { mutableStateOf(state.lastName) }
-    var bio by remember(state.bio) { mutableStateOf(state.bio) }
-    var socialTelegram by remember(state.socialLinks) { mutableStateOf(state.socialLinks["telegram"] ?: "") }
-    var socialGithub by remember(state.socialLinks) { mutableStateOf(state.socialLinks["github"] ?: "") }
+    val activeAccount = LocalActiveAccount.current
+    val phone = currentAccountPhone(activeAccount?.id)
+    var firstName by rememberSaveable(activeAccount?.id, state.firstName) { mutableStateOf(state.firstName) }
+    var lastName by rememberSaveable(activeAccount?.id, state.lastName) { mutableStateOf(state.lastName) }
+    var bio by rememberSaveable(activeAccount?.id, state.bio) { mutableStateOf(state.bio) }
+    var socialTelegram by rememberSaveable(activeAccount?.id, state.socialLinks) { mutableStateOf(state.socialLinks["telegram"] ?: "") }
+    var socialGithub by rememberSaveable(activeAccount?.id, state.socialLinks) { mutableStateOf(state.socialLinks["github"] ?: "") }
     
     var showDatePicker by remember { mutableStateOf(false) }
-    var showPhoneChange by remember { mutableStateOf(false) }
     var showUsernameChange by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     
-    val activeAccount = com.example.ui.LocalActiveAccount.current
-
     LaunchedEffect(activeAccount) {
         if (state.isInitialLoading) {
             viewModel.initialize(activeAccount)
@@ -103,7 +109,6 @@ fun AccountScreen(
                     displayName = state.firstName + if (state.lastName.isNotBlank()) " ${state.lastName}" else "",
                     bio = state.bio,
                     profilePicUrl = state.avatarUrl ?: activeAccount.profilePicUrl,
-                    phoneNumber = state.phone,
                     dateOfBirth = state.birthDate,
                     socialMedia = state.socialLinks["telegram"] ?: activeAccount.socialMedia
                 )
@@ -322,9 +327,9 @@ fun AccountScreen(
                         InfoRow(
                             icon = Icons.Default.Phone,
                             iconTint = Color(0xFF4CAF50),
-                            title = state.phone,
-                            subtitle = "Нажмите, чтобы изменить номер телефона",
-                            onClick = { showPhoneChange = true }
+                            title = phone.ifBlank { "Добавить номер" },
+                            subtitle = if (phone.isBlank()) "Телефон" else "Изменить номер телефона",
+                            onClick = onChangePhone
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 56.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         InfoRow(
@@ -383,13 +388,6 @@ fun AccountScreen(
         )
     }
 
-    if (showPhoneChange) {
-        ChangePhoneDialog(
-            viewModel = viewModel,
-            onDismiss = { showPhoneChange = false }
-        )
-    }
-    
     if (showUsernameChange) {
         ChangeUsernameDialog(
             viewModel = viewModel,
@@ -525,89 +523,6 @@ fun InfoRow(
             )
         }
     }
-}
-
-@Composable
-fun ChangePhoneDialog(
-    viewModel: AccountViewModel,
-    onDismiss: () -> Unit
-) {
-    var step by remember { mutableStateOf(1) } // 1 = Phone input, 2 = OTP input
-    var newPhone by remember { mutableStateOf("") }
-    var otp by remember { mutableStateOf("") }
-    var method by remember { mutableStateOf(OtpType.SMS) }
-    var error by remember { mutableStateOf<String?>(null) }
-    
-    val state by viewModel.uiState.collectAsState()
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (step == 1) "Новый номер" else "Код подтверждения") },
-        text = {
-            Column {
-                if (step == 1) {
-                    Text("На Ваш новый номер поступит звонок или SMS с кодом подтверждения.")
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = newPhone,
-                        onValueChange = { newPhone = it },
-                        label = { Text("Номер телефона") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = method == OtpType.SMS, onClick = { method = OtpType.SMS })
-                        Text("SMS")
-                        Spacer(Modifier.width(16.dp))
-                        RadioButton(selected = method == OtpType.EMAIL, onClick = { method = OtpType.EMAIL })
-                        Text("Email")
-                    }
-                } else {
-                    Text("Введите 6-значный код.")
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = otp,
-                        onValueChange = { if (it.length <= 6) otp = it },
-                        label = { Text("Код") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                
-                if (error != null) {
-                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-                }
-                if (state.isLoading) {
-                    CircularProgressIndicator(modifier = Modifier.padding(top = 8.dp).align(Alignment.CenterHorizontally))
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    error = null
-                    if (step == 1) {
-                        if (method == OtpType.SMS) {
-                            viewModel.requestPhoneChange(newPhone, onCodeSent = { step = 2 }, onError = { error = it })
-                        } else {
-                            viewModel.requestEmailChange(newPhone, onCodeSent = { step = 2 }, onError = { error = it })
-                        }
-                    } else {
-                        viewModel.verifyOtp(otp, method, newPhone, onSuccess = { onDismiss() }, onError = { error = it })
-                    }
-                },
-                enabled = !state.isLoading
-            ) {
-                Text("Далее")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !state.isLoading) {
-                Text("Отмена")
-            }
-        }
-    )
 }
 
 @Composable

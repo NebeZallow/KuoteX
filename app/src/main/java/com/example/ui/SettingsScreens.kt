@@ -479,10 +479,10 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 
-                val phoneNumber = activeAccount.phoneNumber.ifBlank { "+7 (922) 669-26-82" }
-                val usernameText = if(activeAccount.username.startsWith("@")) activeAccount.username else "@${activeAccount.username}"
+                val phoneNumber = currentAccountPhone(activeAccount.id)
+                val usernameText = activeAccount.username.removePrefix("@").takeIf { it.isNotBlank() }?.let { "@$it" }
                 Text(
-                    text = "$phoneNumber • $usernameText",
+                    text = listOfNotNull(phoneNumber.takeIf { it.isNotBlank() }, usernameText).joinToString(" • "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

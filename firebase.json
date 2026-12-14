@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "source": "functions",
+    "runtime": "nodejs22",
+    "ignore": ["node_modules", ".git", ".secret*", ".env*", "test", "*-debug.log"]
+  },
   "firestore": [
     {
       "database": "ai-studio-android-kuotexne-2602edcf-873f-4150-9c2a-8359a18eeca8",

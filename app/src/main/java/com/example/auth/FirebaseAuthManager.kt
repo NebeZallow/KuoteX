@@ -703,6 +703,16 @@ object FirebaseAuthManager {
         }
     }
 
+    suspend fun reloadAccount(uid: String): FirebaseUserInfo {
+        val user = checkNotNull(getAuth()?.currentUser?.takeIf { it.uid == uid })
+        user.reload().await()
+        val fresh = checkNotNull(getAuth()?.currentUser?.takeIf { it.uid == uid })
+        val info = mapFirebaseUser(fresh)
+        _currentUser.value = info
+        _authState.value = AuthState.Authenticated(info)
+        return info
+    }
+
     private fun mapFirebaseUser(user: FirebaseUser): FirebaseUserInfo {
         return FirebaseUserInfo(
             uid = user.uid,

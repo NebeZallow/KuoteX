@@ -19,6 +19,11 @@ app/google-services.json
 app/src/*/google-services.json
 app/google-services.json.enc
 .env
+/functions/node_modules/
+/functions/.env*
+/functions/.secret*
+/functions/*-debug.log
+/.firebase/
 debug.keystore
 *-debug.log
 

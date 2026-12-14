@@ -1895,17 +1895,15 @@ class AppViewModel(
         bio: String, 
         profilePicUrl: String, 
         customStatus: String? = null, 
-        phoneNumber: String? = null, 
         dateOfBirth: String? = null, 
         socialMedia: String? = null
     ) {
         val current = activeAccount.value
         val finalStatus = customStatus ?: current?.customStatus ?: ""
-        val finalPhone = phoneNumber ?: current?.phoneNumber ?: ""
         val finalDob = dateOfBirth ?: current?.dateOfBirth ?: ""
         val finalSocial = socialMedia ?: current?.socialMedia ?: ""
         viewModelScope.launch {
-            repository.updateProfile(id, username, displayName, bio, profilePicUrl, finalStatus, finalPhone, finalDob, finalSocial)
+            repository.updateProfile(id, username, displayName, bio, profilePicUrl, finalStatus, finalDob, finalSocial)
         }
     }
     
@@ -3937,7 +3935,7 @@ class AppViewModel(
                     username = customHandle?.let { "@$it" } ?: existingByUid.username,
                     displayName = existingByUid.displayName.ifBlank { displayName },
                     profilePicUrl = resolvedPhoto.ifBlank { existingByUid.profilePicUrl },
-                    phoneNumber = existingByUid.phoneNumber.ifBlank { user.phoneNumber ?: "" },
+                    phoneNumber = user.phoneNumber.orEmpty(),
                     isActive = true
                 ) ?: UserAccount(
                     id = user.uid,
@@ -3953,6 +3951,8 @@ class AppViewModel(
                 if (currentActive?.id != activeAccount.id || existingByUid == null || customHandle != null || !preferredPhotoUri.isNullOrBlank()) {
                     repository.logoutAll()
                     repository.insertAccount(activeAccount)
+                } else if (existingByUid.phoneNumber != activeAccount.phoneNumber) {
+                    repository.syncAuthPhone(user.uid, activeAccount.phoneNumber)
                 }
 
                 com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(

@@ -1,7 +1,6 @@
 package com.example.ui
 
 import com.example.auth.FirebaseAuthManager
-import com.example.auth.AuthResult
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
@@ -17,7 +16,6 @@ object SupabaseMock {
     var mockFirstName = "SARATOSHI"
     var mockLastName = "NARIMOTO"
     var mockBio = "✨Занимаюсь дизайном карточек товаров и вайбкодингом, это моё хобби✨"
-    var mockPhone = "+7 (922) 669-26-82"
     var mockUsername = "CreepsyDear"
     var mockBirthDate = "21 июн. 2005"
     var mockAvatarUrl: String? = null
@@ -27,24 +25,6 @@ object SupabaseMock {
     )
 
     object Auth {
-        suspend fun updateUserPhone(phone: String): Result<Unit> {
-            delay(1000)
-            if (phone.length < 10) return Result.failure(Exception("Неверный формат номера"))
-            return Result.success(Unit)
-        }
-        
-        suspend fun updateUserEmail(email: String): Result<Unit> {
-            delay(1000)
-            if (!email.contains("@")) return Result.failure(Exception("Неверный формат email"))
-            return Result.success(Unit)
-        }
-
-        suspend fun verifyOtp(otp: String): Result<Unit> {
-            delay(1000)
-            if (otp == "000000") return Result.failure(Exception("Неверный код"))
-            return Result.success(Unit)
-        }
-        
         suspend fun deleteAccount(): Result<Unit> {
             delay(1500)
             // In a real app we'd wipe the state, but here it's just a mock
@@ -53,14 +33,13 @@ object SupabaseMock {
     }
 
     object Database {
-        suspend fun updateProfile(firstName: String, lastName: String, bio: String, birthDate: String, username: String, phone: String = mockPhone): Result<Unit> {
+        suspend fun updateProfile(firstName: String, lastName: String, bio: String, birthDate: String, username: String): Result<Unit> {
             delay(1000)
             mockFirstName = firstName
             mockLastName = lastName
             mockBio = bio
             mockBirthDate = birthDate
             mockUsername = username
-            mockPhone = phone
             return Result.success(Unit)
         }
         
@@ -86,7 +65,6 @@ object SupabaseMock {
                 firstName = mockFirstName,
                 lastName = mockLastName,
                 bio = mockBio,
-                phone = mockPhone,
                 username = mockUsername,
                 birthDate = mockBirthDate,
                 avatarUrl = mockAvatarUrl,
@@ -101,7 +79,6 @@ data class AccountState(
     val firstName: String = "",
     val lastName: String = "",
     val bio: String = "",
-    val phone: String = "",
     val username: String = "",
     val birthDate: String = "",
     val avatarUrl: String? = null,
@@ -112,7 +89,6 @@ data class AccountState(
     val isSuccess: Boolean = false
 )
 
-enum class OtpType { SMS, EMAIL }
 
 class AccountViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(AccountState())
@@ -140,7 +116,6 @@ class AccountViewModel : ViewModel() {
             firstName = firstName,
             lastName = lastName,
             bio = account.bio,
-            phone = account.phoneNumber.ifBlank { "+7 (922) 669-26-82" },
             username = account.username,
             avatarUrl = account.profilePicUrl,
             isInitialLoading = false,
@@ -191,7 +166,6 @@ class AccountViewModel : ViewModel() {
                         newState.bio, 
                         newState.avatarUrl ?: "", 
                         "",
-                        newState.phone,
                         newState.birthDate,
                         socialMediaStr
                     )
@@ -234,7 +208,6 @@ class AccountViewModel : ViewModel() {
                         currentState.bio, 
                         currentState.avatarUrl ?: "", 
                         "",
-                        currentState.phone,
                         currentState.birthDate,
                         socialMediaStr
                     )
@@ -270,7 +243,6 @@ class AccountViewModel : ViewModel() {
                         currentState.bio, 
                         url, 
                         "",
-                        currentState.phone,
                         currentState.birthDate,
                         socialMediaStr
                     )
@@ -299,54 +271,6 @@ class AccountViewModel : ViewModel() {
     
 
 
-    fun requestPhoneChange(newPhone: String, onCodeSent: () -> Unit, onError: (String) -> Unit) {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
-            val result = SupabaseMock.Auth.updateUserPhone(newPhone)
-            _uiState.value = _uiState.value.copy(isLoading = false)
-            
-            if (result.isSuccess) {
-                onCodeSent()
-            } else {
-                onError(result.exceptionOrNull()?.message ?: "Ошибка")
-            }
-        }
-    }
-    
-    fun requestEmailChange(newEmail: String, onCodeSent: () -> Unit, onError: (String) -> Unit) {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
-            val result = SupabaseMock.Auth.updateUserEmail(newEmail)
-            _uiState.value = _uiState.value.copy(isLoading = false)
-
-            if (result.isSuccess) {
-                onCodeSent()
-            } else {
-                onError(result.exceptionOrNull()?.message ?: "Ошибка")
-            }
-        }
-    }
-
-    fun verifyOtp(otp: String, type: OtpType, newContact: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
-            val result = SupabaseMock.Auth.verifyOtp(otp)
-            
-            if (result.isSuccess) {
-                if (type == OtpType.SMS) {
-                    _uiState.value = _uiState.value.copy(phone = newContact, isLoading = false)
-                } else {
-                    _uiState.value = _uiState.value.copy(isLoading = false)
-                }
-                saveProfile()
-                onSuccess()
-            } else {
-                _uiState.value = _uiState.value.copy(isLoading = false)
-                onError(result.exceptionOrNull()?.message ?: "Неверный код")
-            }
-        }
-    }
-    
     fun checkUsername(username: String) {
         if (username.length < 5) {
             _usernameAvailable.value = false

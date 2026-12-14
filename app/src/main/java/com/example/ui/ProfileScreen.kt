@@ -367,7 +367,6 @@ fun ProfileScreen(
                             bio = activeAccount!!.bio,
                             profilePicUrl = primaryAvatar,
                             customStatus = activeAccount!!.customStatus,
-                            phoneNumber = activeAccount!!.phoneNumber,
                             dateOfBirth = activeAccount!!.dateOfBirth,
                             socialMedia = activeAccount!!.socialMedia
                         )

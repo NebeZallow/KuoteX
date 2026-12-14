@@ -84,6 +84,7 @@ import com.example.ui.rating.UserRatingLevelStatusRow
 @Composable
 fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val activeAccount = LocalActiveAccount.current ?: return
+    val phone = currentAccountPhone(activeAccount.id)
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val isQrSnowflakesEnabled by viewModel.isQrSnowflakesEnabled.collectAsState()
     val context = LocalContext.current
@@ -139,7 +140,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         bio = activeAccount.bio,
                         profilePicUrl = primaryAvatar,
                         customStatus = activeAccount.customStatus,
-                        phoneNumber = activeAccount.phoneNumber,
                         dateOfBirth = activeAccount.dateOfBirth,
                         socialMedia = activeAccount.socialMedia
                     )
@@ -163,7 +163,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     }
     
     var showEditDateDialog by remember { mutableStateOf(false) }
-    var showChangeNumberDialog by remember { mutableStateOf(false) }
     var showEditBioDialog by remember { mutableStateOf(false) }
     var showAvatarViewer by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
@@ -498,12 +497,37 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 ) {
                     Column(modifier = Modifier.padding(vertical = 6.dp)) {
                         InfoItem(
-                            title = activeAccount.phoneNumber.ifBlank { "+7 (922) 669-26-82" },
+                            title = phone.ifBlank { "Добавить номер" },
                             subtitle = "Телефон",
-                            onClick = { clipboardManager.setText(AnnotatedString("+79226692682")) },
                             menuItems = { closeMenu ->
-                                DropdownMenuItem(text = { Text("Копировать") }, onClick = { clipboardManager.setText(AnnotatedString("+79226692682")); closeMenu() })
-                                DropdownMenuItem(text = { Text("Изменить номер") }, onClick = { showChangeNumberDialog = true; closeMenu() })
+                                if (phone.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Копировать номер") },
+                                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            closeMenu()
+                                            clipboardManager.setText(AnnotatedString(phone))
+                                            // Android 13+ shows its own clipboard confirmation.
+                                            if (android.os.Build.VERSION.SDK_INT < 33) {
+                                                Toast.makeText(context, "Номер скопирован", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (phone.isBlank()) "Добавить номер" else "Изменить номер") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (phone.isBlank()) Icons.Default.Add else Icons.Default.Edit,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    onClick = {
+                                        closeMenu()
+                                        navController.navigateSafe(AppDestinations.CHANGE_PHONE)
+                                    }
+                                )
                             }
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = 0.07f))
@@ -558,7 +582,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                                 bio = activeAccount.bio,
                                                 profilePicUrl = activeAccount.profilePicUrl,
                                                 customStatus = activeAccount.customStatus,
-                                                phoneNumber = activeAccount.phoneNumber,
                                                 dateOfBirth = "",
                                                 socialMedia = activeAccount.socialMedia
                                             )
@@ -1106,19 +1129,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
             }
         }
         
-        if (showChangeNumberDialog) {
-            AlertDialog(
-                onDismissRequest = { showChangeNumberDialog = false },
-                title = { Text("Сменить номер") },
-                text = { Text("Здесь Вы можете сменить номер телефона. Ваш аккаунт и все данные будут перенесены на новый номер.") },
-                confirmButton = {
-                    Button(onClick = { showChangeNumberDialog = false }) { Text("Сменить номер") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showChangeNumberDialog = false }) { Text("Отмена") }
-                }
-            )
-        }
         if (showEditDateDialog) {
             BirthdayPickerDialog(
                 initialDate = activeAccount.dateOfBirth,
@@ -1130,7 +1140,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         bio = activeAccount.bio,
                         profilePicUrl = activeAccount.profilePicUrl,
                         customStatus = activeAccount.customStatus,
-                        phoneNumber = activeAccount.phoneNumber,
                         dateOfBirth = newDate,
                         socialMedia = activeAccount.socialMedia
                     )
@@ -1145,7 +1154,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         bio = activeAccount.bio,
                         profilePicUrl = activeAccount.profilePicUrl,
                         customStatus = activeAccount.customStatus,
-                        phoneNumber = activeAccount.phoneNumber,
                         dateOfBirth = "",
                         socialMedia = activeAccount.socialMedia
                     )
@@ -1257,7 +1265,7 @@ fun ProfileActionButton(
 fun InfoItem(
     title: String,
     subtitle: String,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     menuItems: @Composable (closeMenu: () -> Unit) -> Unit = {}
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -1265,19 +1273,29 @@ fun InfoItem(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = onClick,
+                onClick = onClick ?: { showMenu = true },
                 onLongClick = { showMenu = true }
             )
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (onClick == null) {
+                Icon(
+                    imageVector = if (showMenu) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = subtitle,
@@ -1287,7 +1305,11 @@ fun InfoItem(
             overflow = TextOverflow.Ellipsis
         )
         
-        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+        DropdownMenu(
+            expanded = showMenu,
+            onDismissRequest = { showMenu = false },
+            shape = RoundedCornerShape(16.dp)
+        ) {
             menuItems { showMenu = false }
         }
     }

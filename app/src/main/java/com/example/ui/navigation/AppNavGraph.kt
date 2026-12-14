@@ -38,6 +38,7 @@ import com.example.miniapp.MiniAppGameContext
 import com.example.ui.*
 import com.example.ui.channel.*
 import com.example.ui.group.*
+import com.example.ui.phone.PhoneChangeScreen
 import com.example.ui.auth.AuthViewModel
 import com.example.ui.botapi.BotFatherProtocol
 import com.example.ui.botapi.BotGameItem
@@ -66,6 +67,7 @@ object AppDestinations {
     const val SETTINGS_REMOTE_CONFIG = "settings/remote_config"
     const val SETTINGS_ACCOUNTS = "settings/accounts"
     const val SETTINGS_PROFILE = "settings/profile?highlightId={highlightId}"
+    const val CHANGE_PHONE = "change_phone"
     const val SETTINGS_GENERAL = "settings/general?highlightId={highlightId}"
     const val SETTINGS_STORAGE = "settings/storage?highlightId={highlightId}"
     const val SETTINGS_STORAGE_MEMORY = "settings/storage/memory"
@@ -463,9 +465,13 @@ fun MainAppNavGraph(
             val accountViewModel: AccountViewModel = koinViewModel()
             AccountScreen(
                 onBack = { navController.popBackStack() },
+                onChangePhone = { navController.navigateSafe(AppDestinations.CHANGE_PHONE) },
                 appViewModel = viewModel,
                 viewModel = accountViewModel
             )
+        }
+        composable(AppDestinations.CHANGE_PHONE) {
+            PhoneChangeScreen(onBack = { navController.popBackStack() })
         }
         composable(
             route = AppDestinations.SETTINGS_GENERAL,
