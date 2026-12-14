@@ -1600,12 +1600,19 @@ fun RegistrationScreen(
                     buttonText = copy.continueWithGoogle,
                     onClick = {
                         if (isLoading) return@AuthGoogleSecondaryButton
+                        if (usernameInvalid) {
+                            statusMessage = copy.usernameInvalidError to true
+                            return@AuthGoogleSecondaryButton
+                        }
                         scope.launch {
                             isLoading = true
                             statusMessage = null
                             try {
                                 val result = if (viewModel != null) {
-                                    viewModel.signInWithGoogle(context)
+                                    viewModel.signInWithGoogle(
+                                        context,
+                                        preferredUsername = cleanUsername.takeIf { it.isNotEmpty() }
+                                    )
                                 } else {
                                     FirebaseAuthManager.signInWithGoogle(context)
                                 }

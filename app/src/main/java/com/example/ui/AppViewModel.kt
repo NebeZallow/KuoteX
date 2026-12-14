@@ -14,6 +14,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.InboundEvent
 import androidx.compose.ui.graphics.Color
 import com.example.data.MessengerRepository
+import com.example.data.FirestoreUserDirectory
+import com.example.data.DirectoryStatus
+import com.example.data.mergeUserSearch
 import com.example.data.folders.ChatFolder
 
 import kotlinx.coroutines.FlowPreview
@@ -279,6 +282,8 @@ data class BotSearchResult(
 
 data class DatabaseSearchResults(
     val users: List<UserAccount> = emptyList(),
+    val directoryUserIds: Set<String> = emptySet(),
+    val directoryStatus: DirectoryStatus = DirectoryStatus.READY,
     val channels: List<Chat> = emptyList(),
     val groups: List<Chat> = emptyList(),
     val bots: List<BotSearchResult> = emptyList()
@@ -793,6 +798,9 @@ class AppViewModel(
         com.example.ui.rating.UserRatingManager.ratingsMap
 
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            FirestoreUserDirectory.syncActiveProfile(repository)
+        }
         userRatingDao?.let { dao ->
             com.example.ui.rating.UserRatingManager.attachDao(dao, viewModelScope)
         }
@@ -3783,6 +3791,8 @@ class AppViewModel(
         setAutoThemeEnabled(false)
     }
     private val authActivationMutex = Mutex()
+    // AuthStateListener can run before the registration result has the chosen username.
+    private val registrationMutex = Mutex()
     val firebaseUser: StateFlow<FirebaseUserInfo?> = FirebaseAuthManager.currentUser
     val firebaseAuthState: StateFlow<AuthState> = FirebaseAuthManager.authState
 
@@ -3794,12 +3804,15 @@ class AppViewModel(
         return result
     }
 
-    suspend fun signInWithGoogle(context: Context): AuthResult<FirebaseUserInfo> {
+    suspend fun signInWithGoogle(
+        context: Context,
+        preferredUsername: String? = null
+    ): AuthResult<FirebaseUserInfo> = registrationMutex.withLock {
         val result = FirebaseAuthManager.signInWithGoogle(context)
         if (result is AuthResult.Success) {
-            activateAuthenticatedUser(result.data, context)
+            activateAuthenticatedUser(result.data, context, preferredUsername.takeIf { result.data.isNewUser })
         }
-        return result
+        result
     }
 
     suspend fun signInWithEmail(
@@ -3821,7 +3834,7 @@ class AppViewModel(
         context: Context,
         preferredUsername: String? = null,
         preferredPhotoUri: String? = null
-    ): AuthResult<FirebaseUserInfo> {
+    ): AuthResult<FirebaseUserInfo> = registrationMutex.withLock {
         val result = FirebaseAuthManager.registerWithEmail(email, password, displayName, context)
         if (result is AuthResult.Success) {
             activateAuthenticatedUser(
@@ -3831,7 +3844,7 @@ class AppViewModel(
                 preferredPhotoUri = preferredPhotoUri
             )
         }
-        return result
+        result
     }
 
     suspend fun sendPasswordReset(email: String, context: Context? = null): AuthResult<Unit> {
@@ -3892,7 +3905,11 @@ class AppViewModel(
                 isEmailVerified = firebaseUser.isEmailVerified,
                 isAnonymous = firebaseUser.isAnonymous
             )
-            activateAuthenticatedUser(info, context)
+            registrationMutex.withLock {
+                if (com.example.data.safeCurrentFirebaseUser()?.uid == info.uid) {
+                    activateAuthenticatedUser(info, context)
+                }
+            }
         }
     }
 
@@ -3904,23 +3921,13 @@ class AppViewModel(
     ) {
         authActivationMutex.withLock {
             withContext(Dispatchers.IO) {
-                val phoneSlug = user.phoneNumber?.filter { it.isDigit() }?.takeLast(6)?.let { "user_$it" }
                 val customHandle = preferredUsername?.trim()?.removePrefix("@")
                     ?.filter { it.isLetterOrDigit() || it == '_' }
                     ?.lowercase()
                     ?.takeIf { it.length >= 3 }
-                val rawHandle = (
-                    customHandle
-                        ?: user.email?.substringBefore("@")
-                        ?: user.displayName?.takeIf { it.isNotBlank() }
-                        ?: phoneSlug
-                        ?: "user_${user.uid.take(6)}"
-                    )
-                    .replace(" ", "")
-                    .lowercase()
-                val handle = if (rawHandle.startsWith("@")) rawHandle else "@$rawHandle"
+                val handle = customHandle?.let { "@$it" }
+                    ?: com.example.data.defaultDirectoryHandle(user.uid, user.email)
                 val displayName = user.displayName?.takeIf { it.isNotBlank() }
-                    ?: user.phoneNumber?.takeIf { it.isNotBlank() }
                     ?: handle.removePrefix("@")
                 val resolvedPhoto = preferredPhotoUri?.takeIf { it.isNotBlank() } ?: user.photoUrl ?: ""
 
@@ -4236,18 +4243,27 @@ class AppViewModel(
         }
     }
 
-    fun openOrCreateUserChat(user: UserAccount) {
+    fun openOrCreateUserChat(user: UserAccount, fromDirectory: Boolean, onReady: (String) -> Unit) {
         viewModelScope.launch {
             val title = if (user.displayName.isNotBlank()) user.displayName else user.username
-            val chat = Chat(
-                id = user.id,
-                title = title,
-                isGroup = false,
-                isChannel = false,
-                isBot = false,
-                lastMessage = user.bio
-            )
-            repository.insertChat(chat)
+            if (fromDirectory) {
+                val me = com.example.data.safeCurrentFirebaseUser() ?: return@launch
+                if (me.uid == user.id) return@launch
+                val current = activeAccount.value?.takeIf { it.id == me.uid }
+                val chat = firestoreChatRepository?.getOrCreateDirectChat(
+                    me.uid, user.id, current?.displayName.orEmpty().ifBlank { current?.username.orEmpty() }, title
+                )?.getOrNull()
+                if (chat == null) {
+                    _moderationAlertMessage.value = "Не удалось открыть личный чат"
+                } else if (com.example.data.safeCurrentFirebaseUser()?.uid == me.uid) {
+                    onReady(chat.id)
+                }
+            } else {
+                if (repository.getChatById(user.id) == null) {
+                    repository.insertChat(Chat(id = user.id, title = title, lastMessage = user.bio))
+                }
+                onReady(user.id)
+            }
         }
     }
 
@@ -4272,14 +4288,14 @@ class AppViewModel(
             return kotlinx.coroutines.flow.flowOf(DatabaseSearchResults())
         }
 
+        fun users() = combine(
+            repository.searchAccounts(clean), FirestoreUserDirectory.search(raw), activeAccount
+        ) { local, remote, active ->
+            mergeUserSearch(clean, local, remote, active?.id)
+        }
+
         return when (folderIndex) {
-            1 -> { // Personal: search user accounts by @username or nickname
-                repository.searchAccounts(clean).map { users ->
-                    val activeId = activeAccount.value?.id
-                    val filteredUsers = users.filter { it.id != activeId }
-                    DatabaseSearchResults(users = filteredUsers)
-                }
-            }
+            1 -> users()
             2 -> { // Groups: search public groups by title
                 repository.searchGroups(clean).map { groups ->
                     DatabaseSearchResults(groups = groups.filter { !it.isBlocked })
@@ -4325,10 +4341,8 @@ class AppViewModel(
                     repository.searchChannels(clean),
                     repository.searchGroups(clean),
                     repository.searchBots(clean),
-                    repository.searchAccounts(clean)
+                    users()
                 ) { channels, groups, dbBots, users ->
-                    val activeId = activeAccount.value?.id
-                    val filteredUsers = users.filter { it.id != activeId }
                     val registered = com.example.ui.botapi.BotRegistry.getAllBots().map { b ->
                         BotSearchResult(
                             id = b.id,
@@ -4354,8 +4368,7 @@ class AppViewModel(
                             it.id.contains(clean, ignoreCase = true) ||
                             it.description.contains(clean, ignoreCase = true)
                         }
-                    DatabaseSearchResults(
-                        users = filteredUsers,
+                    users.copy(
                         channels = channels.filter { !it.isBlocked },
                         groups = groups.filter { !it.isBlocked },
                         bots = allBots

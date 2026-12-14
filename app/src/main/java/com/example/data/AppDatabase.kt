@@ -65,6 +65,10 @@ interface UserDao {
     @Query("UPDATE accounts SET username = :username, displayName = :displayName, bio = :bio, profilePicUrl = :profilePicUrl, customStatus = :customStatus, phoneNumber = :phoneNumber, dateOfBirth = :dateOfBirth, socialMedia = :socialMedia WHERE id = :accountId")
     suspend fun updateProfile(accountId: String, username: String, displayName: String, bio: String, profilePicUrl: String, customStatus: String, phoneNumber: String, dateOfBirth: String, socialMedia: String)
 
+    @Query("""UPDATE accounts SET username = :username, displayName = :displayName
+        WHERE id = :id AND isActive = 1 AND username = :oldUsername AND displayName = :oldDisplayName""")
+    suspend fun restoreDirectoryProfile(id: String, oldUsername: String, oldDisplayName: String, username: String, displayName: String)
+
     @Query("DELETE FROM accounts WHERE id = :accountId")
     suspend fun deleteAccount(accountId: String)
 }
@@ -500,6 +504,17 @@ class MessengerRepository(
     val undeliveredMessages: Flow<List<Message>> = messageDao.getUndeliveredMessages()
 
     fun searchAccounts(query: String): Flow<List<UserAccount>> = userDao.searchAccounts(query)
+
+    internal fun lastDirectorySync(id: String): String? = sharedPrefs.getString("directory_sync_$id", null)
+
+    internal suspend fun finishDirectorySync(id: String, oldUsername: String, oldName: String, profile: DirectoryProfile) {
+        sharedPrefs.edit().putString("directory_sync_$id", profile.identity).apply()
+        if (oldUsername != profile.username || oldName != profile.displayName) {
+            // Only touch public fields, and don't overwrite edits made while the transaction was running.
+            userDao.restoreDirectoryProfile(id, oldUsername, oldName, profile.username, profile.displayName)
+        }
+    }
+
     suspend fun searchAccountsSync(query: String): List<UserAccount> = userDao.searchAccountsSync(query)
     fun searchChats(query: String): Flow<List<Chat>> = chatDao.searchChats(query)
     fun searchChannels(query: String): Flow<List<Chat>> = chatDao.searchChannels(query)

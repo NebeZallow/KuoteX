@@ -4,6 +4,8 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const { EventEmitter, once } = require("node:events");
 const fs = require("node:fs");
 
 let testEnv;
@@ -200,6 +202,113 @@ test("Users collection: owner create, partial updates, privilege guard & cross-u
   // Cross-user read & write isolation
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ balance: 0 }));
+});
+
+function directoryEntry(username, displayName) {
+  return {
+    username: username.toLowerCase(),
+    display_name: displayName,
+    display_name_lower: displayName.toLowerCase(),
+  };
+}
+
+function publishProfile(db, uid, username, displayName) {
+  const batch = db.batch();
+  batch.set(db.collection("users").doc(uid), validUserPayload({ username, display_name: displayName }));
+  batch.set(db.collection("user_directory").doc(uid), directoryEntry(username, displayName));
+  return batch.commit();
+}
+
+test("Directory: password and Google users can search without access to private profiles", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID, { firebase: { sign_in_provider: "password" } }).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID, { firebase: { sign_in_provider: "google.com" } }).firestore();
+  const custom = testEnv.authenticatedContext(CHARLIE_UID, { firebase: {} }).firestore();
+  await assertSucceeds(publishProfile(alice, ALICE_UID, "@XeRoliks", "Дмитрий"));
+  await assertSucceeds(publishProfile(bob, BOB_UID, "@bob.1+test_2-3", "Bob"));
+  const directory = bob.collection("user_directory");
+  const byUsername = await assertSucceeds(
+    directory.orderBy("username").startAt("@xer").endAt("@xer\uf8ff").limit(50).get()
+  );
+  assert.deepEqual(byUsername.docs.map(d => d.id), [ALICE_UID]);
+  assert.deepEqual(byUsername.docs[0].data(), directoryEntry("@xeroliks", "Дмитрий"));
+  const byName = await assertSucceeds(
+    directory.orderBy("display_name_lower").startAt("дми").endAt("дми\uf8ff").limit(50).get()
+  );
+  assert.deepEqual(byName.docs.map(d => d.id), [ALICE_UID]);
+  await assertSucceeds(alice.collection("user_directory").doc(BOB_UID).get());
+  await assertSucceeds(custom.collection("user_directory").limit(1).get());
+  await assertFails(directory.get());
+  await assertFails(directory.limit(51).get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).get());
+  await assertFails(bob.collection("users").limit(50).get());
+  await assertFails(directory.doc(ALICE_UID).set(directoryEntry("@xeroliks", "Дмитрий")));
+  await assertFails(directory.doc(ALICE_UID).delete());
+  const ownEntry = alice.collection("user_directory").doc(ALICE_UID);
+  for (const key of ["Дмитрий", "другой", ".*", "\\E.*\\Q"]) {
+    await assertFails(ownEntry.update({ display_name_lower: key }));
+  }
+  await assertSucceeds(ownEntry.delete());
+});
+
+test("Directory: deny signed-out and anonymous reads and writes", async () => {
+  const anon = testEnv.authenticatedContext(ALICE_UID, { firebase: { sign_in_provider: "anonymous" } }).firestore();
+  await assertSucceeds(anon.collection("users").doc(ALICE_UID).set(validUserPayload({ username: "@alice" })));
+  for (const db of [testEnv.unauthenticatedContext().firestore(), anon]) {
+    const directory = db.collection("user_directory");
+    await assertFails(directory.doc(ALICE_UID).get());
+    await assertFails(directory.limit(1).get());
+    await assertFails(directory.doc(ALICE_UID).set(directoryEntry("@alice", "Alice KuoteX")));
+    await assertFails(directory.doc(ALICE_UID).delete());
+  }
+});
+
+test("Directory: require exact public fields and reject mismatched or unsafe profiles", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const doc = alice.collection("user_directory").doc(ALICE_UID);
+  const entry = directoryEntry("@alice", "Alice KuoteX");
+  await assertFails(doc.set(entry));
+  for (const username of ["alice", "@", "@a@b", "@a b", "@User/Name"]) {
+    await assertFails(publishProfile(alice, ALICE_UID, username, "Alice KuoteX"));
+  }
+  for (const name of ["   ", "Alice <alice@example.org>", "+1 (202) 555-0123"]) {
+    await assertFails(publishProfile(alice, ALICE_UID, "@alice", name));
+  }
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).set(validUserPayload({ username: "@Alice" })));
+  await assertFails(doc.set({ ...entry, email: "private@example.org" }));
+  await assertFails(doc.set({ ...entry, balance: 1000 }));
+  await assertFails(doc.set({ ...entry, username: "@Alice" }));
+  await assertFails(doc.set({ ...entry, username: "@bob" }));
+  await assertFails(doc.set(directoryEntry("@alice", "Bob")));
+  await assertFails(doc.set({ ...entry, display_name_lower: "different" }));
+  await assertFails(doc.set({ username: "@alice", display_name: "Alice KuoteX" }));
+  await assertSucceeds(doc.set(entry));
+});
+
+test("Directory: a live search reflects registration and atomic username changes", { timeout: 20000 }, async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const query = bob.collection("user_directory").orderBy("username").startAt("@xe").endAt("@xe\uf8ff").limit(50);
+  const events = new EventEmitter();
+  const nextIds = async () => (await once(events, "change"))[0];
+  const initial = nextIds();
+  const unsubscribe = query.onSnapshot(
+    snapshot => events.emit("change", snapshot.docs.map(d => d.id)),
+    error => events.emit("error", error)
+  );
+  try {
+    assert.deepEqual(await initial, []);
+    const added = nextIds();
+    await assertSucceeds(publishProfile(alice, ALICE_UID, "@XeRoliks", "Дмитрий"));
+    assert.deepEqual(await added, [ALICE_UID]);
+    const removed = nextIds();
+    const batch = alice.batch();
+    batch.update(alice.collection("users").doc(ALICE_UID), { username: "@new", display_name: "Новый" });
+    batch.set(alice.collection("user_directory").doc(ALICE_UID), directoryEntry("@new", "Новый"));
+    await assertSucceeds(batch.commit());
+    assert.deepEqual(await removed, []);
+  } finally {
+    unsubscribe();
+  }
 });
 
 test("Presence subcollection: owner write, peer get, list denial, and future timestamp rejection", async () => {

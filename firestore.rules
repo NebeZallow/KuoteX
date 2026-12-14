@@ -468,6 +468,50 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
+    // Search exposes only the public fields, never the private /users document.
+    match /user_directory/{userId} {
+      function canUseDirectory() {
+        return isSignedIn() &&
+               request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous';
+      }
+
+      function isLowercaseName(name, key) {
+        // Rules lower() folds ASCII only. For names such as Дмитрий, check
+        // Unicode case-insensitive literal equality and forbid uppercase keys.
+        // An uppercase E would also be required to end the RE2 literal early.
+        let folded = name.lower();
+        return isBoundedString(key, 1, 200) &&
+               !key.matches('(?s).*[\\p{Lu}\\p{Lt}].*') &&
+               (key == folded || (
+                 folded.matches('(?s).*[\\p{Lu}\\p{Lt}].*') &&
+                 name.matches('(?i)\\Q' + key + '\\E')
+               ));
+      }
+
+      function isPublicProfile(data) {
+        // getAfter checks both a new profile and an edit in the same atomic batch.
+        let profile = getAfter(/databases/$(database)/documents/users/$(userId)).data;
+        return data.keys().hasOnly(['username', 'display_name', 'display_name_lower']) &&
+               isBoundedString(data.username, 2, 64) &&
+               data.username.matches('^@[a-z0-9._+-]+$') &&
+               data.username == profile.username.lower() &&
+               isBoundedString(data.display_name, 1, 100) &&
+               data.display_name.trim().size() > 0 &&
+               !data.display_name.matches('(?s).*[^\\s@]+@[^\\s@]+.*') &&
+               !data.display_name.matches('[\\s.+()0-9-]*[0-9][\\s.+()0-9-]*') &&
+               data.display_name == profile.display_name &&
+               isLowercaseName(data.display_name, data.display_name_lower);
+      }
+
+      allow get: if canUseDirectory();
+      allow list: if canUseDirectory() &&
+                     request.query.limit != null &&
+                     request.query.limit > 0 && request.query.limit <= 50;
+      allow create, update: if canUseDirectory() && isOwner(userId) &&
+                              isValidId(userId) && isPublicProfile(incoming());
+      allow delete: if canUseDirectory() && isOwner(userId);
+    }
+
     // 1. User Ecosystem Accounts (/users/{userId})
     match /users/{userId} {
       allow get, list: if isOwner(userId);

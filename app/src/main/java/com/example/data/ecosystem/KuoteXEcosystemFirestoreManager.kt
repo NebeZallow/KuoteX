@@ -1076,8 +1076,16 @@ object KuoteXEcosystemFirestoreManager {
                         createdAt = now,
                         updatedAt = now
                     )
-                    userRef.set(newUser.toFirestoreMap()).await()
-                    _currentUserState.value = newUser
+                    // The directory can initialize this document concurrently during sign-in.
+                    _currentUserState.value = db.runTransaction { transaction ->
+                        val current = transaction.get(userRef)
+                        if (current.exists()) {
+                            current.toObject(KuoteXUserDoc::class.java)
+                        } else {
+                            transaction.set(userRef, newUser.toFirestoreMap())
+                            newUser
+                        }
+                    }.await()
                 } else {
                     val userDoc = snapshot.toObject(KuoteXUserDoc::class.java)
                     if (userDoc != null) {

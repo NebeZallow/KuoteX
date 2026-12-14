@@ -112,6 +112,7 @@ import com.example.ui.navigation.AuthNavGraph
 import com.example.ui.navigation.MainAppNavGraph
 import com.example.ui.navigation.AppDestinations
 import com.example.data.authStateFlow
+import com.example.data.DirectoryStatus
 import com.google.firebase.auth.FirebaseAuth
 
 val LocalActiveAccount = compositionLocalOf<UserAccount?> { null }
@@ -320,8 +321,9 @@ fun MainAppNavigation(
     }
 
     val currentFirebaseUser = firebaseUser
-    // Gate feature UI strictly behind authenticated Firebase Google session
-    val isAuthComplete = currentFirebaseUser != null && activeAccount != null && requires2FA == null && !isAddingAccount
+    // A seeded account or the previous session must not dismiss registration on a new Auth event.
+    val isAuthComplete = currentFirebaseUser != null && activeAccount?.id == currentFirebaseUser.uid &&
+        requires2FA == null && !isAddingAccount
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var showCreateSecretChatDialog by remember { mutableStateOf(false) }
@@ -1886,7 +1888,7 @@ fun ChatListScreen(
             }
 
             val emptySearchResults = remember { DatabaseSearchResults() }
-            val pageDbSearchResults by remember(pageQuery, pageTab) {
+            val searchFlow = remember(pageQuery, pageTab) {
                 if (pageQuery.isBlank()) {
                     kotlinx.coroutines.flow.flowOf(emptySearchResults)
                 } else {
@@ -1900,7 +1902,15 @@ fun ChatListScreen(
                     }
                     viewModel.searchDatabase(pageQuery, searchCategoryIndex)
                 }
-            }.collectAsStateWithLifecycle(initialValue = emptySearchResults)
+            }
+            val pageDbSearchResults by key(searchFlow) {
+                val searchingPeople = pageQuery.trim().removePrefix("@").isNotBlank() &&
+                    (pageTab is ChatTabItem.All || pageTab is ChatTabItem.Personal || pageTab is ChatTabItem.Custom)
+                searchFlow.collectAsStateWithLifecycle(
+                    initialValue = if (searchingPeople) DatabaseSearchResults(directoryStatus = DirectoryStatus.LOADING)
+                    else emptySearchResults
+                )
+            }
 
             val pageListState = remember(page) {
                 tabListStates.getOrPut(page) { LazyListState() }
@@ -2129,21 +2139,32 @@ fun ChatListScreen(
                                     onClick = {
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
-                                        viewModel.openOrCreateUserChat(user)
-                                        navController.navigateSafe("chat/${user.id}")
+                                        viewModel.openOrCreateUserChat(user, user.id in pageDbSearchResults.directoryUserIds) { id ->
+                                            navController.navigateSafe("chat/$id")
+                                        }
                                     },
                                     onAvatarClick = {
                                         focusManager.clearFocus()
                                         keyboardController?.hide()
-                                        viewModel.openOrCreateUserChat(user)
-                                        navController.navigateSafe("profile/${user.id}")
+                                        viewModel.openOrCreateUserChat(user, user.id in pageDbSearchResults.directoryUserIds) { id ->
+                                            navController.navigateSafe("profile/$id")
+                                        }
                                     }
                                 )
                             }
                         }
 
-                        // Empty state if nothing matches locally or in the database
-                        if (pageFilteredChats.isEmpty() && pageDbSearchResults.isEmpty) {
+                        if (pageDbSearchResults.directoryStatus != DirectoryStatus.READY) {
+                            item(key = "directory_status") {
+                                val status = when (pageDbSearchResults.directoryStatus) {
+                                    DirectoryStatus.LOADING -> "Ищем пользователей…"
+                                    DirectoryStatus.CACHED -> "Ожидаем подключения к базе пользователей…"
+                                    DirectoryStatus.UNAVAILABLE -> "Поиск пользователей недоступен. Показаны локальные результаты."
+                                    DirectoryStatus.READY -> ""
+                                }
+                                Text(status, modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        } else if (pageFilteredChats.isEmpty() && pageDbSearchResults.isEmpty) {
                             item {
                                 Column(
                                     modifier = Modifier

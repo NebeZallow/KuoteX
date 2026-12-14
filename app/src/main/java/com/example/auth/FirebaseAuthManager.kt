@@ -59,7 +59,8 @@ data class FirebaseUserInfo(
     val displayName: String?,
     val photoUrl: String?,
     val isEmailVerified: Boolean,
-    val isAnonymous: Boolean = false
+    val isAnonymous: Boolean = false,
+    val isNewUser: Boolean = false
 )
 
 /**
@@ -401,7 +402,7 @@ object FirebaseAuthManager {
                     )
                     AnalyticsTracker.logUserLogin(user.uid, "firebase_$method")
                 }
-                AuthResult.Success(userInfo)
+                AuthResult.Success(userInfo.copy(isNewUser = authResult.additionalUserInfo?.isNewUser == true))
             } else {
                 AuthResult.Error("Firebase Auth returned null user after Google Sign-In")
             }
