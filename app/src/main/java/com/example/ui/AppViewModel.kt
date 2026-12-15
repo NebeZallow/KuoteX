@@ -2357,6 +2357,125 @@ class AppViewModel(
         }
     }
 
+    fun uploadAndSendVideo(
+        context: android.content.Context,
+        chatId: String,
+        senderId: String,
+        videoUri: android.net.Uri,
+        fileName: String = "video_${System.currentTimeMillis()}.mp4",
+        caption: String = "",
+        sizeBytes: Long = 0L,
+        mimeType: String = "video/mp4",
+        isHd: Boolean = false,
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = 0L,
+        videoMuted: Boolean = false,
+        videoQualityLevel: Float = 1f,
+        expiresIn: Long? = null,
+        replyToMessageId: String? = null,
+        replyToMessageText: String? = null,
+        sendAsIdentity: com.example.ui.group.SendAsIdentity? = null,
+        replyAuthorName: String? = null,
+        replySourceChatId: String? = null,
+        replySourceChatTitle: String? = null,
+        replyIsFragmentQuote: Boolean = false,
+        hideWithSpoiler: Boolean = false,
+        groupId: String? = null
+    ) {
+        viewModelScope.launch {
+            try {
+                val uploadResult = com.example.media.ChatVideoTransferManager.prepareAndUploadVideo(
+                    context = context,
+                    chatId = chatId,
+                    sourceUri = videoUri,
+                    fileName = fileName,
+                    knownSizeBytes = sizeBytes,
+                    knownMimeType = mimeType,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs
+                )
+                val docJson = uploadResult.toDocumentJson(
+                    isHd = isHd,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    videoMuted = videoMuted,
+                    videoQualityLevel = videoQualityLevel,
+                    isSpoiler = hideWithSpoiler,
+                    groupId = groupId
+                )
+                sendMessage(
+                    chatId = chatId,
+                    senderId = senderId,
+                    text = caption,
+                    audioPath = null,
+                    expiresIn = expiresIn,
+                    documentData = docJson,
+                    replyToMessageId = replyToMessageId,
+                    replyToMessageText = replyToMessageText,
+                    mediaPath = uploadResult.downloadUrl,
+                    mediaType = "video",
+                    sendAsIdentity = sendAsIdentity,
+                    replyAuthorName = replyAuthorName,
+                    replySourceChatId = replySourceChatId,
+                    replySourceChatTitle = replySourceChatTitle,
+                    replyIsFragmentQuote = replyIsFragmentQuote
+                )
+                kotlinx.coroutines.delay(400)
+                com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: Exception) {
+                android.util.Log.e("AppViewModel", "Failed to prepare & upload video", e)
+                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                    context = context,
+                    sourceUri = videoUri,
+                    subDir = "sent_videos",
+                    preferredName = fileName
+                )
+                val persistedStr = persistedUri.toString()
+                val fallbackMeta = com.example.media.ChatVideoTransferManager.extractVideoMetadataAndThumb(
+                    context = context,
+                    uri = persistedUri,
+                    knownSizeBytes = sizeBytes,
+                    knownMimeType = mimeType
+                )
+                val fallbackDoc = org.json.JSONObject().apply {
+                    put("uri", persistedStr)
+                    put("localUri", persistedStr)
+                    put("name", fileName)
+                    put("size", fallbackMeta.sizeBytes)
+                    put("mimeType", fallbackMeta.mimeType)
+                    if (fallbackMeta.durationMs > 0L) put("durationMs", fallbackMeta.durationMs)
+                    if (fallbackMeta.durationText.isNotBlank()) put("duration", fallbackMeta.durationText)
+                    if (isHd) put("isHd", true)
+                    if (trimStartMs > 0L) put("trimStartMs", trimStartMs)
+                    if (trimEndMs > 0L) put("trimEndMs", trimEndMs)
+                    if (videoMuted) put("videoMuted", true)
+                    if (videoQualityLevel != 1f) put("videoQualityLevel", videoQualityLevel.toDouble())
+                    if (hideWithSpoiler) put("isSpoiler", true)
+                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
+                }.toString()
+
+                sendMessage(
+                    chatId = chatId,
+                    senderId = senderId,
+                    text = caption,
+                    audioPath = null,
+                    expiresIn = expiresIn,
+                    documentData = fallbackDoc,
+                    replyToMessageId = replyToMessageId,
+                    replyToMessageText = replyToMessageText,
+                    mediaPath = persistedStr,
+                    mediaType = "video",
+                    sendAsIdentity = sendAsIdentity,
+                    replyAuthorName = replyAuthorName,
+                    replySourceChatId = replySourceChatId,
+                    replySourceChatTitle = replySourceChatTitle,
+                    replyIsFragmentQuote = replyIsFragmentQuote
+                )
+                com.example.data.FirebaseStorageManager.resetState()
+            }
+        }
+    }
+
     fun sendMessage(
         chatId: String, 
         senderId: String, 

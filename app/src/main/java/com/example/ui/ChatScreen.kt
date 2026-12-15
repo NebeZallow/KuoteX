@@ -3471,6 +3471,12 @@ fun ChatScreen(
                             val fileNameToSend = selectedFileName
                             val captionToSend = inputText
                             val isPhotoAttachment = isPhoto && uriToSend != null
+                            val isVideoAttachment = !isPhoto && uriToSend != null && (
+                                selectedFileMime.startsWith("video/", ignoreCase = true) ||
+                                    fileNameToSend.endsWith(".mp4", ignoreCase = true) ||
+                                    fileNameToSend.endsWith(".mov", ignoreCase = true) ||
+                                    fileNameToSend.endsWith(".webm", ignoreCase = true)
+                                )
 
                             showFilePreviewDialog = false
                             inputText = ""
@@ -3496,6 +3502,25 @@ fun ChatScreen(
                                     fileName = fileNameToSend,
                                     caption = captionToSend,
                                     preset = selectedCompressionPreset,
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyingToMessage?.id,
+                                    replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                    sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                    replyAuthorName = attachmentReplyAuthor,
+                                    replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                    replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                    replyIsFragmentQuote = attachmentIsFrag
+                                )
+                            } else if (isVideoAttachment) {
+                                viewModel.uploadAndSendVideo(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = activeAccount?.id ?: "",
+                                    videoUri = uriToSend!!,
+                                    fileName = fileNameToSend,
+                                    caption = captionToSend,
+                                    sizeBytes = selectedFileSize,
+                                    mimeType = selectedFileMime.ifBlank { "video/mp4" },
                                     expiresIn = expiresIn,
                                     replyToMessageId = replyingToMessage?.id,
                                     replyToMessageText = customQuoteText ?: replyingToMessage?.text,
@@ -3659,47 +3684,31 @@ fun ChatScreen(
                                 groupId = payload.groupId
                             )
                         } else {
-                            coroutineScope.launch {
-                                val persistedUri = withContext(Dispatchers.IO) {
-                                    com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                                        context = context,
-                                        sourceUri = payload.renderedUri,
-                                        subDir = "sent_videos",
-                                        preferredName = payload.displayName.ifBlank { info.name }
-                                    )
-                                }
-                                val docJson = org.json.JSONObject().apply {
-                                    put("uri", persistedUri.toString())
-                                    put("localUri", persistedUri.toString())
-                                    put("name", payload.displayName.ifBlank { info.name })
-                                    put("size", info.sizeBytes)
-                                    put("mimeType", info.mimeType.ifBlank { "video/mp4" })
-                                    put("isHd", payload.isHd)
-                                    put("trimStartMs", payload.trimStartMs)
-                                    put("trimEndMs", payload.trimEndMs)
-                                    put("videoMuted", payload.videoMuted)
-                                    put("videoQualityLevel", payload.videoQualityLevel.toDouble())
-                                    if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
-                                    if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
-                                }.toString()
-                                viewModel.sendMessage(
-                                    chatId = chatId,
-                                    senderId = senderIdValue,
-                                    text = payload.caption,
-                                    audioPath = null,
-                                    expiresIn = expiresIn,
-                                    documentData = docJson,
-                                    replyToMessageId = replyIdSnapshot,
-                                    replyToMessageText = replyTextSnapshot,
-                                    mediaPath = persistedUri.toString(),
-                                    mediaType = "video",
-                                    sendAsIdentity = sendIdentity,
-                                    replyAuthorName = lightboxReplyAuthor,
-                                    replySourceChatId = replySrcChatId,
-                                    replySourceChatTitle = replySrcTitle,
-                                    replyIsFragmentQuote = lightboxIsFrag
-                                )
-                            }
+                            viewModel.uploadAndSendVideo(
+                                context = context,
+                                chatId = chatId,
+                                senderId = senderIdValue,
+                                videoUri = payload.renderedUri,
+                                fileName = payload.displayName.ifBlank { info.name },
+                                caption = payload.caption,
+                                sizeBytes = info.sizeBytes,
+                                mimeType = info.mimeType.ifBlank { "video/mp4" },
+                                isHd = payload.isHd,
+                                trimStartMs = payload.trimStartMs,
+                                trimEndMs = payload.trimEndMs,
+                                videoMuted = payload.videoMuted,
+                                videoQualityLevel = payload.videoQualityLevel,
+                                expiresIn = expiresIn,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
+                                replyAuthorName = lightboxReplyAuthor,
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
+                                replyIsFragmentQuote = lightboxIsFrag,
+                                hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
+                                groupId = payload.groupId
+                            )
                         }
                     }
                     clearActiveReply()
@@ -6085,47 +6094,31 @@ fun ChatScreen(
                                 groupId = payload.groupId
                             )
                         } else {
-                            coroutineScope.launch {
-                                val persistedUri = withContext(Dispatchers.IO) {
-                                    com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                                        context = context,
-                                        sourceUri = payload.renderedUri,
-                                        subDir = "sent_videos",
-                                        preferredName = payload.displayName.ifBlank { info.name }
-                                    )
-                                }
-                                val docJson = org.json.JSONObject().apply {
-                                    put("uri", persistedUri.toString())
-                                    put("localUri", persistedUri.toString())
-                                    put("name", payload.displayName.ifBlank { info.name })
-                                    put("size", info.sizeBytes)
-                                    put("mimeType", info.mimeType.ifBlank { "video/mp4" })
-                                    put("isHd", payload.isHd)
-                                    put("trimStartMs", payload.trimStartMs)
-                                    put("trimEndMs", payload.trimEndMs)
-                                    put("videoMuted", payload.videoMuted)
-                                    put("videoQualityLevel", payload.videoQualityLevel.toDouble())
-                                    if (payload.hideWithSpoiler || options.hideWithSpoiler) put("isSpoiler", true)
-                                    if (!payload.groupId.isNullOrBlank()) put("groupId", payload.groupId)
-                                }.toString()
-                                viewModel.sendMessage(
-                                    chatId = chatId,
-                                    senderId = senderIdValue,
-                                    text = payload.caption,
-                                    audioPath = null,
-                                    expiresIn = expiresIn,
-                                    documentData = docJson,
-                                    replyToMessageId = replyIdSnapshot,
-                                    replyToMessageText = replyTextSnapshot,
-                                    mediaPath = persistedUri.toString(),
-                                    mediaType = "video",
-                                    sendAsIdentity = sendIdentity,
-                                    replyAuthorName = replyAuthorResolved,
-                                    replySourceChatId = replySrcChatId,
-                                    replySourceChatTitle = replySrcTitle,
-                                    replyIsFragmentQuote = replyIsFragResolved
-                                )
-                            }
+                            viewModel.uploadAndSendVideo(
+                                context = context,
+                                chatId = chatId,
+                                senderId = senderIdValue,
+                                videoUri = payload.renderedUri,
+                                fileName = payload.displayName.ifBlank { info.name },
+                                caption = payload.caption,
+                                sizeBytes = info.sizeBytes,
+                                mimeType = info.mimeType.ifBlank { "video/mp4" },
+                                isHd = payload.isHd,
+                                trimStartMs = payload.trimStartMs,
+                                trimEndMs = payload.trimEndMs,
+                                videoMuted = payload.videoMuted,
+                                videoQualityLevel = payload.videoQualityLevel,
+                                expiresIn = expiresIn,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
+                                replyAuthorName = replyAuthorResolved,
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
+                                replyIsFragmentQuote = replyIsFragResolved,
+                                hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
+                                groupId = payload.groupId
+                            )
                         }
                     }
                     clearActiveReply()
@@ -6163,41 +6156,66 @@ fun ChatScreen(
                                 groupId = galleryGroupId
                             )
                         } else {
-                            val isVid = info.mimeType.startsWith("video/")
-                            coroutineScope.launch {
-                                val persistedUri = withContext(Dispatchers.IO) {
-                                    com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                                        context = context,
-                                        sourceUri = uri,
-                                        subDir = if (isVid) "sent_videos" else "sent_files",
-                                        preferredName = info.name
-                                    )
-                                }
-                                val docJson = org.json.JSONObject().apply {
-                                    put("uri", persistedUri.toString())
-                                    put("localUri", persistedUri.toString())
-                                    put("name", info.name)
-                                    put("size", info.sizeBytes)
-                                    put("mimeType", info.mimeType)
-                                    if (isVid && !galleryGroupId.isNullOrBlank()) put("groupId", galleryGroupId)
-                                }.toString()
-                                viewModel.sendMessage(
+                            val isVid = info.mimeType.startsWith("video/") ||
+                                info.name.endsWith(".mp4", ignoreCase = true) ||
+                                info.name.endsWith(".mov", ignoreCase = true) ||
+                                info.name.endsWith(".webm", ignoreCase = true)
+                            if (isVid) {
+                                viewModel.uploadAndSendVideo(
+                                    context = context,
                                     chatId = chatId,
                                     senderId = senderIdValue,
-                                    text = itemCaption,
-                                    audioPath = null,
+                                    videoUri = uri,
+                                    fileName = info.name,
+                                    caption = itemCaption,
+                                    sizeBytes = info.sizeBytes,
+                                    mimeType = info.mimeType.ifBlank { "video/mp4" },
+                                    isHd = isHd,
                                     expiresIn = expiresIn,
-                                    documentData = docJson,
                                     replyToMessageId = replyIdSnapshot,
                                     replyToMessageText = replyTextSnapshot,
-                                    mediaPath = persistedUri.toString(),
-                                    mediaType = if (isVid) "video" else "file",
                                     sendAsIdentity = sendIdentity,
                                     replyAuthorName = replyAuthorResolved,
                                     replySourceChatId = replySrcChatId,
                                     replySourceChatTitle = replySrcTitle,
-                                    replyIsFragmentQuote = replyIsFragResolved
+                                    replyIsFragmentQuote = replyIsFragResolved,
+                                    groupId = galleryGroupId
                                 )
+                            } else {
+                                coroutineScope.launch {
+                                    val persistedUri = withContext(Dispatchers.IO) {
+                                        com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                                            context = context,
+                                            sourceUri = uri,
+                                            subDir = "sent_files",
+                                            preferredName = info.name
+                                        )
+                                    }
+                                    val docJson = org.json.JSONObject().apply {
+                                        put("uri", persistedUri.toString())
+                                        put("localUri", persistedUri.toString())
+                                        put("name", info.name)
+                                        put("size", info.sizeBytes)
+                                        put("mimeType", info.mimeType)
+                                    }.toString()
+                                    viewModel.sendMessage(
+                                        chatId = chatId,
+                                        senderId = senderIdValue,
+                                        text = itemCaption,
+                                        audioPath = null,
+                                        expiresIn = expiresIn,
+                                        documentData = docJson,
+                                        replyToMessageId = replyIdSnapshot,
+                                        replyToMessageText = replyTextSnapshot,
+                                        mediaPath = persistedUri.toString(),
+                                        mediaType = "file",
+                                        sendAsIdentity = sendIdentity,
+                                        replyAuthorName = replyAuthorResolved,
+                                        replySourceChatId = replySrcChatId,
+                                        replySourceChatTitle = replySrcTitle,
+                                        replyIsFragmentQuote = replyIsFragResolved
+                                    )
+                                }
                             }
                         }
                     }
@@ -6225,28 +6243,59 @@ fun ChatScreen(
                     clearActiveReply()
                 },
                 onSendFiles = { files ->
+                    val senderIdValue = activeAccount?.id ?: ""
+                    val replyIdSnapshot = replyingToMessage?.id
+                    val replyTextSnapshot = customQuoteText ?: replyingToMessage?.text
+                    val replySrcChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null }
+                    val replySrcTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null }
+                    val sendIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
+
                     files.forEach { file ->
-                        val docJson = org.json.JSONObject().apply {
-                            put("uri", file.uri)
-                            put("name", file.name)
-                            put("size", file.sizeBytes)
-                            put("mimeType", file.mimeType)
-                        }.toString()
-                        viewModel.sendMessage(
-                            chatId = chatId,
-                            senderId = activeAccount?.id ?: "",
-                            text = "",
-                            audioPath = null,
-                            expiresIn = expiresIn,
-                            documentData = docJson,
-                            replyToMessageId = replyingToMessage?.id,
-                            replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                            sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                            replyAuthorName = replyAuthorResolved,
-                            replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                            replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                            replyIsFragmentQuote = replyIsFragResolved
-                        )
+                        val isVideoFile = file.mimeType.startsWith("video/", ignoreCase = true) ||
+                            file.name.endsWith(".mp4", ignoreCase = true) ||
+                            file.name.endsWith(".mov", ignoreCase = true) ||
+                            file.name.endsWith(".webm", ignoreCase = true)
+                        if (isVideoFile) {
+                            viewModel.uploadAndSendVideo(
+                                context = context,
+                                chatId = chatId,
+                                senderId = senderIdValue,
+                                videoUri = android.net.Uri.parse(file.uri),
+                                fileName = file.name,
+                                sizeBytes = file.sizeBytes,
+                                mimeType = file.mimeType.ifBlank { "video/mp4" },
+                                expiresIn = expiresIn,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
+                                replyAuthorName = replyAuthorResolved,
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
+                                replyIsFragmentQuote = replyIsFragResolved
+                            )
+                        } else {
+                            val docJson = org.json.JSONObject().apply {
+                                put("uri", file.uri)
+                                put("name", file.name)
+                                put("size", file.sizeBytes)
+                                put("mimeType", file.mimeType)
+                            }.toString()
+                            viewModel.sendMessage(
+                                chatId = chatId,
+                                senderId = senderIdValue,
+                                text = "",
+                                audioPath = null,
+                                expiresIn = expiresIn,
+                                documentData = docJson,
+                                replyToMessageId = replyIdSnapshot,
+                                replyToMessageText = replyTextSnapshot,
+                                sendAsIdentity = sendIdentity,
+                                replyAuthorName = replyAuthorResolved,
+                                replySourceChatId = replySrcChatId,
+                                replySourceChatTitle = replySrcTitle,
+                                replyIsFragmentQuote = replyIsFragResolved
+                            )
+                        }
                     }
                     clearActiveReply()
                 },
@@ -6743,7 +6792,7 @@ fun MessageBubble(
                 append("В ответ на: ${message.replyToMessageText}. ")
             }
             if (lightboxItem != null) {
-                append("Фотография")
+                append(if (lightboxItem.isVideo) "Видео" else "Фотография")
                 if (lightboxItem.caption.isNotBlank()) append(": ${lightboxItem.caption}")
                 append(". ")
             } else if (message.documentData != null) {
@@ -7444,34 +7493,39 @@ private fun ChatMediaTileContent(
         contentAlignment = Alignment.Center
     ) {
         if (item.isVideo) {
-            val videoThumbBitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = item.imageUrl) {
-                value = withContext(Dispatchers.IO) {
-                    val retriever = android.media.MediaMetadataRetriever()
-                    try {
-                        val raw = item.imageUrl
-                        when {
-                            raw.startsWith("content://") -> retriever.setDataSource(context, android.net.Uri.parse(raw))
-                            raw.startsWith("file://") -> retriever.setDataSource(android.net.Uri.parse(raw).path)
-                            raw.startsWith("/") -> retriever.setDataSource(raw)
-                            raw.startsWith("http://") || raw.startsWith("https://") -> retriever.setDataSource(raw, emptyMap())
-                        }
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(
-                                0L,
-                                android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                480,
-                                480
-                            )
-                        } else {
-                            retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                        }
-                    } catch (_: Throwable) {
-                        null
-                    } finally {
-                        runCatching { retriever.release() }
-                    }
+            val tileScope = rememberCoroutineScope()
+            val downloadStates by com.example.media.ChatVideoTransferManager.downloadStates.collectAsStateWithLifecycle()
+            val dlState = downloadStates[item.messageId]
+            val isLocallyAvailable = remember(item.messageId, item.imageUrl, item.storagePath, dlState) {
+                dlState is com.example.media.VideoDownloadState.Ready ||
+                    com.example.media.ChatVideoTransferManager.findExistingLocalOrCachedFile(
+                        context = context,
+                        videoUrl = item.imageUrl,
+                        storagePath = item.storagePath
+                    ) != null
+            }
+
+            val videoThumbBitmap by produceState<android.graphics.Bitmap?>(
+                initialValue = com.example.media.ChatVideoTransferManager.decodeThumbnailBitmap(
+                    item.messageId,
+                    item.thumbBase64
+                ),
+                item.messageId,
+                item.imageUrl,
+                item.thumbBase64,
+                isLocallyAvailable
+            ) {
+                if (value == null) {
+                    value = com.example.media.ChatVideoTransferManager.extractFrameBitmap(
+                        context = context,
+                        cacheKey = item.messageId,
+                        source = item.imageUrl,
+                        storagePath = item.storagePath,
+                        thumbBase64 = item.thumbBase64
+                    )
                 }
             }
+
             if (videoThumbBitmap != null) {
                 Image(
                     bitmap = videoThumbBitmap!!.asImageBitmap(),
@@ -7490,37 +7544,116 @@ private fun ChatMediaTileContent(
                         )
                 )
             }
-            // Play icon center overlay
+
             if (!isSpoilerHidden) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.56f),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Воспроизвести видео",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
+                // Center Play or live Download progress overlay
+                when (val currentDl = dlState) {
+                    is com.example.media.VideoDownloadState.Downloading -> {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.62f),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    progress = { currentDl.progress.coerceIn(0.05f, 1f) },
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Загрузка и воспроизведение",
+                                    tint = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.56f),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Воспроизвести видео",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
                     }
                 }
-                if (item.videoDuration.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.58f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
+
+                // Top-left Telegram-style Video Pill: "1:42 🔇" when cached OR "↓ 1:42 • 12.4 МБ" when remote
+                val durationLabel = item.videoDuration.ifBlank {
+                    (dlState as? com.example.media.VideoDownloadState.Ready)?.durationMs?.let {
+                        com.example.media.ChatVideoTransferManager.formatDurationMs(it)
+                    }.orEmpty()
+                }
+                val sizeLabel = remember(item.sizeBytes) {
+                    com.example.media.ChatVideoTransferManager.formatFileSize(item.sizeBytes)
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.Black.copy(alpha = 0.58f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clickable(
+                            enabled = !isLocallyAvailable &&
+                                dlState !is com.example.media.VideoDownloadState.Downloading &&
+                                !isSelectionMode
+                        ) {
+                            tileScope.launch {
+                                com.example.media.ChatVideoTransferManager.ensureVideoCached(
+                                    context = context,
+                                    stateKey = item.messageId,
+                                    videoUrl = item.imageUrl,
+                                    storagePath = item.storagePath
+                                )
+                            }
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     ) {
-                        Text(
-                            text = item.videoDuration,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        if (!isLocallyAvailable) {
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDownward,
+                                contentDescription = "Скачать видео",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        if (durationLabel.isNotBlank()) {
+                            Text(
+                                text = durationLabel,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+                            )
+                        }
+                        if (isLocallyAvailable) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeMute,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        } else if (sizeLabel.isNotBlank()) {
+                            Text(
+                                text = sizeLabel,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
             }

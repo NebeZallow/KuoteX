@@ -71,6 +71,7 @@ import java.io.File
 fun VideoPlayerView(
     videoUri: String?,
     modifier: Modifier = Modifier,
+    storagePath: String? = null,
     autoPlay: Boolean = true,
     isLooping: Boolean = true,
     isMuted: Boolean = false,
@@ -80,24 +81,55 @@ fun VideoPlayerView(
     speed: Float = 1.0f,
     trimStartMs: Long = 0L,
     trimEndMs: Long = 0L,
+    initialPositionMs: Long = 0L,
+    seekRequestMs: Long? = null,
+    externalIsPlaying: Boolean? = null,
+    retryTrigger: Int = 0,
+    onSeekHandled: (() -> Unit)? = null,
+    onBufferingChanged: ((Boolean) -> Unit)? = null,
+    onErrorChanged: ((Boolean, String?) -> Unit)? = null,
     onPlaybackEnded: (() -> Unit)? = null,
     onPlayerStateChanged: ((isPlaying: Boolean, currentPosMs: Long, durationMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var isPlaying by remember { mutableStateOf(autoPlay) }
-    var currentPositionMs by remember { mutableLongStateOf(0L) }
+    var isPlaying by remember { mutableStateOf(externalIsPlaying ?: autoPlay) }
+    var currentPositionMs by remember { mutableLongStateOf(initialPositionMs.coerceAtLeast(0L)) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isBuffering by remember { mutableStateOf(true) }
     var hasError by remember { mutableStateOf(false) }
     var currentSpeed by remember { mutableFloatStateOf(speed) }
     var playerMuted by remember { mutableStateOf(isMuted) }
     var controlsVisible by remember { mutableStateOf(showControls) }
+    var resolvedUri by remember(videoUri, storagePath) {
+        mutableStateOf(resolveVideoUriInitial(context, videoUri, storagePath))
+    }
 
-    // Resolve uri or fallback
-    val resolvedUri = remember(videoUri) {
-        resolveVideoUri(context, videoUri)
+    // Asynchronously resolve storagePath downloadUrl if the initial URI is missing/non-playable
+    LaunchedEffect(videoUri, storagePath, retryTrigger) {
+        val currentCached = com.example.media.ChatVideoTransferManager.findExistingLocalOrCachedFile(
+            context = context,
+            videoUrl = videoUri,
+            storagePath = storagePath
+        )
+        if (currentCached != null) {
+            val fileUri = Uri.fromFile(currentCached)
+            if (resolvedUri != fileUri) {
+                resolvedUri = fileUri
+            }
+            return@LaunchedEffect
+        }
+        val remoteResolved = com.example.media.ChatVideoTransferManager.resolvePlayableHttpOrStorageUrl(
+            videoUrl = videoUri,
+            storagePath = storagePath
+        )
+        if (!remoteResolved.isNullOrBlank()) {
+            val parsed = Uri.parse(remoteResolved)
+            if (resolvedUri != parsed) {
+                resolvedUri = parsed
+            }
+        }
     }
 
     // Initialize ExoPlayer instance
@@ -108,8 +140,16 @@ fun VideoPlayerView(
             repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             volume = if (playerMuted) 0f else 1f
             playbackParameters = PlaybackParameters(currentSpeed)
+            val startSeek = when {
+                initialPositionMs > 0L -> initialPositionMs
+                trimStartMs > 0L -> trimStartMs
+                else -> 0L
+            }
+            if (startSeek > 0L) {
+                seekTo(startSeek)
+            }
             prepare()
-            playWhenReady = autoPlay
+            playWhenReady = externalIsPlaying ?: autoPlay
         }
     }
 
@@ -125,19 +165,29 @@ fun VideoPlayerView(
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         isBuffering = true
+                        onBufferingChanged?.invoke(true)
                     }
                     Player.STATE_READY -> {
                         isBuffering = false
                         durationMs = exoPlayer.duration.coerceAtLeast(0L)
                         hasError = false
+                        onBufferingChanged?.invoke(false)
+                        onErrorChanged?.invoke(false, null)
+                        onPlayerStateChanged?.invoke(
+                            exoPlayer.isPlaying,
+                            exoPlayer.currentPosition.coerceAtLeast(0L),
+                            durationMs
+                        )
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
                         isPlaying = false
+                        onBufferingChanged?.invoke(false)
                         onPlaybackEnded?.invoke()
                     }
                     Player.STATE_IDLE -> {
                         isBuffering = false
+                        onBufferingChanged?.invoke(false)
                     }
                 }
             }
@@ -145,6 +195,8 @@ fun VideoPlayerView(
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 hasError = true
+                onBufferingChanged?.invoke(false)
+                onErrorChanged?.invoke(true, error.localizedMessage)
             }
         }
         exoPlayer.addListener(listener)
@@ -163,7 +215,7 @@ fun VideoPlayerView(
                     exoPlayer.pause()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (isPlaying) {
+                    if (externalIsPlaying ?: isPlaying) {
                         exoPlayer.play()
                     }
                 }
@@ -176,7 +228,10 @@ fun VideoPlayerView(
         }
     }
 
-    // Sync speed and mute updates
+    LaunchedEffect(speed) {
+        currentSpeed = speed
+    }
+
     LaunchedEffect(currentSpeed) {
         exoPlayer.playbackParameters = PlaybackParameters(currentSpeed)
     }
@@ -189,6 +244,38 @@ fun VideoPlayerView(
         exoPlayer.volume = if (playerMuted) 0f else 1f
     }
 
+    LaunchedEffect(externalIsPlaying, exoPlayer) {
+        if (externalIsPlaying != null) {
+            if (externalIsPlaying && !exoPlayer.isPlaying) {
+                exoPlayer.play()
+            } else if (!externalIsPlaying && exoPlayer.isPlaying) {
+                exoPlayer.pause()
+            }
+        }
+    }
+
+    LaunchedEffect(seekRequestMs, exoPlayer) {
+        if (seekRequestMs != null) {
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            val clamped = if (dur > 0L) seekRequestMs.coerceIn(0L, dur) else seekRequestMs.coerceAtLeast(0L)
+            exoPlayer.seekTo(clamped)
+            currentPositionMs = clamped
+            onPlayerStateChanged?.invoke(exoPlayer.isPlaying, clamped, dur)
+            onSeekHandled?.invoke()
+        }
+    }
+
+    LaunchedEffect(retryTrigger, exoPlayer) {
+        if (retryTrigger > 0) {
+            hasError = false
+            isBuffering = true
+            exoPlayer.prepare()
+            if (externalIsPlaying ?: autoPlay) {
+                exoPlayer.play()
+            }
+        }
+    }
+
     LaunchedEffect(trimStartMs, trimEndMs, exoPlayer) {
         if (trimStartMs > 0L && exoPlayer.currentPosition < trimStartMs) {
             exoPlayer.seekTo(trimStartMs)
@@ -196,7 +283,7 @@ fun VideoPlayerView(
     }
 
     // Position tracker ticker + trim range loop enforcement
-    LaunchedEffect(isPlaying, trimStartMs, trimEndMs) {
+    LaunchedEffect(isPlaying, trimStartMs, trimEndMs, exoPlayer) {
         while (isPlaying) {
             var pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (trimEndMs > trimStartMs + 250L && (pos >= trimEndMs || pos < trimStartMs)) {
@@ -206,11 +293,11 @@ fun VideoPlayerView(
             currentPositionMs = pos
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
             onPlayerStateChanged?.invoke(isPlaying, currentPositionMs, durationMs)
-            delay(150)
+            delay(120)
         }
     }
 
-    val shape = if (isCircular) CircleShape else RoundedCornerShape(12.dp)
+    val shape = if (isCircular) CircleShape else RoundedCornerShape(0.dp)
 
     Box(
         modifier = modifier
@@ -773,24 +860,39 @@ fun FullScreenVideoPlayerDialog(
 }
 
 /**
- * Resolves a video URI or provides a robust demo MP4 stream when a simulated video note
- * or mock path is passed.
+ * Resolves the initial playable video URI, prioritizing cached/local files that exist on this
+ * device, then valid remote/content URIs, falling back to a sample stream only when nothing exists.
  */
-private fun resolveVideoUri(context: Context, pathOrUrl: String?): Uri {
+private fun resolveVideoUriInitial(
+    context: Context,
+    pathOrUrl: String?,
+    storagePath: String? = null
+): Uri {
+    val existing = com.example.media.ChatVideoTransferManager.findExistingLocalOrCachedFile(
+        context = context,
+        videoUrl = pathOrUrl,
+        storagePath = storagePath
+    )
+    if (existing != null) {
+        return Uri.fromFile(existing)
+    }
+
     if (pathOrUrl.isNullOrBlank()) {
         return Uri.parse("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
     }
 
     if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://") ||
-        pathOrUrl.startsWith("content://") || pathOrUrl.startsWith("file://") ||
-        pathOrUrl.startsWith("asset://")
+        pathOrUrl.startsWith("content://") || pathOrUrl.startsWith("asset://")
     ) {
         return Uri.parse(pathOrUrl)
     }
 
-    val localFile = File(pathOrUrl)
-    if (localFile.exists() && localFile.length() > 0) {
-        return Uri.fromFile(localFile)
+    if (pathOrUrl.startsWith("file://")) {
+        val localPath = Uri.parse(pathOrUrl).path.orEmpty()
+        val f = File(localPath)
+        if (localPath.isNotBlank() && f.exists() && f.length() > 0L) {
+            return Uri.parse(pathOrUrl)
+        }
     }
 
     val cacheFile = File(context.cacheDir, pathOrUrl)
@@ -803,7 +905,7 @@ private fun resolveVideoUri(context: Context, pathOrUrl: String?): Uri {
         return Uri.fromFile(filesDirFile)
     }
 
-    // High quality reliable sample video fallback for previewing sent video circles / test items
+    // Reliable sample fallback only when no valid local/remote media exists
     return Uri.parse("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4")
 }
 

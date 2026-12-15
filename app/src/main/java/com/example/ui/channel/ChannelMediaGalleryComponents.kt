@@ -51,6 +51,7 @@ import coil.request.ImageRequest
 import com.example.ui.Message
 import com.example.ui.components.LightboxImageViewerDialog
 import com.example.ui.components.LightboxMediaItem
+import com.example.ui.components.MediaThumbnailImage
 import com.example.ui.components.extractLightboxMediaItem
 import com.example.ui.components.isImageMessage
 import org.json.JSONObject
@@ -70,7 +71,11 @@ data class ChannelSharedMediaItem(
     val timestamp: Long = System.currentTimeMillis(),
     val senderName: String = "",
     val fileName: String = "Media",
-    val monthYear: String = "Сентябрь 2026"
+    val monthYear: String = "Сентябрь 2026",
+    val thumbBase64: String = "",
+    val storagePath: String = "",
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L
 )
 
 /**
@@ -151,7 +156,11 @@ fun extractChannelSharedMedia(
                     timestamp = msg.timestamp,
                     senderName = sender,
                     fileName = lightboxItem?.fileName ?: if (isVideo) "video.mp4" else "photo.jpg",
-                    monthYear = monthYear
+                    monthYear = monthYear,
+                    thumbBase64 = lightboxItem?.thumbBase64.orEmpty(),
+                    storagePath = lightboxItem?.storagePath.orEmpty(),
+                    sizeBytes = lightboxItem?.sizeBytes ?: 0L,
+                    durationMs = lightboxItem?.durationMs ?: 0L
                 )
             )
         }
@@ -452,7 +461,11 @@ fun ChannelMediaGallerySection(
                 fileName = item.fileName,
                 isMe = false,
                 isVideo = item.isVideo,
-                videoDuration = item.videoDuration
+                videoDuration = item.videoDuration,
+                sizeBytes = item.sizeBytes,
+                durationMs = item.durationMs,
+                thumbBase64 = item.thumbBase64,
+                storagePath = item.storagePath
             )
         }
     }
@@ -592,13 +605,17 @@ fun ChannelMediaGallerySection(
                                                     selectedLightboxIndex = overallIdx
                                                 }
                                         ) {
-                                            AsyncImage(
-                                                model = ImageRequest.Builder(LocalContext.current)
-                                                    .data(media.url)
-                                                    .crossfade(true)
-                                                    .build(),
-                                                contentDescription = media.caption.ifBlank { "Медиа" },
-                                                contentScale = ContentScale.Crop,
+                                            MediaThumbnailImage(
+                                                item = LightboxMediaItem(
+                                                    messageId = media.messageId,
+                                                    imageUrl = media.url,
+                                                    caption = media.caption,
+                                                    fileName = media.fileName,
+                                                    isVideo = media.isVideo,
+                                                    videoDuration = media.videoDuration,
+                                                    thumbBase64 = media.thumbBase64,
+                                                    storagePath = media.storagePath
+                                                ),
                                                 modifier = Modifier.fillMaxSize()
                                             )
 
@@ -702,7 +719,11 @@ fun ChannelDedicatedGalleryDialog(
                 fileName = item.fileName,
                 isMe = false,
                 isVideo = item.isVideo,
-                videoDuration = item.videoDuration
+                videoDuration = item.videoDuration,
+                sizeBytes = item.sizeBytes,
+                durationMs = item.durationMs,
+                thumbBase64 = item.thumbBase64,
+                storagePath = item.storagePath
             )
         }
     }
@@ -934,13 +955,17 @@ fun ChannelDedicatedGalleryDialog(
                                                             selectedLightboxIndex = overallIndex
                                                         }
                                                 ) {
-                                                    AsyncImage(
-                                                        model = ImageRequest.Builder(LocalContext.current)
-                                                            .data(media.url)
-                                                            .crossfade(true)
-                                                            .build(),
-                                                        contentDescription = media.caption,
-                                                        contentScale = ContentScale.Crop,
+                                                    MediaThumbnailImage(
+                                                        item = LightboxMediaItem(
+                                                            messageId = media.messageId,
+                                                            imageUrl = media.url,
+                                                            caption = media.caption,
+                                                            fileName = media.fileName,
+                                                            isVideo = media.isVideo,
+                                                            videoDuration = media.videoDuration,
+                                                            thumbBase64 = media.thumbBase64,
+                                                            storagePath = media.storagePath
+                                                        ),
                                                         modifier = Modifier.fillMaxSize()
                                                     )
 

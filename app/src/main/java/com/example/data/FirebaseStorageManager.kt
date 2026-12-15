@@ -179,6 +179,10 @@ object FirebaseStorageManager {
         uploadResult
     }
 
+    fun setExternalUploadState(state: UploadProgressState) {
+        _currentUploadState.value = state
+    }
+
     /**
      * Reset upload state back to Idle
      */

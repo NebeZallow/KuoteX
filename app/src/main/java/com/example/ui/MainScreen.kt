@@ -772,6 +772,39 @@ fun MainAppNavigation(
                     }
                 }
 
+                // Draggable Floating Video PiP Overlay + PiP-expanded fullscreen player
+                val activeVideoPip by com.example.ui.components.VideoPipController.session.collectAsStateWithLifecycle()
+                com.example.ui.components.FloatingVideoPipOverlay(
+                    modifier = Modifier.zIndex(68f)
+                )
+                activeVideoPip?.takeIf { it.isExpandedFromPip }?.let { expandedPip ->
+                    com.example.ui.components.LightboxImageViewerDialog(
+                        items = expandedPip.allItems,
+                        initialIndex = expandedPip.itemIndex,
+                        chatTitle = expandedPip.chatTitle,
+                        chats = expandedPip.chats,
+                        savedMessagesChatId = expandedPip.savedMessagesChatId,
+                        channelShareLink = expandedPip.channelShareLink,
+                        initialVideoPositionMs = expandedPip.positionMs,
+                        onDismiss = {
+                            com.example.ui.components.VideoPipController.close()
+                        },
+                        onReply = { item ->
+                            com.example.ui.components.VideoPipController.close()
+                            expandedPip.onReply?.invoke(item)
+                        },
+                        onShowInChat = { item ->
+                            com.example.ui.components.VideoPipController.close()
+                            expandedPip.onShowInChat?.invoke(item)
+                        },
+                        onDelete = { item ->
+                            com.example.ui.components.VideoPipController.close()
+                            expandedPip.onDelete?.invoke(item)
+                        },
+                        onForwardItems = expandedPip.onForwardItems
+                    )
+                }
+
                 // Persistent Mini App Overlay (kept alive when minimized downward)
                 val activeMiniAppSession by viewModel.activeMiniAppSession.collectAsStateWithLifecycle()
                 activeMiniAppSession?.let { miniApp ->

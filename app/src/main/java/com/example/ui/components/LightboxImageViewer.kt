@@ -26,11 +26,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +63,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.VolumeMute
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BrokenImage
@@ -71,15 +76,20 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shortcut
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -97,6 +107,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -105,9 +117,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -120,6 +135,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -139,9 +155,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import com.example.media.ChatVideoTransferManager
 import com.example.ui.Chat
 import com.example.ui.Message
 import com.example.ui.editor.BatchSendOptions
@@ -154,6 +173,7 @@ import com.example.ui.editor.MediaSourceItem
 import com.example.ui.media.MediaExpressionManager
 import com.example.ui.media.StickerItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -163,6 +183,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.URL
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -182,32 +203,52 @@ data class LightboxMediaItem(
     val isVideo: Boolean = false,
     val videoDuration: String = "",
     val groupId: String = "",
-    val isSpoiler: Boolean = false
+    val isSpoiler: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val thumbBase64: String = "",
+    val storagePath: String = "",
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val initialMuted: Boolean = false
 )
 
 private fun isSyntheticUnreachableStorageUrl(uriStr: String): Boolean {
     return uriStr.contains("neon-messenger.appspot.com", ignoreCase = true)
 }
 
-private fun isExistingLocalFileUri(uriStr: String): Boolean {
+internal fun isExistingLocalFileUri(
+    uriStr: String,
+    fileExistsCheck: (String) -> Boolean = { path ->
+        val f = File(path)
+        f.exists() && f.length() > 0L
+    }
+): Boolean {
     if (uriStr.startsWith("file://")) {
         val path = runCatching { Uri.parse(uriStr).path }.getOrNull().orEmpty()
         if (path.isBlank()) return false
-        val f = File(path)
-        return f.exists() && f.length() > 0L
+        return fileExistsCheck(path)
     }
     if (uriStr.startsWith("/")) {
-        val f = File(uriStr)
-        return f.exists() && f.length() > 0L
+        return fileExistsCheck(uriStr)
     }
     return false
 }
 
 /**
- * Resolves the best displayable image/video URI for a message, prioritizing persisted local files
- * (`localUri`) when present or when `uri` / `mediaPath` is an unreachable synthetic bucket URL.
+ * Resolves the best displayable image/video URI for a message.
+ * - Uses `localUri` ONLY when it actually exists on THIS device (or is `content://` or no remote URL exists),
+ *   so a recipient ("собеседник") never gets stuck on the sender's private `file://` path when a
+ *   Firebase Storage `https://` `uri` or `mediaPath` is present!
  */
-fun resolveBestMediaUri(mediaPath: String?, documentData: String?): String {
+fun resolveBestMediaUri(
+    mediaPath: String?,
+    documentData: String?,
+    localExistsCheck: (String) -> Boolean = { path ->
+        val f = File(path)
+        f.exists() && f.length() > 0L
+    }
+): String {
     var localUri = ""
     var docUri = ""
     if (!documentData.isNullOrBlank()) {
@@ -220,27 +261,26 @@ fun resolveBestMediaUri(mediaPath: String?, documentData: String?): String {
     val rawPath = mediaPath?.trim().orEmpty()
 
     if (localUri.isNotBlank()) {
-        if (isExistingLocalFileUri(localUri) || localUri.startsWith("content://")) {
-            return localUri
-        }
-        val docIsSyntheticOrBlank = docUri.isBlank() || isSyntheticUnreachableStorageUrl(docUri)
-        val rawIsSyntheticOrBlank = rawPath.isBlank() || isSyntheticUnreachableStorageUrl(rawPath)
-        if (docIsSyntheticOrBlank && rawIsSyntheticOrBlank) {
+        if (isExistingLocalFileUri(localUri, localExistsCheck) || localUri.startsWith("content://")) {
             return localUri
         }
     }
 
     if (docUri.isNotBlank() && !isSyntheticUnreachableStorageUrl(docUri)) {
-        if (!docUri.startsWith("file://") || isExistingLocalFileUri(docUri) || localUri.isBlank()) {
+        val isLocalOnlyUri = docUri.startsWith("file://") || docUri.startsWith("/")
+        if (!isLocalOnlyUri || isExistingLocalFileUri(docUri, localExistsCheck)) {
             return docUri
         }
     }
 
     if (rawPath.isNotBlank() && !isSyntheticUnreachableStorageUrl(rawPath)) {
-        return rawPath
+        val isLocalOnlyPath = rawPath.startsWith("file://") || rawPath.startsWith("/")
+        if (!isLocalOnlyPath || isExistingLocalFileUri(rawPath, localExistsCheck)) {
+            return rawPath
+        }
     }
 
-    return localUri.ifBlank { docUri }.ifBlank { rawPath }
+    return docUri.ifBlank { rawPath }.ifBlank { localUri }
 }
 
 fun extractMessageGroupId(message: Message): String? {
@@ -348,6 +388,13 @@ fun extractLightboxMediaItem(
     var videoDuration = ""
     var groupId = ""
     var isSpoiler = false
+    var sizeBytes = 0L
+    var durationMs = 0L
+    var thumbBase64 = ""
+    var storagePath = ""
+    var trimStartMs = 0L
+    var trimEndMs = 0L
+    var initialMuted = false
 
     if (!message.mediaPath.isNullOrBlank()) {
         fileName = message.mediaPath.substringAfterLast("/").substringBefore("?")
@@ -364,6 +411,11 @@ fun extractLightboxMediaItem(
             val mime = json.optString("mimeType", "").lowercase()
             groupId = json.optString("groupId", "")
             isSpoiler = json.optBoolean("isSpoiler", false)
+            sizeBytes = json.optLong("size", 0L).coerceAtLeast(0L)
+            durationMs = json.optLong("durationMs", 0L).coerceAtLeast(0L)
+            thumbBase64 = json.optString("thumbBase64", "")
+            storagePath = json.optString("storagePath", "")
+            initialMuted = json.optBoolean("videoMuted", false)
             if (name.isNotBlank()) {
                 fileName = name
             }
@@ -372,21 +424,30 @@ fun extractLightboxMediaItem(
             ) {
                 isVideo = true
             }
-            val trimStart = json.optLong("trimStartMs", 0L)
-            val trimEnd = json.optLong("trimEndMs", 0L)
+            trimStartMs = json.optLong("trimStartMs", 0L).coerceAtLeast(0L)
+            trimEndMs = json.optLong("trimEndMs", 0L).coerceAtLeast(0L)
             if (isVideo) {
-                val durMs = (trimEnd - trimStart).takeIf { it > 0L } ?: 8000L
-                val totalSec = (durMs / 1000L).coerceAtLeast(1L)
-                videoDuration = String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
+                val explicitDur = json.optString("duration", "").trim()
+                val effectiveMs = when {
+                    trimEndMs > trimStartMs -> (trimEndMs - trimStartMs)
+                    durationMs > 0L -> durationMs
+                    else -> 0L
+                }
+                if (durationMs <= 0L && effectiveMs > 0L) {
+                    durationMs = effectiveMs
+                }
+                videoDuration = explicitDur.ifBlank {
+                    ChatVideoTransferManager.formatDurationMs(effectiveMs)
+                }
             }
         } catch (_: Exception) {}
     }
 
-    if (isVideo && videoDuration.isBlank()) {
-        videoDuration = "0:08"
+    if (isVideo && videoDuration.isBlank() && durationMs > 0L) {
+        videoDuration = ChatVideoTransferManager.formatDurationMs(durationMs)
     }
 
-    if (url.isBlank()) {
+    if (url.isBlank() && storagePath.isBlank()) {
         val textTrimmed = message.text.trim()
         url = if (textTrimmed.startsWith("http://") || textTrimmed.startsWith("https://")) {
             textTrimmed
@@ -412,7 +473,14 @@ fun extractLightboxMediaItem(
         isVideo = isVideo,
         videoDuration = videoDuration,
         groupId = groupId,
-        isSpoiler = isSpoiler
+        isSpoiler = isSpoiler,
+        sizeBytes = sizeBytes,
+        durationMs = durationMs,
+        thumbBase64 = thumbBase64,
+        storagePath = storagePath,
+        trimStartMs = trimStartMs,
+        trimEndMs = trimEndMs,
+        initialMuted = initialMuted
     )
 }
 
@@ -425,7 +493,7 @@ fun extractLightboxMediaItem(
  * - Quick Edit mode (Brush button): "✨ Вырезать объект" sticker cutout + [Crop | Brush | Tune] + purple ✓
  * - Album Forward choice ("1 медиафайл" vs "Все N медиа") & dark target picker sheet
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, UnstableApi::class)
 @Composable
 fun LightboxImageViewerDialog(
     items: List<LightboxMediaItem>,
@@ -434,6 +502,7 @@ fun LightboxImageViewerDialog(
     chats: List<Chat> = emptyList(),
     savedMessagesChatId: String = "",
     channelShareLink: String = "",
+    initialVideoPositionMs: Long = 0L,
     onDismiss: () -> Unit,
     onReply: ((LightboxMediaItem) -> Unit)? = null,
     onShowInChat: ((LightboxMediaItem) -> Unit)? = null,
@@ -464,6 +533,24 @@ fun LightboxImageViewerDialog(
     var showTopOverflowMenu by remember { mutableStateOf(false) }
     var showSharedMediaSheet by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    // Video player HUD state (synchronized with active TelegramVideoLightboxPage)
+    var videoIsPlaying by remember(currentItem.messageId) { mutableStateOf(true) }
+    var videoPositionMs by remember(currentItem.messageId) {
+        mutableLongStateOf(if (pagerState.currentPage == safeInitialIndex) initialVideoPositionMs else 0L)
+    }
+    var videoDurationMs by remember(currentItem.messageId) {
+        mutableLongStateOf(currentItem.durationMs.coerceAtLeast(0L))
+    }
+    var videoIsMuted by remember(currentItem.messageId) { mutableStateOf(currentItem.initialMuted) }
+    var videoSpeed by remember(currentItem.messageId) { mutableFloatStateOf(1.0f) }
+    var videoResizeMode by remember(currentItem.messageId) {
+        mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+    }
+    var videoSeekRequestMs by remember(currentItem.messageId) { mutableStateOf<Long?>(null) }
+    var videoRetryTrigger by remember(currentItem.messageId) { mutableIntStateOf(0) }
+    var isScrubbingVideo by remember(currentItem.messageId) { mutableStateOf(false) }
+    var scrubPreviewMs by remember(currentItem.messageId) { mutableLongStateOf(0L) }
 
     // Quick Edit Mode ("Brush" in top bar, screenshot 142451)
     var isQuickEditToolbarVisible by remember { mutableStateOf(false) }
@@ -573,32 +660,78 @@ fun LightboxImageViewerDialog(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = activeZoomScale <= 1.05f && !isQuickEditToolbarVisible
+                userScrollEnabled = activeZoomScale <= 1.05f && !isQuickEditToolbarVisible && !isScrubbingVideo
             ) { page ->
                 val mediaItem = items[page]
+                val isCurrent = page == pagerState.currentPage
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ZoomableImagePage(
-                        mediaItem = mediaItem,
-                        isCurrentPage = (page == pagerState.currentPage),
-                        onToggleControls = {
-                            if (!isQuickEditToolbarVisible) {
-                                areControlsVisible = !areControlsVisible
-                            }
-                        },
-                        onDismiss = safeDismiss,
-                        onZoomScaleChanged = { scale ->
-                            if (page == pagerState.currentPage) {
-                                activeZoomScale = scale
-                            }
-                        }
-                    )
-
-                    // Animated Subject Cutout Marquee Overlay (screenshot 142451)
-                    if (page == pagerState.currentPage && (isCuttingOutSubject || isQuickEditToolbarVisible)) {
-                        SubjectCutoutGuideOverlay(
-                            isScanning = isCuttingOutSubject,
-                            modifier = Modifier.fillMaxSize()
+                    if (mediaItem.isVideo) {
+                        TelegramVideoLightboxPage(
+                            mediaItem = mediaItem,
+                            isCurrentPage = isCurrent,
+                            controlsVisible = areControlsVisible,
+                            externalIsPlaying = if (isCurrent) videoIsPlaying else false,
+                            isMuted = if (isCurrent) videoIsMuted else mediaItem.initialMuted,
+                            playbackSpeed = if (isCurrent) videoSpeed else 1.0f,
+                            resizeMode = if (isCurrent) videoResizeMode else AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                            initialPositionMs = if (page == safeInitialIndex) initialVideoPositionMs else 0L,
+                            seekRequestMs = if (isCurrent) videoSeekRequestMs else null,
+                            retryTrigger = if (isCurrent) videoRetryTrigger else 0,
+                            onSeekHandled = {
+                                if (isCurrent) videoSeekRequestMs = null
+                            },
+                            onToggleControls = { areControlsVisible = !areControlsVisible },
+                            onTogglePlayPause = {
+                                if (isCurrent) videoIsPlaying = !videoIsPlaying
+                            },
+                            onSeekRelative = { deltaMs ->
+                                if (isCurrent) {
+                                    val maxDur = videoDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                    val nextPos = (videoPositionMs + deltaMs).coerceIn(0L, maxDur)
+                                    videoPositionMs = nextPos
+                                    videoSeekRequestMs = nextPos
+                                }
+                            },
+                            onPlayerStateChanged = { playing, pos, dur ->
+                                if (isCurrent) {
+                                    videoIsPlaying = playing
+                                    if (!isScrubbingVideo) {
+                                        videoPositionMs = pos
+                                    }
+                                    if (dur > 0L) {
+                                        videoDurationMs = dur
+                                    }
+                                }
+                            },
+                            onRetry = {
+                                if (isCurrent) videoRetryTrigger += 1
+                            },
+                            onDismiss = safeDismiss
                         )
+                    } else {
+                        ZoomableImagePage(
+                            mediaItem = mediaItem,
+                            isCurrentPage = isCurrent,
+                            onToggleControls = {
+                                if (!isQuickEditToolbarVisible) {
+                                    areControlsVisible = !areControlsVisible
+                                }
+                            },
+                            onDismiss = safeDismiss,
+                            onZoomScaleChanged = { scale ->
+                                if (isCurrent) {
+                                    activeZoomScale = scale
+                                }
+                            }
+                        )
+
+                        // Animated Subject Cutout Marquee Overlay (screenshot 142451)
+                        if (isCurrent && (isCuttingOutSubject || isQuickEditToolbarVisible)) {
+                            SubjectCutoutGuideOverlay(
+                                isScanning = isCuttingOutSubject,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }
@@ -648,7 +781,7 @@ fun LightboxImageViewerDialog(
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (chatTitle.isNotBlank()) chatTitle else currentItem.senderName.ifBlank { "Фото" },
+                                    text = if (chatTitle.isNotBlank()) chatTitle else currentItem.senderName.ifBlank { if (currentItem.isVideo) "Видео" else "Фото" },
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
@@ -656,11 +789,7 @@ fun LightboxImageViewerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val formattedDate = remember(currentItem.timestamp) {
-                                    if (currentItem.timestamp > 0L) {
-                                        SimpleDateFormat("сегодня в HH:mm", Locale.getDefault()).format(Date(currentItem.timestamp))
-                                    } else {
-                                        "сегодня"
-                                    }
+                                    formatLightboxTimestamp(currentItem.timestamp)
                                 }
                                 Text(
                                     text = formattedDate,
@@ -671,7 +800,7 @@ fun LightboxImageViewerDialog(
                                 )
                             }
 
-                            // 1. Brush icon (Quick Edit Mode / Editor)
+                            // 1. Brush icon (Quick Edit Mode for photos) OR PiP minimize button for video
                             if (!currentItem.isVideo) {
                                 IconButton(
                                     onClick = { isQuickEditToolbarVisible = !isQuickEditToolbarVisible },
@@ -683,6 +812,38 @@ fun LightboxImageViewerDialog(
                                         Icons.Filled.Brush,
                                         contentDescription = "Редактировать фото",
                                         tint = if (isQuickEditToolbarVisible) Color(0xFF9E7BFF) else Color.White
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        VideoPipController.minimizeFromViewer(
+                                            item = currentItem,
+                                            allItems = items,
+                                            itemIndex = pagerState.currentPage,
+                                            chatTitle = chatTitle,
+                                            chats = chats,
+                                            savedMessagesChatId = savedMessagesChatId,
+                                            channelShareLink = channelShareLink,
+                                            positionMs = videoPositionMs,
+                                            durationMs = videoDurationMs,
+                                            isMuted = videoIsMuted,
+                                            playbackSpeed = videoSpeed,
+                                            onReply = onReply,
+                                            onShowInChat = onShowInChat,
+                                            onDelete = onDelete,
+                                            onForwardItems = onForwardItems
+                                        )
+                                        safeDismiss()
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("lightbox_pip_button")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PictureInPictureAlt,
+                                        contentDescription = "Свернуть в мини-плеер",
+                                        tint = Color.White
                                     )
                                 }
                             }
@@ -701,7 +862,7 @@ fun LightboxImageViewerDialog(
                                 )
                             }
 
-                            // 3. 3-Dots Overflow Menu (Screenshot 142441)
+                            // 3. 3-Dots Overflow Menu (Screenshot 142441 / Video Screenshot 7)
                             Box {
                                 IconButton(
                                     onClick = { showTopOverflowMenu = true },
@@ -722,20 +883,69 @@ fun LightboxImageViewerDialog(
                                         onClick = {
                                             showTopOverflowMenu = false
                                             coroutineScope.launch {
-                                                val ok = savePhotoToDeviceGallery(
-                                                    context = context,
-                                                    imageUrl = currentItem.imageUrl,
-                                                    fileName = currentItem.fileName
-                                                )
+                                                val ok = if (currentItem.isVideo) {
+                                                    saveVideoToDeviceGallery(
+                                                        context = context,
+                                                        item = currentItem
+                                                    )
+                                                } else {
+                                                    savePhotoToDeviceGallery(
+                                                        context = context,
+                                                        imageUrl = currentItem.imageUrl,
+                                                        fileName = currentItem.fileName
+                                                    )
+                                                }
                                                 Toast.makeText(
                                                     context,
-                                                    if (ok) "Фото сохранено в галерею" else "Не удалось сохранить фото",
+                                                    when {
+                                                        ok && currentItem.isVideo -> "Видео сохранено в галерею"
+                                                        ok -> "Фото сохранено в галерею"
+                                                        currentItem.isVideo -> "Не удалось сохранить видео"
+                                                        else -> "Не удалось сохранить фото"
+                                                    },
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             }
                                         },
                                         leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = Color.White) }
                                     )
+                                    if (currentItem.isVideo) {
+                                        DropdownMenuItem(
+                                            text = { Text("Открыть в...", color = Color.White) },
+                                            onClick = {
+                                                showTopOverflowMenu = false
+                                                coroutineScope.launch {
+                                                    openVideoExternally(context, currentItem)
+                                                }
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = Color.White) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Свернуть", color = Color.White) },
+                                            onClick = {
+                                                showTopOverflowMenu = false
+                                                VideoPipController.minimizeFromViewer(
+                                                    item = currentItem,
+                                                    allItems = items,
+                                                    itemIndex = pagerState.currentPage,
+                                                    chatTitle = chatTitle,
+                                                    chats = chats,
+                                                    savedMessagesChatId = savedMessagesChatId,
+                                                    channelShareLink = channelShareLink,
+                                                    positionMs = videoPositionMs,
+                                                    durationMs = videoDurationMs,
+                                                    isMuted = videoIsMuted,
+                                                    playbackSpeed = videoSpeed,
+                                                    onReply = onReply,
+                                                    onShowInChat = onShowInChat,
+                                                    onDelete = onDelete,
+                                                    onForwardItems = onForwardItems
+                                                )
+                                                safeDismiss()
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.PictureInPictureAlt, contentDescription = null, tint = Color.White) }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Показать все медиа", color = Color.White) },
                                         onClick = {
@@ -753,14 +963,16 @@ fun LightboxImageViewerDialog(
                                         },
                                         leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, tint = Color.White) }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text("Создать стикер", color = Color.White) },
-                                        onClick = {
-                                            showTopOverflowMenu = false
-                                            triggerCutoutSticker()
-                                        },
-                                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color.White) }
-                                    )
+                                    if (!currentItem.isVideo) {
+                                        DropdownMenuItem(
+                                            text = { Text("Создать стикер", color = Color.White) },
+                                            onClick = {
+                                                showTopOverflowMenu = false
+                                                triggerCutoutSticker()
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color.White) }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Ответить", color = Color.White) },
                                         onClick = {
@@ -775,11 +987,15 @@ fun LightboxImageViewerDialog(
                                         onClick = {
                                             showTopOverflowMenu = false
                                             coroutineScope.launch {
-                                                sharePhotoViaFileProvider(
-                                                    context = context,
-                                                    imageUrl = currentItem.imageUrl,
-                                                    caption = currentItem.caption
-                                                )
+                                                if (currentItem.isVideo) {
+                                                    shareVideoViaFileProvider(context, currentItem)
+                                                } else {
+                                                    sharePhotoViaFileProvider(
+                                                        context = context,
+                                                        imageUrl = currentItem.imageUrl,
+                                                        caption = currentItem.caption
+                                                    )
+                                                }
                                             }
                                         },
                                         leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, tint = Color.White) }
@@ -937,7 +1153,7 @@ fun LightboxImageViewerDialog(
                     }
                 } else {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.62f),
+                        color = Color.Black.copy(alpha = 0.68f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -955,6 +1171,143 @@ fun LightboxImageViewerDialog(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                                 )
+                            }
+
+                            // Telegram Video Player Bottom Scrubber & Playback Controls
+                            if (currentItem.isVideo) {
+                                val effectiveDurationMs = videoDurationMs
+                                    .takeIf { it > 0L }
+                                    ?: currentItem.durationMs.takeIf { it > 0L }
+                                    ?: 0L
+                                val displayedPosMs = if (isScrubbingVideo) scrubPreviewMs else videoPositionMs
+                                val sliderMax = effectiveDurationMs.coerceAtLeast(1L).toFloat()
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp)
+                                ) {
+                                    Slider(
+                                        value = displayedPosMs.coerceIn(0L, sliderMax.toLong()).toFloat(),
+                                        onValueChange = { newVal ->
+                                            isScrubbingVideo = true
+                                            scrubPreviewMs = newVal.toLong()
+                                        },
+                                        onValueChangeFinished = {
+                                            videoPositionMs = scrubPreviewMs
+                                            videoSeekRequestMs = scrubPreviewMs
+                                            isScrubbingVideo = false
+                                        },
+                                        valueRange = 0f..sliderMax,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = Color.White,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("lightbox_video_scrubber")
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    val totalStr = if (effectiveDurationMs > 0L) {
+                                        formatVideoClock(effectiveDurationMs)
+                                    } else {
+                                        currentItem.videoDuration.ifBlank { "00:00" }
+                                    }
+                                    Text(
+                                        text = "${formatVideoClock(displayedPosMs)} / $totalStr",
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { videoIsPlaying = !videoIsPlaying },
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .testTag("lightbox_video_play_pause_bottom")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (videoIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                contentDescription = if (videoIsPlaying) "Пауза" else "Воспроизвести",
+                                                tint = Color.White
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = { videoIsMuted = !videoIsMuted },
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .testTag("lightbox_video_mute_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (videoIsMuted) Icons.AutoMirrored.Filled.VolumeMute else Icons.AutoMirrored.Filled.VolumeUp,
+                                                contentDescription = if (videoIsMuted) "Включить звук" else "Выключить звук",
+                                                tint = if (videoIsMuted) Color(0xFFFF7070) else Color.White
+                                            )
+                                        }
+                                    }
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            onClick = {
+                                                videoSpeed = when (videoSpeed) {
+                                                    1.0f -> 1.5f
+                                                    1.5f -> 2.0f
+                                                    2.0f -> 0.5f
+                                                    else -> 1.0f
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = Color.White.copy(alpha = 0.14f),
+                                            modifier = Modifier.testTag("lightbox_video_speed_button")
+                                        ) {
+                                            val speedLabel = if (videoSpeed == 1.0f) "1x" else "${videoSpeed}x"
+                                            Text(
+                                                text = speedLabel,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+
+                                        Spacer(Modifier.width(6.dp))
+
+                                        IconButton(
+                                            onClick = {
+                                                videoResizeMode = if (videoResizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                                } else {
+                                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .testTag("lightbox_video_aspect_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (videoResizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                                                    Icons.Filled.AspectRatio
+                                                } else {
+                                                    Icons.Filled.FitScreen
+                                                },
+                                                contentDescription = "Масштаб кадра",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             // Bottom Thumbnail Strip (Screenshot 142437)
@@ -975,6 +1328,7 @@ fun LightboxImageViewerDialog(
                                                 .width(if (isActive) 54.dp else 40.dp)
                                                 .height(50.dp)
                                                 .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0xFF1E2430))
                                                 .then(
                                                     if (isActive) {
                                                         Modifier.border(2.dp, Color.White, RoundedCornerShape(6.dp))
@@ -988,14 +1342,8 @@ fun LightboxImageViewerDialog(
                                                     }
                                                 }
                                         ) {
-                                            AsyncImage(
-                                                model = ImageRequest.Builder(context)
-                                                    .data(thumbItem.imageUrl)
-                                                    .crossfade(false)
-                                                    .allowHardware(false)
-                                                    .build(),
-                                                contentDescription = thumbItem.fileName,
-                                                contentScale = ContentScale.Crop,
+                                            MediaThumbnailImage(
+                                                item = thumbItem,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                             if (thumbItem.isVideo) {
@@ -1376,14 +1724,18 @@ fun LightboxImageViewerDialog(
                     shape = RoundedCornerShape(22.dp),
                     title = {
                         Text(
-                            text = "Удалить фотографию",
+                            text = if (currentItem.isVideo) "Удалить видео" else "Удалить фотографию",
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
                     },
                     text = {
                         Text(
-                            text = "Вы точно хотите удалить эту фотографию у всех?",
+                            text = if (currentItem.isVideo) {
+                                "Вы точно хотите удалить это видео у всех?"
+                            } else {
+                                "Вы точно хотите удалить эту фотографию у всех?"
+                            },
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 15.sp
                         )
@@ -1699,6 +2051,312 @@ private fun ZoomableImagePage(
     }
 }
 
+@Composable
+private fun TelegramVideoLightboxPage(
+    mediaItem: LightboxMediaItem,
+    isCurrentPage: Boolean,
+    controlsVisible: Boolean,
+    externalIsPlaying: Boolean,
+    isMuted: Boolean,
+    playbackSpeed: Float,
+    resizeMode: Int,
+    initialPositionMs: Long,
+    seekRequestMs: Long?,
+    retryTrigger: Int,
+    onSeekHandled: () -> Unit,
+    onToggleControls: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekRelative: (Long) -> Unit,
+    onPlayerStateChanged: (isPlaying: Boolean, currentPosMs: Long, durationMs: Long) -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val dismissOffsetY = remember { Animatable(0f) }
+
+    var isBuffering by remember(mediaItem.messageId) { mutableStateOf(true) }
+    var hasError by remember(mediaItem.messageId) { mutableStateOf(false) }
+    var errorMessage by remember(mediaItem.messageId) { mutableStateOf<String?>(null) }
+    var initializedFileUri by remember(mediaItem.messageId) { mutableStateOf<String?>(null) }
+    var seekFeedbackText by remember(mediaItem.messageId) { mutableStateOf<String?>(null) }
+
+    val previewBitmap = remember(mediaItem.messageId, mediaItem.thumbBase64) {
+        ChatVideoTransferManager.decodeThumbnailBitmap(mediaItem.messageId, mediaItem.thumbBase64)
+    }
+
+    // Initialize & cache video in background so seeking, PiP, saving, and offline replay work for recipient
+    LaunchedEffect(mediaItem.messageId, mediaItem.imageUrl, mediaItem.storagePath, retryTrigger) {
+        val existing = ChatVideoTransferManager.findExistingLocalOrCachedFile(
+            context = context,
+            videoUrl = mediaItem.imageUrl,
+            storagePath = mediaItem.storagePath
+        )
+        if (existing != null) {
+            initializedFileUri = Uri.fromFile(existing).toString()
+        } else {
+            val cached = ChatVideoTransferManager.ensureVideoCached(
+                context = context,
+                stateKey = mediaItem.messageId,
+                videoUrl = mediaItem.imageUrl,
+                storagePath = mediaItem.storagePath
+            )
+            if (cached != null) {
+                initializedFileUri = Uri.fromFile(cached).toString()
+            }
+        }
+    }
+
+    LaunchedEffect(seekFeedbackText) {
+        if (seekFeedbackText != null) {
+            delay(650)
+            seekFeedbackText = null
+        }
+    }
+
+    val effectiveVideoSource = initializedFileUri ?: mediaItem.imageUrl
+    val backgroundAlpha = (1f - (abs(dismissOffsetY.value) / 420f).coerceIn(0f, 0.8f))
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = backgroundAlpha }
+            .offset { IntOffset(0, dismissOffsetY.value.roundToInt()) }
+            .pointerInput(mediaItem.messageId) {
+                detectTapGestures(
+                    onTap = { onToggleControls() },
+                    onDoubleTap = { tapOffset ->
+                        val isLeft = tapOffset.x < size.width / 2f
+                        onSeekRelative(if (isLeft) -10_000L else 10_000L)
+                        seekFeedbackText = if (isLeft) "« 10 сек" else "10 сек »"
+                    }
+                )
+            }
+            .pointerInput(mediaItem.messageId) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        coroutineScope.launch {
+                            if (abs(dismissOffsetY.value) > 200f) {
+                                onDismiss()
+                            } else {
+                                dismissOffsetY.animateTo(0f, spring(stiffness = 500f))
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        coroutineScope.launch {
+                            dismissOffsetY.animateTo(0f, spring(stiffness = 500f))
+                        }
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        coroutineScope.launch {
+                            dismissOffsetY.snapTo(dismissOffsetY.value + dragAmount)
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (previewBitmap != null && isBuffering) {
+            Image(
+                bitmap = previewBitmap.asImageBitmap(),
+                contentDescription = mediaItem.caption.ifBlank { "Видео" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        VideoPlayerView(
+            videoUri = effectiveVideoSource,
+            storagePath = mediaItem.storagePath,
+            modifier = Modifier.fillMaxSize(),
+            autoPlay = isCurrentPage,
+            isLooping = true,
+            isMuted = isMuted,
+            showControls = false,
+            isCircular = false,
+            resizeMode = resizeMode,
+            speed = playbackSpeed,
+            trimStartMs = mediaItem.trimStartMs,
+            trimEndMs = mediaItem.trimEndMs,
+            initialPositionMs = initialPositionMs,
+            seekRequestMs = seekRequestMs,
+            externalIsPlaying = externalIsPlaying,
+            retryTrigger = retryTrigger,
+            onSeekHandled = onSeekHandled,
+            onBufferingChanged = { buffering -> isBuffering = buffering },
+            onErrorChanged = { failed, msg ->
+                hasError = failed
+                errorMessage = msg
+            },
+            onPlayerStateChanged = onPlayerStateChanged
+        )
+
+        if (isBuffering && !hasError) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        } else if (hasError) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 24.dp, vertical = 18.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.VideocamOff,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = errorMessage ?: "Не удалось загрузить видео",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                TextButton(onClick = onRetry) {
+                    Text("Повторить", color = Color(0xFF4BA3E3), fontWeight = FontWeight.SemiBold)
+                }
+            }
+        } else if (controlsVisible || !externalIsPlaying) {
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .testTag("lightbox_video_center_play")
+            ) {
+                Icon(
+                    imageVector = if (externalIsPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (externalIsPlaying) "Пауза" else "Воспроизвести",
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+        }
+
+        seekFeedbackText?.let { feedback ->
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                modifier = Modifier
+                    .align(
+                        if (feedback.startsWith("«")) Alignment.CenterStart else Alignment.CenterEnd
+                    )
+                    .padding(horizontal = 28.dp)
+            ) {
+                Text(
+                    text = feedback,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MediaThumbnailImage(
+    item: LightboxMediaItem,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    if (!item.isVideo) {
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(item.imageUrl)
+                .crossfade(false)
+                .allowHardware(false)
+                .build(),
+            contentDescription = item.fileName,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+        return
+    }
+
+    val thumbBitmap by produceState<Bitmap?>(
+        initialValue = ChatVideoTransferManager.decodeThumbnailBitmap(item.messageId, item.thumbBase64),
+        key1 = item.messageId,
+        key2 = item.imageUrl,
+        key3 = item.thumbBase64
+    ) {
+        if (value == null) {
+            value = ChatVideoTransferManager.extractFrameBitmap(
+                context = context,
+                cacheKey = item.messageId,
+                source = item.imageUrl,
+                storagePath = item.storagePath,
+                thumbBase64 = item.thumbBase64
+            )
+        }
+    }
+
+    if (thumbBitmap != null) {
+        Image(
+            bitmap = thumbBitmap!!.asImageBitmap(),
+            contentDescription = item.fileName,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(
+            modifier = modifier.background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF1F2837), Color(0xFF2B384D))
+                )
+            )
+        )
+    }
+}
+
+internal fun formatLightboxTimestamp(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "сегодня"
+    val nowCal = Calendar.getInstance()
+    val msgCal = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMs))
+    val sameDay = nowCal.get(Calendar.YEAR) == msgCal.get(Calendar.YEAR) &&
+        nowCal.get(Calendar.DAY_OF_YEAR) == msgCal.get(Calendar.DAY_OF_YEAR)
+    if (sameDay) {
+        return "сегодня в $timeStr"
+    }
+    val monthsRu = arrayOf(
+        "янв.", "фев.", "мар.", "апр.", "мая", "июн.",
+        "июл.", "авг.", "сен.", "окт.", "ноя.", "дек."
+    )
+    val day = String.format(Locale.US, "%02d", msgCal.get(Calendar.DAY_OF_MONTH))
+    val month = monthsRu[msgCal.get(Calendar.MONTH).coerceIn(0, 11)]
+    return "$day $month в $timeStr"
+}
+
+internal fun formatVideoClock(millis: Long): String {
+    val totalSec = (millis / 1000L).coerceAtLeast(0L)
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+}
+
 private suspend fun openImageInputStream(context: Context, imageUrl: String): InputStream? = withContext(Dispatchers.IO) {
     runCatching {
         when {
@@ -1720,6 +2378,139 @@ private suspend fun openImageInputStream(context: Context, imageUrl: String): In
             }
         }
     }.getOrNull()
+}
+
+private suspend fun resolveLocalVideoFileForExport(
+    context: Context,
+    item: LightboxMediaItem
+): File? = withContext(Dispatchers.IO) {
+    val cached = ChatVideoTransferManager.ensureVideoCached(
+        context = context,
+        stateKey = item.messageId,
+        videoUrl = item.imageUrl,
+        storagePath = item.storagePath
+    )
+    if (cached != null && cached.exists() && cached.length() > 0L) {
+        return@withContext cached
+    }
+    if (item.imageUrl.startsWith("content://")) {
+        val tempDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+        val ext = item.fileName.substringAfterLast(".", "mp4").ifBlank { "mp4" }
+        val tempFile = File(tempDir, "video_${item.messageId}.$ext")
+        runCatching {
+            context.contentResolver.openInputStream(Uri.parse(item.imageUrl))?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+        }
+        if (tempFile.exists() && tempFile.length() > 0L) {
+            return@withContext tempFile
+        }
+    }
+    null
+}
+
+private suspend fun saveVideoToDeviceGallery(
+    context: Context,
+    item: LightboxMediaItem
+): Boolean = withContext(Dispatchers.IO) {
+    val sourceFile = resolveLocalVideoFileForExport(context, item) ?: return@withContext false
+    val cleanBaseName = item.fileName.substringBeforeLast(".").ifBlank { "KuoteX_${System.currentTimeMillis()}" }
+    val exportName = "${cleanBaseName}_${System.currentTimeMillis()}.mp4"
+    val resolver = context.contentResolver
+
+    runCatching {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, exportName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/KuoteX")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@withContext false
+
+        val copied = FileInputStream(sourceFile).use { input ->
+            resolver.openOutputStream(uri)?.use { output ->
+                input.copyTo(output)
+                output.flush()
+                true
+            } ?: false
+        }
+
+        if (!copied) {
+            resolver.delete(uri, null, null)
+            return@withContext false
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val done = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+private suspend fun openVideoExternally(
+    context: Context,
+    item: LightboxMediaItem
+) {
+    val file = resolveLocalVideoFileForExport(context, item)
+    if (file == null) {
+        Toast.makeText(context, "Не удалось подготовить видео", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val contentUri = runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    }.getOrNull()
+    if (contentUri == null) {
+        Toast.makeText(context, "Не удалось открыть видео", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(contentUri, "video/*")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(viewIntent, "Открыть видео в..."))
+    }.onFailure {
+        Toast.makeText(context, "Нет приложения для просмотра видео", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private suspend fun shareVideoViaFileProvider(
+    context: Context,
+    item: LightboxMediaItem
+) {
+    val file = resolveLocalVideoFileForExport(context, item)
+    val contentUri = file?.let {
+        runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.provider", it)
+        }.getOrNull()
+    }
+    val intent = if (contentUri != null) {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "video/*"
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            if (item.caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, item.caption)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, item.caption.ifBlank { item.imageUrl })
+        }
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Поделиться видео"))
+    }.onFailure {
+        Toast.makeText(context, "Не удалось поделиться видео", Toast.LENGTH_SHORT).show()
+    }
 }
 
 private suspend fun savePhotoToDeviceGallery(
@@ -1973,13 +2764,8 @@ private fun SharedMediaGallerySheet(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (linkedItem != null) {
-                                        AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(linkedItem.imageUrl)
-                                                .allowHardware(false)
-                                                .build(),
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
+                                        MediaThumbnailImage(
+                                            item = linkedItem,
                                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))
                                         )
                                     }
@@ -2030,29 +2816,24 @@ private fun SharedMediaGallerySheet(
                                     .background(Color(0xFF222222))
                                     .clickable { onItemClick(item) }
                             ) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(item.imageUrl)
-                                        .allowHardware(false)
-                                        .build(),
-                                    contentDescription = item.caption,
-                                    contentScale = ContentScale.Crop,
+                                MediaThumbnailImage(
+                                    item = item,
                                     modifier = Modifier.fillMaxSize()
                                 )
 
                                 if (item.isVideo) {
                                     Surface(
                                         shape = RoundedCornerShape(4.dp),
-                                        color = Color.Black.copy(alpha = 0.6f),
+                                        color = Color.Black.copy(alpha = 0.65f),
                                         modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                         ) {
                                             Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
                                             Spacer(Modifier.width(2.dp))
-                                            Text(item.videoDuration.ifBlank { "0:08" }, color = Color.White, fontSize = 10.sp)
+                                            Text(item.videoDuration.ifBlank { "Видео" }, color = Color.White, fontSize = 10.sp)
                                         }
                                     }
                                 }
