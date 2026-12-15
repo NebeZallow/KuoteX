@@ -364,6 +364,20 @@
         "releasedAt": { "type": "string", "format": "date-time", "description": "Server release timestamp" }
       },
       "required": ["released"]
+    },
+    "UserFcmToken": {
+      "title": "UserFcmToken",
+      "description": "Device FCM push registration token and per-chat mute snapshot scoped to owner UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID" },
+        "token": { "type": "string", "description": "FCM device registration token" },
+        "platform": { "type": "string", "enum": ["android"], "description": "Client platform" },
+        "enabled": { "type": "boolean", "description": "Whether push notifications are enabled on this device" },
+        "mutedChatIds": { "type": "array", "description": "List of muted chat/bot/group/channel IDs" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "token", "platform", "enabled", "updatedAt"]
     }
   },
   "firestore": {
@@ -446,6 +460,10 @@
     "/app_releases/{releaseId}": {
       "schema": "#/entities/AppFeatureRelease",
       "description": "Global feature release flags (read-only for authenticated users)"
+    },
+    "/users/{userId}/fcm_tokens/{tokenId}": {
+      "schema": "#/entities/UserFcmToken",
+      "description": "Owner-scoped FCM push notification tokens"
     }
   }
 }

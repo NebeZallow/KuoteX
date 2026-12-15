@@ -3,31 +3,26 @@ package com.example.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.app.RemoteInput
-import com.example.data.CryptoManager
-import com.example.data.SecureDatabaseHelper
-import com.example.ui.Message
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 class NotificationActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
         val action = intent.action ?: return
-        val chatId = intent.getStringExtra(NotificationHelper.EXTRA_CHAT_ID) ?: return
+        val chatId = intent.getStringExtra(NotificationHelper.EXTRA_CHAT_ID)?.takeIf { it.isNotBlank() } ?: return
         val notificationId = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_ID, -1)
 
         val pendingResult = goAsync()
+        val appContext = context.applicationContext
+        InAppNotificationManager.init(appContext)
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = SecureDatabaseHelper.getInstance(context).database
-                val currentUserId = db.userDao().getActiveAccount().firstOrNull()?.id ?: return@launch
-
                 when (action) {
                     NotificationHelper.ACTION_REPLY -> {
                         val remoteInput = RemoteInput.getResultsFromIntent(intent)
@@ -35,64 +30,27 @@ class NotificationActionReceiver : BroadcastReceiver() {
                             ?: intent.getStringExtra(NotificationHelper.EXTRA_REPLY_TEXT)
 
                         if (!replyText.isNullOrBlank()) {
-                            val sanitizedReply = com.example.utils.MessageSanitizer.sanitize(replyText)
-                            val encryptedText = CryptoManager.encrypt(sanitizedReply)
-                            val messageId = UUID.randomUUID().toString()
-
-                            val replyMsg = Message(
-                                id = messageId,
+                            InAppNotificationManager.handleQuickReply(
+                                context = appContext,
                                 chatId = chatId,
-                                senderId = currentUserId,
-                                text = encryptedText,
-                                timestamp = System.currentTimeMillis(),
-                                isDelivered = true
-                            )
-                            db.messageDao().insertMessage(replyMsg)
-
-                            val chat = db.chatDao().getChatById(chatId)
-                            if (chat != null) {
-                                db.chatDao().insertChat(
-                                    chat.copy(
-                                        lastMessage = sanitizedReply,
-                                        lastMessageTimestamp = System.currentTimeMillis(),
-                                        lastMessageSenderName = "You",
-                                        unreadCount = 0
-                                    )
-                                )
-                            }
-                            db.messageDao().markAsRead(chatId, currentUserId)
-
-                            // Cancel or update notification
-                            if (notificationId != -1) {
-                                NotificationHelper.cancelNotification(context, notificationId)
-                            }
-                            InAppNotificationManager.dismissIfChatId(chatId)
-
-                            com.example.analytics.FirebaseAnalyticsHelper.logMessageSendSuccess(
-                                messageId = messageId,
-                                chatId = chatId,
-                                durationMs = 30L,
+                                replyText = replyText,
                                 transportType = "quick_reply_notification",
-                                retryCount = 0,
-                                wasCachedOffline = false
+                                notificationId = notificationId
                             )
+                        } else if (notificationId != -1) {
+                            NotificationHelper.cancelNotification(appContext, notificationId)
                         }
                     }
 
                     NotificationHelper.ACTION_MARK_AS_READ -> {
-                        db.messageDao().markAsRead(chatId, currentUserId)
-                        val chat = db.chatDao().getChatById(chatId)
-                        if (chat != null) {
-                            db.chatDao().insertChat(chat.copy(unreadCount = 0))
-                        }
+                        InAppNotificationManager.handleMarkAsRead(appContext, chatId)
                         if (notificationId != -1) {
-                            NotificationHelper.cancelNotification(context, notificationId)
+                            NotificationHelper.cancelNotification(appContext, notificationId)
                         }
-                        InAppNotificationManager.dismissIfChatId(chatId)
                     }
                 }
             } catch (e: Exception) {
-                android.util.Log.e("NotificationReceiver", "Error processing notification action: ${e.message}", e)
+                Log.e("NotificationReceiver", "Error processing notification action: ${e.message}", e)
             } finally {
                 pendingResult.finish()
             }

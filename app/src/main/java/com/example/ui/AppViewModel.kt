@@ -438,9 +438,19 @@ class AppViewModel(
     }
 
     fun toggleChatsMute(chatIds: List<String>, isMuted: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = runCatching { com.example.di.Injector.get().context.applicationContext }.getOrNull()
             chatIds.forEach { chatId ->
                 repository.updateMuteStatus(chatId, isMuted)
+                if (isMuted) {
+                    com.example.notifications.InAppNotificationManager.dismissIfChatId(chatId)
+                    if (appCtx != null) {
+                        com.example.notifications.NotificationHelper.cancelChatNotifications(appCtx, chatId)
+                    }
+                }
+            }
+            if (appCtx != null) {
+                com.example.notifications.FcmTokenManager.syncMutedChatsToFirestore(appCtx)
             }
         }
     }
@@ -690,6 +700,51 @@ class AppViewModel(
     val totalCachedMessagesCount: StateFlow<Int> = repository.observeTotalCachedMessageCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val fcmNotificationsEnabled: StateFlow<Boolean> = userPrefs.notificationsEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val notificationSoundsEnabled: StateFlow<Boolean> = userPrefs.notificationSoundsEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val mentionsHighPriorityEnabled: StateFlow<Boolean> = userPrefs.mentionsHighPriorityEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val inAppBubblesEnabled: StateFlow<Boolean> = userPrefs.inAppBubblesEnabled
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    fun setFcmNotificationsEnabled(enabled: Boolean, context: android.content.Context? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = context?.applicationContext
+                ?: runCatching { com.example.di.Injector.get().context.applicationContext }.getOrNull()
+            if (ctx != null) {
+                com.example.notifications.FcmTokenManager.setNotificationsEnabled(ctx, enabled)
+            } else {
+                userPrefs.saveNotificationsEnabled(enabled)
+            }
+        }
+    }
+
+    fun setNotificationSoundsEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            userPrefs.saveNotificationSoundsEnabled(enabled)
+        }
+    }
+
+    fun setMentionsHighPriorityEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            userPrefs.saveMentionsHighPriorityEnabled(enabled)
+        }
+    }
+
+    fun setInAppBubblesEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            userPrefs.saveInAppBubblesEnabled(enabled)
+            if (!enabled) {
+                com.example.notifications.InAppNotificationManager.dismissBubble()
+            }
+        }
+    }
+
     private val activeChatId = MutableStateFlow<String?>(null)
 
     fun observeChatLastSyncTime(chatId: String): Flow<Long?> = userPrefs.observeChatLastSyncTime(chatId)
@@ -804,6 +859,17 @@ class AppViewModel(
         viewModelScope.launch {
             activeAccount.collect { acc ->
                 com.example.ui.rating.UserRatingManager.setActiveOwnUserId(acc?.id)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            activeFirebaseUid.collect { uid ->
+                if (!uid.isNullOrBlank()) {
+                    runCatching { com.example.di.Injector.get().context.applicationContext }
+                        .getOrNull()
+                        ?.let { appCtx ->
+                            com.example.notifications.FcmTokenManager.fetchAndSyncToken(appCtx)
+                        }
+                }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2697,6 +2763,13 @@ class AppViewModel(
         repository.currentActiveChatId = chatId
         com.example.notifications.InAppNotificationManager.setActiveChatId(chatId)
         activeChatId.value = chatId
+        if (!chatId.isNullOrBlank()) {
+            runCatching { com.example.di.Injector.get().context.applicationContext }
+                .getOrNull()
+                ?.let { appCtx ->
+                    com.example.notifications.NotificationHelper.cancelChatNotifications(appCtx, chatId)
+                }
+        }
     }
 
     fun markMessagesAsRead(chatId: String, myUserId: String) {
@@ -3438,8 +3511,18 @@ class AppViewModel(
     }
 
     fun toggleMute(chatId: String, isMuted: Boolean) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             repository.updateMuteStatus(chatId, isMuted)
+            val appCtx = runCatching { com.example.di.Injector.get().context.applicationContext }.getOrNull()
+            if (isMuted) {
+                com.example.notifications.InAppNotificationManager.dismissIfChatId(chatId)
+                if (appCtx != null) {
+                    com.example.notifications.NotificationHelper.cancelChatNotifications(appCtx, chatId)
+                }
+            }
+            if (appCtx != null) {
+                com.example.notifications.FcmTokenManager.syncMutedChatsToFirestore(appCtx)
+            }
         }
     }
     fun setAutoThemeEnabled(enabled: Boolean) {

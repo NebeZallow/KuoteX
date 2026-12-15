@@ -3,10 +3,13 @@
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 const { onRequest } = require("firebase-functions/v2/https");
+const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { defineJsonSecret } = require("firebase-functions/params");
 const { createPhoneChange, PhoneError } = require("./phone-change");
 const { createDelivery } = require("./delivery");
+const { createMessagePushHandler } = require("./push");
 
 const app = initializeApp();
 const config = defineJsonSecret("KUOTEX_PHONE");
@@ -51,3 +54,15 @@ exports.phoneChange = onRequest({
   timeoutSeconds: 45,
   invoker: "public"
 }, handle);
+
+const pushHandler = createMessagePushHandler({
+  db: getFirestore(app, database),
+  messaging: getMessaging(app)
+});
+
+exports.sendMessagePush = onDocumentCreated({
+  document: "chats/{chatId}/messages/{messageId}",
+  database,
+  region: "europe-west1",
+  maxInstances: 10
+}, pushHandler);

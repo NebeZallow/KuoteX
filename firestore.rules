@@ -466,6 +466,23 @@ service cloud.firestore {
              (!('activatedAt' in data) || (data.activatedAt is timestamp && data.activatedAt <= request.time));
     }
 
+    function isValidFcmToken(data) {
+      return data.keys().hasAll([
+               'userId', 'token', 'platform', 'enabled', 'mutedChatIds', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'token', 'platform', 'enabled', 'mutedChatIds', 'updatedAt'
+             ]) &&
+             isBoundedString(data.userId, 1, 128) &&
+             isBoundedString(data.token, 1, 1024) &&
+             data.platform == 'android' &&
+             data.enabled is bool &&
+             data.mutedChatIds is list &&
+             data.mutedChatIds.size() <= 200 &&
+             (data.mutedChatIds.size() == 0 || data.mutedChatIds[0] is string) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- Collection Rules ---
 
     // Search exposes only the public fields, never the private /users document.
@@ -574,6 +591,18 @@ service cloud.firestore {
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(botId);
+      }
+
+      // User FCM Registration Tokens (/users/{userId}/fcm_tokens/{tokenId})
+      match /fcm_tokens/{tokenId} {
+        allow get, list: if isOwner(userId);
+
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(tokenId) &&
+                                 isValidFcmToken(incoming()) &&
+                                 incoming().userId == request.auth.uid;
+
+        allow delete: if isOwner(userId) && isValidId(tokenId);
       }
     }
 

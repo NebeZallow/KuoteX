@@ -288,7 +288,7 @@ fun ProfileScreen(
     var selectedCollectibleDetail by remember { mutableStateOf<CollectibleGift?>(null) }
     var showRatingSheet by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
+    val isMuted = chat.isMuted
     var isContactAdded by remember { mutableStateOf(false) }
 
     // Tab state (0: Подарки, 1: Медиа, 2: Ссылки)
@@ -703,7 +703,15 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("profile_action_mute"),
-                                onClick = { isMuted = !isMuted }
+                                onClick = {
+                                    val nextMuted = !isMuted
+                                    viewModel.toggleMute(chatId, nextMuted)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        if (nextMuted) "Уведомления выключены" else "Уведомления включены",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             )
                             val profileCallManager: com.example.webrtc.CallManager = org.koin.compose.koinInject()
                             TelegramProfileButton(

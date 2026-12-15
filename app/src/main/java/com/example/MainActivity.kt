@@ -93,31 +93,7 @@ class MainActivity : ComponentActivity() {
 
     private fun fetchFCMToken() {
         lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                if (com.google.firebase.FirebaseApp.getApps(applicationContext).isEmpty()) {
-                    return@launch
-                }
-                val messaging = FirebaseMessaging.getInstance()
-                messaging.isAutoInitEnabled = false
-                messaging.token.addOnCompleteListener { task ->
-                    if (!task.isSuccessful) {
-                        val ex = task.exception
-                        val errorMsg = ex?.message ?: "Unknown error"
-                        if (errorMsg.contains("TOO_MANY_REGISTRATIONS", ignoreCase = true)) {
-                            Log.w("FCM", "FCM: Too many app registrations on device/emulator, skipping push token sync: $errorMsg")
-                        } else if (errorMsg.contains("SERVICE_NOT_AVAILABLE", ignoreCase = true)) {
-                            Log.w("FCM", "FCM: Google Play Services unavailable for push tokens: $errorMsg")
-                        } else {
-                            Log.w("FCM", "FCM token retrieval notice: $errorMsg")
-                        }
-                        return@addOnCompleteListener
-                    }
-                    val token = task.result
-                    Log.d("FCM", "FCM Token acquired successfully: $token")
-                }
-            } catch (e: Throwable) {
-                Log.w("FCM", "Safe FCM token retrieval catch: ${e.message}")
-            }
+            com.example.notifications.FcmTokenManager.fetchAndSyncToken(applicationContext)
         }
     }
 
@@ -329,7 +305,10 @@ class MainActivity : ComponentActivity() {
                 val isInitiallyOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
                 withContext(Dispatchers.Main) {
-                    pendingChatId?.let { viewModel.setPendingOpenChatId(it) }
+                    pendingChatId?.let {
+                        com.example.notifications.NotificationHelper.cancelChatNotifications(appCtx, it)
+                        viewModel.setPendingOpenChatId(it)
+                    }
                     pendingStreamHostId?.let { viewModel.setPendingOpenStreamHostId(it) }
                     viewModel.setConnectionStatus(if (isInitiallyOnline) ConnectionStatus.ONLINE else ConnectionStatus.OFFLINE)
                 }
@@ -403,6 +382,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         intent.getStringExtra("OPEN_CHAT_ID")?.let { chatId ->
             try {
+                com.example.notifications.NotificationHelper.cancelChatNotifications(applicationContext, chatId)
                 viewModel.setPendingOpenChatId(chatId)
             } catch (e: Exception) {
                 // Handled safely

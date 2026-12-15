@@ -27,8 +27,23 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         val LAST_MESSAGE_CACHE_SYNC_TIME = longPreferencesKey("last_message_cache_sync_time")
         val CHAT_SYNC_TIMESTAMPS_JSON = stringPreferencesKey("chat_sync_timestamps_json")
 
+        // Notification & FCM preferences
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val NOTIFICATION_SOUNDS_ENABLED = booleanPreferencesKey("notification_sounds_enabled")
+        val MENTIONS_HIGH_PRIORITY = booleanPreferencesKey("mentions_high_priority")
+        val IN_APP_BUBBLES_ENABLED = booleanPreferencesKey("in_app_bubbles_enabled")
+        val FCM_REGISTRATION_TOKEN = stringPreferencesKey("fcm_registration_token")
+
         const val DEFAULT_MAX_CACHED_MESSAGES_PER_CHAT = 500
     }
+
+    data class NotificationPreferences(
+        val notificationsEnabled: Boolean = true,
+        val soundsEnabled: Boolean = true,
+        val mentionsHighPriority: Boolean = true,
+        val inAppBubblesEnabled: Boolean = true,
+        val fcmToken: String? = null
+    )
 
     val appTheme: Flow<String?> = dataStore.data.map { prefs -> prefs[APP_THEME] }
     val isDarkTheme: Flow<Boolean> = dataStore.data.map { prefs -> prefs[IS_DARK_THEME] ?: true }
@@ -37,6 +52,36 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     val activeAccountId: Flow<String?> = dataStore.data.map { prefs -> prefs[ACTIVE_ACCOUNT_ID] }
     val lastSyncTime: Flow<Long> = dataStore.data.map { prefs -> prefs[LAST_SYNC_TIME] ?: 0L }
     val batterySaverEnabled: Flow<Boolean> = dataStore.data.map { prefs -> prefs[BATTERY_SAVER] ?: false }
+
+    val notificationsEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[NOTIFICATIONS_ENABLED] ?: true
+    }
+
+    val notificationSoundsEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[NOTIFICATION_SOUNDS_ENABLED] ?: true
+    }
+
+    val mentionsHighPriorityEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[MENTIONS_HIGH_PRIORITY] ?: true
+    }
+
+    val inAppBubblesEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[IN_APP_BUBBLES_ENABLED] ?: true
+    }
+
+    val fcmRegistrationToken: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[FCM_REGISTRATION_TOKEN]
+    }
+
+    val notificationPreferences: Flow<NotificationPreferences> = dataStore.data.map { prefs ->
+        NotificationPreferences(
+            notificationsEnabled = prefs[NOTIFICATIONS_ENABLED] ?: true,
+            soundsEnabled = prefs[NOTIFICATION_SOUNDS_ENABLED] ?: true,
+            mentionsHighPriority = prefs[MENTIONS_HIGH_PRIORITY] ?: true,
+            inAppBubblesEnabled = prefs[IN_APP_BUBBLES_ENABLED] ?: true,
+            fcmToken = prefs[FCM_REGISTRATION_TOKEN]
+        )
+    }
 
     val offlineMessageCacheEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
         prefs[OFFLINE_MESSAGE_CACHE_ENABLED] ?: true
@@ -88,6 +133,29 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     
     suspend fun saveBatterySaverEnabled(enabled: Boolean) {
         dataStore.edit { prefs -> prefs[BATTERY_SAVER] = enabled }
+    }
+
+    suspend fun saveNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun saveNotificationSoundsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[NOTIFICATION_SOUNDS_ENABLED] = enabled }
+    }
+
+    suspend fun saveMentionsHighPriorityEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[MENTIONS_HIGH_PRIORITY] = enabled }
+    }
+
+    suspend fun saveInAppBubblesEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[IN_APP_BUBBLES_ENABLED] = enabled }
+    }
+
+    suspend fun saveFcmRegistrationToken(token: String?) {
+        dataStore.edit { prefs ->
+            if (token.isNullOrBlank()) prefs.remove(FCM_REGISTRATION_TOKEN)
+            else prefs[FCM_REGISTRATION_TOKEN] = token
+        }
     }
 
     suspend fun saveOfflineMessageCacheEnabled(enabled: Boolean) {

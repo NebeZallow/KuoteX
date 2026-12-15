@@ -369,33 +369,35 @@ fun TelegramBubbleNotificationOverlay(
                                 )
                             }
 
-                            // "Ответить" Button
-                            Button(
-                                onClick = {
-                                    isReplying = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (bubble.isMention) Color(0xFFFFB300) else MaterialTheme.colorScheme.primary,
-                                    contentColor = if (bubble.isMention) Color.Black else MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .height(36.dp)
-                                    .testTag("bubble_reply_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Reply,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Ответить",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            // "Ответить" Button (omitted for broadcast channels)
+                            if (!bubble.isChannel) {
+                                Button(
+                                    onClick = {
+                                        isReplying = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (bubble.isMention) Color(0xFFFFB300) else MaterialTheme.colorScheme.primary,
+                                        contentColor = if (bubble.isMention) Color.Black else MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .weight(0.9f)
+                                        .height(36.dp)
+                                        .testTag("bubble_reply_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Ответить",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     } else {

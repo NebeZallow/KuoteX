@@ -1153,10 +1153,10 @@ fun SettingsGeneralScreen(viewModel: AppViewModel, navController: NavController)
             Column(modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(scrollState)) {
                 Text("Общие уведомления", modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                 
-                var notificationsEnabled by remember { mutableStateOf(true) }
-                var soundsEnabled by remember { mutableStateOf(true) }
-                var mentionsHighPriority by remember { mutableStateOf(true) }
-                var bubblesEnabled by remember { mutableStateOf(true) }
+                val notificationsEnabled by viewModel.fcmNotificationsEnabled.collectAsStateWithLifecycle()
+                val soundsEnabled by viewModel.notificationSoundsEnabled.collectAsStateWithLifecycle()
+                val mentionsHighPriority by viewModel.mentionsHighPriorityEnabled.collectAsStateWithLifecycle()
+                val bubblesEnabled by viewModel.inAppBubblesEnabled.collectAsStateWithLifecycle()
                 
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -1173,7 +1173,27 @@ fun SettingsGeneralScreen(viewModel: AppViewModel, navController: NavController)
                                 Text("Всплывающие уведомления (FCM)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 Text("Получать Push-сообщения в фоне и на заблокированном экране", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Switch(checked = notificationsEnabled, onCheckedChange = { notificationsEnabled = it })
+                            Switch(
+                                checked = notificationsEnabled,
+                                onCheckedChange = { viewModel.setFcmNotificationsEnabled(it, context) }
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Звук и вибрация", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                Text("Звуковое сопровождение и виброотклик уведомлений на шторке", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = soundsEnabled,
+                                onCheckedChange = { viewModel.setNotificationSoundsEnabled(it) }
+                            )
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -1187,7 +1207,10 @@ fun SettingsGeneralScreen(viewModel: AppViewModel, navController: NavController)
                                 Text("Упоминания и ответы (@username)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 Text("Приоритетные уведомления при упоминании в групповых чатах", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Switch(checked = mentionsHighPriority, onCheckedChange = { mentionsHighPriority = it })
+                            Switch(
+                                checked = mentionsHighPriority,
+                                onCheckedChange = { viewModel.setMentionsHighPriorityEnabled(it) }
+                            )
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -1201,7 +1224,10 @@ fun SettingsGeneralScreen(viewModel: AppViewModel, navController: NavController)
                                 Text("Всплывающая FCP система (В приложении)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 Text("Интерактивный плавающий баннер с подсветкой @username, быстрым ответом и отметкой о прочтении", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Switch(checked = bubblesEnabled, onCheckedChange = { bubblesEnabled = it })
+                            Switch(
+                                checked = bubblesEnabled,
+                                onCheckedChange = { viewModel.setInAppBubblesEnabled(it) }
+                            )
                         }
                     }
                 }

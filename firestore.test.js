@@ -1431,5 +1431,81 @@ test("Serverless Waitlist & App Releases: owner-scoped registration, Mini App re
   );
 });
 
+test("FCM tokens: owner CRUD allowed, cross-user access & invalid schemas denied", async () => {
+  const { serverTimestamp } = require("firebase/firestore");
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const tokenDocId = "a".repeat(64);
+  const validTokenDoc = {
+    userId: ALICE_UID,
+    token: "fcm_device_token_abc_1234567890",
+    platform: "android",
+    enabled: true,
+    mutedChatIds: ["chat_group_1", "bot_news"],
+    updatedAt: serverTimestamp(),
+  };
+
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set(validTokenDoc)
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set({
+      ...validTokenDoc,
+      userId: BOB_UID,
+    })
+  );
+
+  // Owner can register and read token
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set(validTokenDoc)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").get()
+  );
+
+  // Cross-user read / delete denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).delete()
+  );
+
+  // Invalid platform / tampered userId / oversized mutedChatIds denied
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set({
+      ...validTokenDoc,
+      platform: "ios",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set({
+      ...validTokenDoc,
+      userId: BOB_UID,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set({
+      ...validTokenDoc,
+      mutedChatIds: Array.from({ length: 201 }, (_, i) => `c_${i}`),
+    })
+  );
+
+  // Owner update (muting / disabling notifications) & delete succeed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set({
+      ...validTokenDoc,
+      enabled: false,
+      mutedChatIds: ["chat_group_1"],
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).delete()
+  );
+});
+
+
 
 

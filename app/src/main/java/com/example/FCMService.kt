@@ -3,25 +3,34 @@ package com.example
 import android.util.Log
 import com.example.data.CryptoManager
 import com.example.data.SecureDatabaseHelper
+import com.example.data.UserPreferencesRepository
+import com.example.data.dataStore
+import com.example.data.safeCurrentFirebaseUser
+import com.example.notifications.FcmTokenManager
 import com.example.notifications.InAppNotificationManager
-import com.example.notifications.NotificationHelper
-import com.example.notifications.TelegramBubbleNotification
+import com.example.ui.Chat
 import com.example.ui.Message
 import com.example.utils.MessageSanitizer
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 class FCMService : FirebaseMessagingService() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.d("FCMService", "FCM Registration Token refreshed: $token")
-        // Token is registered for backend dispatch
+        Log.d("FCMService", "FCM Registration Token refreshed")
+        serviceScope.launch {
+            FcmTokenManager.saveAndSyncToken(applicationContext, token)
+        }
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -36,50 +45,93 @@ class FCMService : FirebaseMessagingService() {
         val rawText = data["text"] ?: data["body"] ?: data["message"] ?: remoteMessage.notification?.body ?: "Новое сообщение"
         val chatTitle = data["chat_title"] ?: data["chatTitle"]
         val avatarUrl = data["avatar_url"] ?: data["sender_avatar"]
-        val isGroup = data["is_group"]?.toBooleanStrictOrNull() ?: false
+        val isGroup = data["is_group"]?.toBooleanStrictOrNull()
+            ?: data["isGroup"]?.toBooleanStrictOrNull()
+            ?: false
+        val isChannel = data["is_channel"]?.toBooleanStrictOrNull()
+            ?: data["isChannel"]?.toBooleanStrictOrNull()
+            ?: false
+        val isBot = data["is_bot"]?.toBooleanStrictOrNull()
+            ?: data["isBot"]?.toBooleanStrictOrNull()
+            ?: rawSenderId.startsWith("bot_", ignoreCase = true)
 
         val sanitizedText = MessageSanitizer.sanitize(rawText)
-
-        // Check if message mentions active user
         val isExplicitMention = data["is_mention"]?.toBooleanStrictOrNull() == true ||
-                data["isMention"]?.toBooleanStrictOrNull() == true
+            data["isMention"]?.toBooleanStrictOrNull() == true
 
-        // Persist message to encrypted Room DB and update UI & Notifications
-        CoroutineScope(Dispatchers.IO).launch {
+        val msgTimestamp = data["timestamp"]?.toLongOrNull() ?: System.currentTimeMillis()
+        val messageId = (data["message_id"] ?: data["messageId"])?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+
+        serviceScope.launch {
             try {
+                InAppNotificationManager.init(applicationContext)
                 val db = SecureDatabaseHelper.getInstance(applicationContext).database
-                val activeAccount = db.userDao().getActiveAccount().firstOrNull() ?: return@launch
-                val myUsername = activeAccount.username.removePrefix("@").takeIf { it.isNotBlank() }?.let { "@$it" }
+                val activeAccount = db.userDao().getActiveAccount().firstOrNull()
+                val firebaseUid = safeCurrentFirebaseUser()?.uid
+
+                // Never notify for own echoed messages
+                if (rawSenderId == activeAccount?.id || (!firebaseUid.isNullOrBlank() && rawSenderId == firebaseUid)) {
+                    return@launch
+                }
+
+                // Skip duplicate delivery for messages already handled by real-time sync
+                if (!InAppNotificationManager.markMessageNotifiedIfNew(rawChatId, messageId, msgTimestamp)) {
+                    return@launch
+                }
+
+                val myUsername = activeAccount?.username
+                    ?.removePrefix("@")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "@$it" }
                 val isMention = isExplicitMention || (myUsername != null && sanitizedText.contains(myUsername, ignoreCase = true))
 
-                // Insert into Room
-                val messageId = data["message_id"] ?: UUID.randomUUID().toString()
+                // Persist message into encrypted Room DB
                 val encryptedText = CryptoManager.encrypt(sanitizedText)
                 val msg = Message(
                     id = messageId,
                     chatId = rawChatId,
                     senderId = rawSenderId,
+                    senderDisplayName = rawSenderName,
+                    senderAvatarUrl = avatarUrl,
                     text = encryptedText,
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = msgTimestamp,
                     isDelivered = true
                 )
                 db.messageDao().insertMessage(msg)
 
-                // Update Chat info
+                // Create or update local Chat entry while preserving mute state
                 val existingChat = db.chatDao().getChatById(rawChatId)
-                if (existingChat != null) {
-                    db.chatDao().insertChat(
-                        existingChat.copy(
-                            lastMessage = sanitizedText,
-                            lastMessageTimestamp = System.currentTimeMillis(),
-                            lastMessageSenderName = rawSenderName,
-                            unreadCount = existingChat.unreadCount + 1
-                        )
+                val updatedChat = if (existingChat != null) {
+                    existingChat.copy(
+                        lastMessage = sanitizedText,
+                        lastMessageTimestamp = maxOf(existingChat.lastMessageTimestamp, msgTimestamp),
+                        lastMessageSenderName = rawSenderName,
+                        unreadCount = existingChat.unreadCount + 1
+                    )
+                } else {
+                    Chat(
+                        id = rawChatId,
+                        title = chatTitle?.takeIf { it.isNotBlank() } ?: rawSenderName,
+                        isChannel = isChannel,
+                        isGroup = isGroup,
+                        isBot = isBot,
+                        lastMessage = sanitizedText,
+                        lastMessageTimestamp = msgTimestamp,
+                        lastMessageSenderName = rawSenderName,
+                        unreadCount = 1,
+                        isMuted = false
                     )
                 }
+                db.chatDao().insertChat(updatedChat)
 
-                // Unified Divided Notification Dispatcher:
-                // Routes to in-app FCP floating bubble if app is active, or to Android Notification Shade if background/minimized
+                val prefs = runCatching {
+                    UserPreferencesRepository(applicationContext.dataStore).notificationPreferences.first()
+                }.getOrDefault(UserPreferencesRepository.NotificationPreferences())
+
+                if (!prefs.notificationsEnabled || updatedChat.isMuted) {
+                    return@launch
+                }
+
                 InAppNotificationManager.dispatchIncomingNotification(
                     context = applicationContext,
                     chatId = rawChatId,
@@ -87,11 +139,14 @@ class FCMService : FirebaseMessagingService() {
                     senderName = rawSenderName,
                     text = sanitizedText,
                     isMention = isMention,
-                    chatTitle = chatTitle ?: existingChat?.title,
+                    chatTitle = chatTitle ?: updatedChat.title,
                     senderAvatarUrl = avatarUrl,
-                    isGroup = isGroup,
-                    isChannel = data["is_channel"]?.toBooleanStrictOrNull() ?: false,
-                    mentionedUsername = if (isMention) myUsername else null
+                    isGroup = updatedChat.isGroup,
+                    isChannel = updatedChat.isChannel,
+                    isBot = updatedChat.isBot,
+                    mentionedUsername = if (isMention) myUsername else null,
+                    messageId = messageId,
+                    timestamp = msgTimestamp
                 )
 
                 com.example.analytics.FirebaseAnalyticsHelper.logMessageSendSuccess(

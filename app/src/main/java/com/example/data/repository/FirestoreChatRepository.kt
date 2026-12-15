@@ -480,14 +480,21 @@ class FirestoreChatRepositoryImpl(
         try {
             // Room orders chats by lastMessageTimestamp. Ordering this query would
             // require a composite index and omit chats without a first message.
+            var isInitialSnapshot = true
             db.collection(CHATS_COLLECTION)
                 .whereArrayContains("participants", userId)
                 .snapshots()
                 .collect { snapshot ->
                     for (change in snapshot.documentChanges) {
                         if (change.type == DocumentChange.Type.REMOVED) continue
-                        cacheChat(change.document.id, change.document.data, userId)
+                        cacheChat(
+                            chatId = change.document.id,
+                            fields = change.document.data,
+                            userId = userId,
+                            notifyOnNewMessage = !isInitialSnapshot && !change.document.metadata.hasPendingWrites()
+                        )
                     }
+                    isInitialSnapshot = false
                 }
         } catch (e: CancellationException) {
             throw e
@@ -496,10 +503,45 @@ class FirestoreChatRepositoryImpl(
         }
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    internal suspend fun cacheChat(chatId: String, fields: Map<String, Any>, userId: String): Chat? {
+    internal suspend fun cacheChat(
+        chatId: String,
+        fields: Map<String, Any>,
+        userId: String,
+        notifyOnNewMessage: Boolean = false
+    ): Chat? {
         val existing = chatDao.getChatById(chatId)
         val chat = firestoreChat(chatId, fields, userId, existing) ?: return null
         if (chat != existing) chatDao.insertChat(chat)
+
+        if (notifyOnNewMessage && !chat.isMuted) {
+            val senderId = fields["lastSenderId"] as? String
+            val previousTimestamp = existing?.lastMessageTimestamp ?: 0L
+            val previousUnread = existing?.unreadCount ?: 0
+            val isNewIncoming = !senderId.isNullOrBlank() &&
+                senderId != userId &&
+                chat.lastMessage.isNotBlank() &&
+                chat.lastMessageTimestamp > previousTimestamp &&
+                chat.unreadCount > previousUnread
+            if (isNewIncoming) {
+                val names = fields["participantNames"] as? Map<*, *>
+                val senderName = (names?.get(senderId) as? String)?.takeIf { it.isNotBlank() }
+                    ?: chat.lastMessageSenderName?.takeIf { it.isNotBlank() }
+                    ?: chat.title
+                com.example.notifications.InAppNotificationManager.notifyIncomingMessageIfEligible(
+                    chatId = chatId,
+                    senderId = senderId!!,
+                    senderName = senderName,
+                    text = chat.lastMessage,
+                    timestamp = chat.lastMessageTimestamp,
+                    chatTitle = chat.title,
+                    senderAvatarUrl = null,
+                    isGroup = chat.isGroup,
+                    isChannel = chat.isChannel,
+                    isBot = chat.isBot || senderId.startsWith("bot_", ignoreCase = true)
+                )
+            }
+        }
+
         return chat
     }
 

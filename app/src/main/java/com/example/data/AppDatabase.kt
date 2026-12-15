@@ -701,8 +701,38 @@ class MessengerRepository(
     suspend fun insertMessageAndUpdateChat(message: Message, plainText: String, senderName: String? = null) {
         insertMessage(message)
         val chat = chatDao.getChatById(message.chatId)
+        val isIncomingBotMessage = message.senderId.startsWith("bot_", ignoreCase = true)
+        val isUserViewingChat = com.example.notifications.InAppNotificationManager.isAppInForeground.value &&
+            com.example.notifications.InAppNotificationManager.currentActiveChatId.value == message.chatId
+        val nextUnread = if (chat != null) {
+            if (isIncomingBotMessage && !isUserViewingChat) chat.unreadCount + 1 else chat.unreadCount
+        } else {
+            0
+        }
         if (chat != null) {
-            chatDao.insertChat(chat.copy(lastMessage = plainText, lastMessageTimestamp = message.timestamp, lastMessageSenderName = senderName))
+            chatDao.insertChat(
+                chat.copy(
+                    lastMessage = plainText,
+                    lastMessageTimestamp = message.timestamp,
+                    lastMessageSenderName = senderName,
+                    unreadCount = nextUnread
+                )
+            )
+            if (isIncomingBotMessage && !chat.isMuted) {
+                com.example.notifications.InAppNotificationManager.notifyIncomingMessageIfEligible(
+                    chatId = chat.id,
+                    senderId = message.senderId,
+                    senderName = senderName?.takeIf { it.isNotBlank() } ?: chat.title,
+                    text = plainText,
+                    messageId = message.id,
+                    timestamp = message.timestamp,
+                    chatTitle = chat.title,
+                    senderAvatarUrl = message.senderAvatarUrl,
+                    isGroup = chat.isGroup,
+                    isChannel = chat.isChannel,
+                    isBot = chat.isBot || isIncomingBotMessage
+                )
+            }
         }
     }
 
