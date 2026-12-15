@@ -316,13 +316,15 @@ fun MainAppNavigation(
     val firebaseUser by remember { com.example.data.safeAuthStateFlow() }
         .collectAsStateWithLifecycle(initialValue = com.example.data.safeCurrentFirebaseUser())
 
-    LaunchedEffect(firebaseUser?.uid) {
-        firebaseUser?.let { viewModel.ensureAccountForFirebaseUser(it, context) }
+    val currentFirebaseUser = firebaseUser?.takeUnless { it.isAnonymous }
+    val session by viewModel.accountSession.collectAsStateWithLifecycle()
+    val blockedAccount by viewModel.blockedAccount.collectAsStateWithLifecycle()
+    LaunchedEffect(currentFirebaseUser?.uid) {
+        viewModel.ensureAccountForFirebaseUser(currentFirebaseUser, context)
     }
 
-    val currentFirebaseUser = firebaseUser
-    // A seeded account or the previous session must not dismiss registration on a new Auth event.
     val isAuthComplete = currentFirebaseUser != null && activeAccount?.id == currentFirebaseUser.uid &&
+        session == com.example.auth.AccountSession.State.Ready(currentFirebaseUser.uid) &&
         requires2FA == null && !isAddingAccount
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
@@ -372,10 +374,38 @@ fun MainAppNavigation(
                     isAddingAccount = isAddingAccount,
                     appViewModel = viewModel,
                     onAuthSuccess = { accountId ->
-                        viewModel.clearAddingAccount()
-                        viewModel.switchAccount(accountId)
+                        if (com.example.data.safeCurrentFirebaseUser()?.uid == accountId) {
+                            viewModel.clearAddingAccount()
+                        }
                     }
                 )
+                // Keep the sign-in coroutine alive until the matching profile is committed.
+                if (currentFirebaseUser != null && requires2FA == null && !isAddingAccount &&
+                    session !is com.example.auth.AccountSession.State.Failed) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Box(contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+                if (blockedAccount != null) {
+                    TelegramModerationBlockedDialog(blockedAccount!!, viewModel::dismissBlockedAccount)
+                } else if (currentFirebaseUser != null &&
+                    session == com.example.auth.AccountSession.State.Failed(currentFirebaseUser.uid)) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text("Не удалось открыть профиль") },
+                        text = { Text("Вход выполнен. Повторите загрузку профиля KuoteX или выберите другой аккаунт.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                viewModel.ensureAccountForFirebaseUser(currentFirebaseUser, context, retry = true)
+                            }) { Text("Повторить") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.logout(context) }) { Text("Выйти") }
+                        }
+                    )
+                }
             } else {
                 key(currentFirebaseUser.uid) {
                 val activeUid = currentFirebaseUser.uid

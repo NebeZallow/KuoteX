@@ -8,14 +8,12 @@ import android.net.Uri
 import android.util.Log
 import android.util.Patterns
 import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.NoCredentialException
 import com.example.analytics.AnalyticsTracker
 import com.example.analytics.FirebaseAnalyticsHelper
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
@@ -31,11 +29,8 @@ import com.google.firebase.auth.UserProfileChangeRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +40,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -107,9 +101,6 @@ object FirebaseAuthManager {
     @Volatile
     private var credentialManagerInstance: CredentialManager? = null
 
-    @Volatile
-    private var activeAutoSignInJob: Job? = null
-
     private val _currentUser = MutableStateFlow<FirebaseUserInfo?>(null)
     val currentUser: StateFlow<FirebaseUserInfo?> = _currentUser.asStateFlow()
 
@@ -145,7 +136,7 @@ object FirebaseAuthManager {
             }
             ready
         } catch (e: Exception) {
-            Log.w(TAG, "FirebaseApp.initializeApp failed: ${e.message}")
+            Log.w(TAG, "FirebaseApp initialization failed")
             false
         }
     }
@@ -181,7 +172,7 @@ object FirebaseAuthManager {
                             val info = mapFirebaseUser(user)
                             _currentUser.value = info
                             _authState.value = AuthState.Authenticated(info)
-                            Log.d(TAG, "FirebaseAuth state changed: Authenticated (${info.email ?: info.uid})")
+                            Log.d(TAG, "FirebaseAuth state changed: Authenticated")
                         } else {
                             _currentUser.value = null
                             if (_authState.value !is AuthState.Authenticating && _authState.value !is AuthState.Error) {
@@ -194,7 +185,7 @@ object FirebaseAuthManager {
                     auth.addAuthStateListener(listener)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "FirebaseAuth initialization warning: ${e.message}")
+                Log.w(TAG, "FirebaseAuth initialization failed")
             }
         }
     }
@@ -240,174 +231,83 @@ object FirebaseAuthManager {
                 context.getString(resId).takeIf { it.isNotBlank() }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found", e)
+            Log.e(TAG, "Google Sign-In configuration missing: default_web_client_id not found")
             null
         }
     }
 
-    /**
-     * Silent auto-sign-in attempt on startup using authorized Google accounts only.
-     * Uses a dedicated single-option GetCredentialRequest with GetGoogleIdOption.
-     * Skips silently when another Credential Manager operation is active so it never conflicts.
-     */
+    /** Firebase restores its own session. Only an explicit button tap may open the account picker. */
     suspend fun attemptAutoSignIn(context: Context): AuthResult<FirebaseUserInfo>? {
-        if (!ensureFirebaseInitialized(context)) {
-            return null
-        }
-        val existingUser = getAuth()?.currentUser
-        if (existingUser != null) {
+        if (!ensureFirebaseInitialized(context) || !credentialMutex.tryLock()) return null
+        return try {
+            val existingUser = getAuth()?.currentUser?.takeUnless { it.isAnonymous } ?: return null
             val info = mapFirebaseUser(existingUser)
             _currentUser.value = info
             _authState.value = AuthState.Authenticated(info)
-            return AuthResult.Success(info)
-        }
-
-        val activity = resolveActiveActivity(context) ?: return null
-        val webClientId = resolveWebClientId(context) ?: return null
-        if (!credentialMutex.tryLock()) {
-            Log.d(TAG, "Skipping auto sign-in because another credential flow is already active")
-            return null
-        }
-
-        activeAutoSignInJob = currentCoroutineContext()[Job]
-        _isCredentialFlowActive.value = true
-        return try {
-            val credentialManager = getCredentialManager(activity)
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(true)
-                .setServerClientId(webClientId)
-                .setAutoSelectEnabled(true)
-                .build()
-
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
-                .build()
-
-            val result = withTimeoutOrNull(2_000L) {
-                withContext(Dispatchers.Main.immediate) {
-                    credentialManager.getCredential(activity, request)
-                }
-            } ?: run {
-                Log.d(TAG, "Google Auto Sign-In timed out waiting for CredentialManager")
-                return null
-            }
-
-            withContext(Dispatchers.IO) {
-                completeFirebaseGoogleSignIn(result.credential, method = "google_auto")
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: NoCredentialException) {
-            Log.d(TAG, "No authorized Google credentials available for auto sign-in: ${e.message}")
-            null
-        } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Auto Sign-In cancelled or dismissed: ${e.message}", e)
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "Google Auto Sign-In skipped: ${e.message}")
-            null
+            AuthResult.Success(info)
         } finally {
-            activeAutoSignInJob = null
+            credentialMutex.unlock()
+        }
+    }
+
+    suspend fun signInWithGoogle(context: Context): AuthResult<FirebaseUserInfo> {
+        if (!ensureFirebaseInitialized(context)) return googleConfigurationError()
+        val webClientId = resolveWebClientId(context) ?: return googleConfigurationError()
+        val activity = resolveActiveActivity(context)
+            ?: return AuthResult.Error("Не удалось открыть окно входа Google. Повторите попытку.", code = "NO_ACTIVITY")
+
+        if (!credentialMutex.tryLock()) {
+            return AuthResult.Error("Дождитесь завершения текущего входа или выхода.", code = "IN_PROGRESS")
+        }
+        try {
+            _isCredentialFlowActive.value = true
+            _authState.value = AuthState.Authenticating
+            val result = try {
+                val credential = withContext(Dispatchers.Main.immediate) {
+                    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
+                    val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+                    getCredentialManager(activity).getCredential(activity, request).credential
+                }
+                completeFirebaseGoogleSignIn(credential)
+            } catch (e: CancellationException) {
+                _authState.compareAndSet(AuthState.Authenticating, AuthState.Unauthenticated)
+                throw e
+            } catch (e: Exception) {
+                googleSignInError(e)
+            }
+            if (result is AuthResult.Error) {
+                val next = if (result.code == "CANCELLED") AuthState.Unauthenticated else AuthState.Error(result.message)
+                _authState.compareAndSet(AuthState.Authenticating, next)
+            }
+            return result
+        } finally {
             _isCredentialFlowActive.value = false
             credentialMutex.unlock()
         }
     }
 
-    /**
-     * Interactive Google Sign-In flow triggered by the Sign in with Google button.
-     * Cancels any active silent auto sign-in first and serializes Credential Manager access via Mutex.
-     */
-    suspend fun signInWithGoogle(context: Context): AuthResult<FirebaseUserInfo> {
-        if (!ensureFirebaseInitialized(context)) {
-            return AuthResult.Error("Firebase не настроен в этом проекте.")
+    private suspend fun completeFirebaseGoogleSignIn(credential: Credential): AuthResult<FirebaseUserInfo> {
+        val google = when {
+            credential is GoogleIdTokenCredential -> credential
+            credential is CustomCredential && isGoogleIdCredentialType(credential.type) ->
+                GoogleIdTokenCredential.createFrom(credential.data)
+            else -> return invalidGoogleCredential()
         }
-        val webClientId = resolveWebClientId(context)
-            ?: return AuthResult.Error("Google Sign-In configuration missing: default_web_client_id not found")
-        val activity = resolveActiveActivity(context)
-            ?: return AuthResult.Error("Не удалось открыть окно входа Google. Повторите попытку.", code = "NO_ACTIVITY")
-
-        val pendingAutoJob = activeAutoSignInJob
-        if (pendingAutoJob != null && pendingAutoJob.isActive) {
-            withTimeoutOrNull(400L) {
-                pendingAutoJob.cancelAndJoin()
+        if (google.idToken.isBlank()) return invalidGoogleCredential()
+        val auth = getAuth() ?: return googleConfigurationError()
+        val firebaseCredential = GoogleAuthProvider.getCredential(google.idToken, null)
+        val result = auth.signInWithCredential(firebaseCredential).await()
+        val user = result.user?.takeIf { !it.isAnonymous && auth.currentUser?.uid == it.uid }
+            ?: return invalidGoogleCredential()
+        val info = mapFirebaseUser(user)
+        _currentUser.value = info
+        _authState.value = AuthState.Authenticated(info)
+        analyticsScope.launch {
+            runCatching {
+                FirebaseAnalyticsHelper.logCustomEvent("auth_login_success", mapOf("method" to "google"))
             }
         }
-
-        return credentialMutex.withLock {
-            _isCredentialFlowActive.value = true
-            _authState.value = AuthState.Authenticating
-            try {
-                val credentialManager = getCredentialManager(activity)
-                val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = webClientId).build()
-                val request = GetCredentialRequest.Builder()
-                    .addCredentialOption(signInOption)
-                    .build()
-
-                val result = withContext(Dispatchers.Main.immediate) {
-                    credentialManager.getCredential(activity, request)
-                }
-                val authResult = withContext(Dispatchers.IO) {
-                    completeFirebaseGoogleSignIn(result.credential, method = "google")
-                }
-                if (authResult is AuthResult.Error) {
-                    _authState.value = AuthState.Error(authResult.message)
-                }
-                authResult
-            } catch (e: CancellationException) {
-                if (_authState.value is AuthState.Authenticating) {
-                    _authState.value = AuthState.Unauthenticated
-                }
-                throw e
-            } catch (e: GetCredentialCancellationException) {
-                Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-                _authState.value = AuthState.Unauthenticated
-                AuthResult.Error("Вход через Google отменён пользователем.", code = "CANCELLED", throwable = e)
-            } catch (e: NoCredentialException) {
-                Log.w(TAG, "No Google accounts found on device: ${e.message}", e)
-                val msg = "На устройстве не найдено аккаунтов Google для входа."
-                _authState.value = AuthState.Error(msg)
-                AuthResult.Error(msg, code = "NO_CREDENTIAL", throwable = e)
-            } catch (e: Exception) {
-                Log.e(TAG, "Google Sign-In failed", e)
-                val friendlyMsg = mapFirebaseAuthException(e)
-                _authState.value = AuthState.Error(friendlyMsg)
-                AuthResult.Error(friendlyMsg, throwable = e)
-            } finally {
-                _isCredentialFlowActive.value = false
-            }
-        }
-    }
-
-    private suspend fun completeFirebaseGoogleSignIn(
-        credential: androidx.credentials.Credential,
-        method: String
-    ): AuthResult<FirebaseUserInfo> {
-        if (credential is CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-        ) {
-            val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-            val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
-            val auth = getAuth() ?: return AuthResult.Error("Firebase Auth not initialized")
-
-            val authResult = auth.signInWithCredential(firebaseCredential).await()
-            val user = authResult.user
-            return if (user != null) {
-                val userInfo = mapFirebaseUser(user)
-                _currentUser.value = userInfo
-                _authState.value = AuthState.Authenticated(userInfo)
-                analyticsScope.launch {
-                    FirebaseAnalyticsHelper.logCustomEvent(
-                        "auth_login_success",
-                        mapOf("method" to method, "uid" to user.uid)
-                    )
-                    AnalyticsTracker.logUserLogin(user.uid, "firebase_$method")
-                }
-                AuthResult.Success(userInfo.copy(isNewUser = authResult.additionalUserInfo?.isNewUser == true))
-            } else {
-                AuthResult.Error("Firebase Auth returned null user after Google Sign-In")
-            }
-        }
-        return AuthResult.Error("Unexpected credential type: ${credential.type}")
+        return AuthResult.Success(info.copy(isNewUser = result.additionalUserInfo?.isNewUser == true))
     }
 
     /**
@@ -754,7 +654,6 @@ object FirebaseAuthManager {
      * Runs inside NonCancellable so UI teardown does not cancel credential cleanup.
      */
     suspend fun signOut(context: Context?) {
-        activeAutoSignInJob?.cancel()
         withContext(NonCancellable + Dispatchers.IO) {
             credentialMutex.withLock {
                 try {
@@ -762,7 +661,7 @@ object FirebaseAuthManager {
                         getCredentialManager(context).clearCredentialState(ClearCredentialStateRequest())
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                    Log.w(TAG, "Failed to clear credential state")
                 } finally {
                     signOut()
                 }
@@ -777,7 +676,7 @@ object FirebaseAuthManager {
         try {
             getAuth()?.signOut()
         } catch (e: Exception) {
-            Log.w(TAG, "Error during signOut: ${e.message}")
+            Log.w(TAG, "Error during signOut")
         }
         _currentUser.value = null
         _authState.value = AuthState.Unauthenticated

@@ -246,19 +246,6 @@ fun AuthNavGraph(
         }
     }
 
-    val resolveAccountAndFinish: (String) -> Unit = { userIdentifier ->
-        appViewModel.clearAddingAccount()
-        val accountId = accounts.find {
-            it.id == userIdentifier ||
-            it.username.equals(userIdentifier, ignoreCase = true) ||
-            it.username.equals("@$userIdentifier", ignoreCase = true) ||
-            it.displayName.equals(userIdentifier, ignoreCase = true) ||
-            it.phoneNumber == userIdentifier
-        }?.id ?: userIdentifier
-        appViewModel.switchAccount(accountId)
-        onAuthSuccess(accountId)
-    }
-
     var selectedLanguageCode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("ru") }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -278,7 +265,7 @@ fun AuthNavGraph(
                     accounts = accounts,
                     viewModel = appViewModel,
                     forceManualLogin = isAddingAccount,
-                    onLoginSuccess = resolveAccountAndFinish,
+                    onLoginSuccess = onAuthSuccess,
                     onNavigateToRegister = {
                         rootNavController.navigate(AppDestinations.REGISTER) {
                             launchSingleTop = true
@@ -296,7 +283,7 @@ fun AuthNavGraph(
             ) {
                 RegistrationScreen(
                     viewModel = appViewModel,
-                    onRegisterSuccess = resolveAccountAndFinish,
+                    onRegisterSuccess = onAuthSuccess,
                     onNavigateToLogin = { rootNavController.popBackStack() },
                     showBackdrop = false,
                     languageCode = selectedLanguageCode,

@@ -6,6 +6,7 @@ import com.example.auth.FirebaseAuthManager
 import com.example.auth.FirebaseUserInfo
 import com.example.auth.AuthResult
 import com.example.auth.AuthState
+import com.example.auth.AccountSession
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -822,7 +823,6 @@ class AppViewModel(
 
     fun startAddAccount() {
         _isAddingAccount.value = true
-        viewModelScope.launch { repository.logoutAll() }
     }
 
     suspend fun checkPhoneExists(phone: String): Boolean {
@@ -3158,9 +3158,11 @@ class AppViewModel(
         }
     }
     fun switchAccount(accountId: String) {
-        viewModelScope.launch {
-            repository.switchActiveAccount(accountId)
+        if (com.example.data.safeCurrentFirebaseUser()?.uid != accountId) {
+            startAddAccount()
+            return
         }
+        viewModelScope.launch { repository.switchActiveAccount(accountId) }
     }
     fun createAccount(phoneNumber: String, username: String, displayName: String, bio: String = "", profilePicUrl: String = "", customStatus: String = "") {
         viewModelScope.launch {
@@ -3938,7 +3940,13 @@ class AppViewModel(
         setCustomSecondaryColor(null)
         setAutoThemeEnabled(false)
     }
-    private val authActivationMutex = Mutex()
+    private val session = AccountSession {
+        com.example.data.safeCurrentFirebaseUser()?.takeUnless { it.isAnonymous }?.uid
+    }
+    internal val accountSession = session.state
+    private val _blockedAccount = MutableStateFlow<com.example.data.RegisteredUserRole?>(null)
+    val blockedAccount = _blockedAccount.asStateFlow()
+    fun dismissBlockedAccount() { _blockedAccount.value = null }
     // AuthStateListener can run before the registration result has the chosen username.
     private val registrationMutex = Mutex()
     val firebaseUser: StateFlow<FirebaseUserInfo?> = FirebaseAuthManager.currentUser
@@ -3955,12 +3963,23 @@ class AppViewModel(
     suspend fun signInWithGoogle(
         context: Context,
         preferredUsername: String? = null
-    ): AuthResult<FirebaseUserInfo> = registrationMutex.withLock {
-        val result = FirebaseAuthManager.signInWithGoogle(context)
-        if (result is AuthResult.Success) {
-            activateAuthenticatedUser(result.data, context, preferredUsername.takeIf { result.data.isNewUser })
+    ): AuthResult<FirebaseUserInfo> {
+        if (!registrationMutex.tryLock()) {
+            return AuthResult.Error("Дождитесь окончания входа в аккаунт.", "IN_PROGRESS")
         }
-        result
+        try {
+            val result = FirebaseAuthManager.signInWithGoogle(context)
+            if (result is AuthResult.Success) {
+                val ready = activateAuthenticatedUser(
+                    result.data, context, preferredUsername.takeIf { result.data.isNewUser }
+                )
+                if (!ready) return AuthResult.Error("Не удалось открыть профиль KuoteX.", "PROFILE_UNAVAILABLE")
+                clearAddingAccount()
+            }
+            return result
+        } finally {
+            registrationMutex.unlock()
+        }
     }
 
     suspend fun signInWithEmail(
@@ -4040,9 +4059,15 @@ class AppViewModel(
     }
 
     fun ensureAccountForFirebaseUser(
-        firebaseUser: com.google.firebase.auth.FirebaseUser,
-        context: Context
+        firebaseUser: com.google.firebase.auth.FirebaseUser?,
+        context: Context,
+        retry: Boolean = false
     ) {
+        if (firebaseUser == null || firebaseUser.isAnonymous) {
+            if (com.example.data.safeCurrentFirebaseUser()?.isAnonymous != false) session.reset()
+            return
+        }
+        val appContext = context.applicationContext
         viewModelScope.launch {
             val info = FirebaseUserInfo(
                 uid = firebaseUser.uid,
@@ -4055,7 +4080,7 @@ class AppViewModel(
             )
             registrationMutex.withLock {
                 if (com.example.data.safeCurrentFirebaseUser()?.uid == info.uid) {
-                    activateAuthenticatedUser(info, context)
+                    activateAuthenticatedUser(info, appContext, retry = retry)
                 }
             }
         }
@@ -4065,10 +4090,20 @@ class AppViewModel(
         user: FirebaseUserInfo,
         context: Context,
         preferredUsername: String? = null,
-        preferredPhotoUri: String? = null
+        preferredPhotoUri: String? = null,
+        retry: Boolean = false
+    ): Boolean = session.prepare(
+        user.uid, force = retry || !preferredUsername.isNullOrBlank() || !preferredPhotoUri.isNullOrBlank()
     ) {
-        authActivationMutex.withLock {
-            withContext(Dispatchers.IO) {
+        val block = findBlockedAccount(user)
+        if (block != null) {
+            if (com.example.data.safeCurrentFirebaseUser()?.uid == user.uid) {
+                _blockedAccount.value = block
+                FirebaseAuthManager.signOut(context.applicationContext)
+            }
+            return@prepare false
+        }
+        withContext(Dispatchers.IO) {
                 val customHandle = preferredUsername?.trim()?.removePrefix("@")
                     ?.filter { it.isLetterOrDigit() || it == '_' }
                     ?.lowercase()
@@ -4098,26 +4133,33 @@ class AppViewModel(
                 )
 
                 val currentActive = allExisting.find { it.isActive }
+                if (com.example.data.safeCurrentFirebaseUser()?.uid != user.uid) return@withContext false
                 if (currentActive?.id != activeAccount.id || existingByUid == null || customHandle != null || !preferredPhotoUri.isNullOrBlank()) {
-                    repository.logoutAll()
-                    repository.insertAccount(activeAccount)
+                    repository.activateAccount(activeAccount)
                 } else if (existingByUid.phoneNumber != activeAccount.phoneNumber) {
                     repository.syncAuthPhone(user.uid, activeAccount.phoneNumber)
                 }
 
-                com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(
-                    userId = user.uid,
-                    username = activeAccount.username,
-                    displayName = activeAccount.displayName
-                )
-                com.example.ui.PresenceManager.updatePresence(context.applicationContext, user.uid, true)
-            }
+                // Background services can be unavailable during startup. The Room profile is ready.
+                runCatching {
+                    com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(
+                        userId = user.uid,
+                        username = activeAccount.username,
+                        displayName = activeAccount.displayName
+                    )
+                }.onFailure { android.util.Log.w("Auth", "Profile sync unavailable: ${it.javaClass.simpleName}") }
+                runCatching {
+                    PresenceManager.updatePresence(context.applicationContext, user.uid, true)
+                }.onFailure { android.util.Log.w("Auth", "Presence update unavailable: ${it.javaClass.simpleName}") }
+                true
         }
     }
 
     fun logout(context: Context? = null) {
         viewModelScope.launch {
             FirebaseAuthManager.signOut(context)
+            session.reset()
+            clearAddingAccount()
             withContext(Dispatchers.IO) {
                 repository.logoutAll()
             }

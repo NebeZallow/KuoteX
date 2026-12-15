@@ -7,7 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
@@ -53,10 +52,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.core.animateFloat
-import org.koin.android.ext.android.inject
+import org.koin.androidx.viewmodel.ext.android.viewModel as activityViewModel
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: AppViewModel by inject()
+    private val viewModel: AppViewModel by activityViewModel()
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -144,8 +143,6 @@ class MainActivity : ComponentActivity() {
                                 val db = com.example.di.Injector.get().database
                                 com.example.ui.botapi.BotRegistry.initAndAwait(db.botDao())
                                 com.example.ui.components.LuxuryWallpaperCache.prewarm(appCtx)
-                                // Pre-construct Koin-injected AppViewModel off the main thread
-                                viewModel.hashCode()
                             } catch (t: Throwable) {
                                 Log.w("MainActivity", "Koin IO prewarm notice: ${t.message}")
                             }
@@ -170,12 +167,11 @@ class MainActivity : ComponentActivity() {
                     isStartupWarm = true
                 }
 
-                LaunchedEffect(isStartupWarm, splashState) {
-                    if (isStartupWarm && splashState == com.example.ui.SplashTransitionState.DISMISSED) {
-                        // Wait until any Credential Manager sign-in sheet finishes so permission dialog never cancels Google Sign-In
-                        while (com.example.auth.FirebaseAuthManager.isCredentialFlowActive.value) {
-                            kotlinx.coroutines.delay(250)
-                        }
+                val activeViewModel = if (isStartupWarm) viewModel else null
+                val session = activeViewModel?.accountSession?.collectAsState()?.value
+                LaunchedEffect(session, splashState) {
+                    if (session is com.example.auth.AccountSession.State.Ready &&
+                        splashState == com.example.ui.SplashTransitionState.DISMISSED) {
                         kotlinx.coroutines.delay(500)
                         if (!isFinishing && !isDestroyed && !com.example.auth.FirebaseAuthManager.isCredentialFlowActive.value) {
                             askNotificationPermission()
@@ -190,7 +186,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val activeViewModel = if (isStartupWarm) viewModel else null
                 val primaryColorLong = activeViewModel?.customPrimaryColor?.collectAsState()?.value
                 val secondaryColorLong = activeViewModel?.customSecondaryColor?.collectAsState()?.value
                 val themeOpacity = activeViewModel?.themeOpacity?.collectAsState()?.value ?: 1f

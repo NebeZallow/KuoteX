@@ -8,6 +8,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -51,7 +52,17 @@ interface UserDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAccount(account: UserAccount)
     
-    @Query("UPDATE accounts SET isActive = CASE WHEN id = :accountId THEN 1 ELSE 0 END")
+    // A failed insert must leave the previous account active. Observers should
+    // only see the committed account, never a transient signed-out state.
+    @Transaction
+    suspend fun activateAccount(account: UserAccount) {
+        logoutAll()
+        insertAccount(account.copy(isActive = true))
+    }
+
+    @Query("""UPDATE accounts SET isActive = (id = :accountId)
+        WHERE EXISTS (SELECT 1 FROM accounts WHERE id = :accountId)
+        AND isActive != (id = :accountId)""")
     suspend fun switchActiveAccount(accountId: String)
 
     @Query("UPDATE accounts SET isActive = 0")
@@ -680,7 +691,10 @@ class MessengerRepository(
 
     suspend fun checkPhoneNumberExists(phoneNumber: String): Boolean = userDao.checkPhoneNumberExists(phoneNumber)
 
-    suspend fun insertAccount(account: UserAccount) = userDao.insertAccount(account.copy(sessionToken = account.sessionToken?.let { CryptoManager.encrypt(it) }))
+    private fun UserAccount.forStorage() = copy(sessionToken = sessionToken?.let { CryptoManager.encrypt(it) })
+
+    suspend fun insertAccount(account: UserAccount) = userDao.insertAccount(account.forStorage())
+    suspend fun activateAccount(account: UserAccount) = userDao.activateAccount(account.forStorage())
     suspend fun switchActiveAccount(accountId: String) = userDao.switchActiveAccount(accountId)
     
 

@@ -331,22 +331,52 @@ fun TelegramModerationBlockedDialog(
     )
 }
 
+internal suspend fun findBlockedAccount(user: FirebaseUserInfo) = withContext(Dispatchers.IO) {
+    listOfNotNull(user.uid, user.email, user.phoneNumber)
+        .filter(String::isNotBlank)
+        .firstNotNullOfOrNull { identifier ->
+            com.example.data.FirestoreUserRoleManager.getUserBlockInfo(identifier)?.takeIf { it.isBlocked }
+        }
+}
+
 private suspend fun checkAndCompleteAuth(
     context: Context,
     user: FirebaseUserInfo,
     onBlocked: (com.example.data.RegisteredUserRole) -> Unit,
     onSuccess: (String) -> Unit
 ) {
-    val blockInfo = withContext(Dispatchers.IO) {
-        com.example.data.FirestoreUserRoleManager.getUserBlockInfo(user.uid)
-            ?: user.email?.let { com.example.data.FirestoreUserRoleManager.getUserBlockInfo(it) }
-            ?: user.phoneNumber?.let { com.example.data.FirestoreUserRoleManager.getUserBlockInfo(it) }
-    }
-    if (blockInfo != null && blockInfo.isBlocked) {
+    val blockInfo = findBlockedAccount(user)
+    if (blockInfo != null) {
         FirebaseAuthManager.signOut(context)
         onBlocked(blockInfo)
     } else {
         onSuccess(user.uid)
+    }
+}
+
+private suspend fun completeGoogleLogin(
+    context: Context,
+    viewModel: AppViewModel?,
+    preferredUsername: String?,
+    onBlocked: (com.example.data.RegisteredUserRole) -> Unit,
+    onSuccess: (String) -> Unit,
+    onError: (String, Boolean) -> Unit
+) {
+    try {
+        val result = viewModel?.signInWithGoogle(context, preferredUsername)
+            ?: FirebaseAuthManager.signInWithGoogle(context)
+        when (result) {
+            is AuthResult.Success -> {
+                if (viewModel == null) checkAndCompleteAuth(context, result.data, onBlocked, onSuccess)
+                else onSuccess(result.data.uid)
+            }
+            is AuthResult.Error -> onError(result.message, result.code != "CANCELLED")
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        android.util.Log.w("Auth", "Google sign-in interrupted: ${e.javaClass.simpleName}")
+        onError("Не удалось завершить вход через Google. Повторите попытку.", true)
     }
 }
 
@@ -367,7 +397,7 @@ fun LoginScreen(
 
     var authMethod by remember { mutableStateOf(AuthInputMethod.PHONE) }
     var isLoading by remember { mutableStateOf(false) }
-    var isAutoChecking by remember { mutableStateOf(!forceManualLogin) }
+    var isAutoChecking by remember { mutableStateOf(viewModel == null && !forceManualLogin) }
     var statusMessage by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var blockedUserRecord by remember { mutableStateOf<com.example.data.RegisteredUserRole?>(null) }
 
@@ -403,25 +433,10 @@ fun LoginScreen(
     }
 
     LaunchedEffect(forceManualLogin) {
-        if (!forceManualLogin) {
-            val alreadySignedIn = FirebaseAuthManager.currentUser.value
-            if (alreadySignedIn != null) {
-                isAutoChecking = false
-                checkAndCompleteAuth(
-                    context = context,
-                    user = alreadySignedIn,
-                    onBlocked = { blockedUserRecord = it },
-                    onSuccess = onLoginSuccess
-                )
-                return@LaunchedEffect
-            }
+        if (viewModel == null && !forceManualLogin) {
             isAutoChecking = true
             try {
-                val result = if (viewModel != null) {
-                    viewModel.attemptAutoSignIn(context)
-                } else {
-                    FirebaseAuthManager.attemptAutoSignIn(context)
-                }
+                val result = FirebaseAuthManager.attemptAutoSignIn(context)
                 if (result is AuthResult.Success) {
                     checkAndCompleteAuth(
                         context = context,
@@ -926,20 +941,10 @@ fun LoginScreen(
                                 isLoading = true
                                 statusMessage = null
                                 try {
-                                    val result = if (viewModel != null) {
-                                        viewModel.signInWithGoogle(context)
-                                    } else {
-                                        FirebaseAuthManager.signInWithGoogle(context)
-                                    }
-                                    when (result) {
-                                        is AuthResult.Success -> {
-                                            checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onLoginSuccess)
-                                        }
-                                        is AuthResult.Error -> {
-                                            if (result.code != "CANCELLED") {
-                                                statusMessage = result.message to true
-                                            }
-                                        }
+                                    completeGoogleLogin(
+                                        context, viewModel, null, { blockedUserRecord = it }, onLoginSuccess
+                                    ) { message, isError ->
+                                        statusMessage = message to isError
                                     }
                                 } finally {
                                     isLoading = false
@@ -1608,23 +1613,11 @@ fun RegistrationScreen(
                             isLoading = true
                             statusMessage = null
                             try {
-                                val result = if (viewModel != null) {
-                                    viewModel.signInWithGoogle(
-                                        context,
-                                        preferredUsername = cleanUsername.takeIf { it.isNotEmpty() }
-                                    )
-                                } else {
-                                    FirebaseAuthManager.signInWithGoogle(context)
-                                }
-                                when (result) {
-                                    is AuthResult.Success -> {
-                                        checkAndCompleteAuth(context, result.data, { blockedUserRecord = it }, onRegisterSuccess)
-                                    }
-                                    is AuthResult.Error -> {
-                                        if (result.code != "CANCELLED") {
-                                            statusMessage = result.message to true
-                                        }
-                                    }
+                                completeGoogleLogin(
+                                    context, viewModel, cleanUsername.takeIf { it.isNotEmpty() },
+                                    { blockedUserRecord = it }, onRegisterSuccess
+                                ) { message, isError ->
+                                    statusMessage = message to isError
                                 }
                             } finally {
                                 isLoading = false
