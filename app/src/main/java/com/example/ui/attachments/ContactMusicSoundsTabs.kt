@@ -50,6 +50,14 @@ class AudioPreviewController(private val player: ExoPlayer) {
     var playingTrackId by mutableStateOf<String?>(null)
         private set
 
+    fun currentPositionFraction(): Float {
+        val dur = player.duration
+        if (dur <= 0L) return 0f
+        return (player.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun isActivelyPlaying(): Boolean = player.isPlaying
+
     fun togglePlay(track: AudioTrackItem) {
         if (playingTrackId == track.id && player.isPlaying) {
             player.pause()
@@ -317,6 +325,45 @@ fun MusicAttachmentTab(
     ) { granted ->
         hasAudioPerm = granted
     }
+    val deviceAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val info = AttachmentMediaRepository.inspectPickedUri(context, uri)
+            var title = info.name.substringBeforeLast('.').ifBlank { info.name }
+            var artist = "Аудиофайл"
+            var durationSec = 0
+            val retriever = android.media.MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(context, uri)
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.takeIf { it.isNotBlank() }?.let { title = it }
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.takeIf { it.isNotBlank() }?.let { artist = it }
+                val durMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                if (durMs > 0L) durationSec = (durMs / 1000L).toInt().coerceAtLeast(1)
+            }
+            runCatching { retriever.release() }
+            previewController.stop()
+            onSendTrack(
+                AudioTrackItem(
+                    id = "picked_${System.currentTimeMillis()}_${uri.hashCode()}",
+                    title = title,
+                    artist = artist,
+                    durationSec = durationSec.coerceAtLeast(1),
+                    uri = uri.toString(),
+                    isSoundEffect = false
+                )
+            )
+        }
+    }
 
     LaunchedEffect(search, hasAudioPerm) {
         val (prof, shared) = AudioCatalogRepository.loadMusicCatalog(context, search)
@@ -394,9 +441,37 @@ fun MusicAttachmentTab(
             )
         }
 
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = TabCardDark,
+            border = BorderStroke(1.dp, TabAccent.copy(alpha = 0.3f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { deviceAudioPickerLauncher.launch(arrayOf("audio/*")) }
+                .testTag("music_pick_device_audio_button")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.AudioFile, contentDescription = null, tint = TabAccent, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Выбрать аудиофайл с устройства",
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = TabAccent)
+            }
+        }
+
         if (!hasAudioPerm) {
             Text(
-                text = "+ Подключить аудиофайлы с устройства",
+                text = "+ Показать всю медиатеку устройства",
                 color = TabAccent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,

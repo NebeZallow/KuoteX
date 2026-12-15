@@ -3530,21 +3530,37 @@ fun ChatScreen(
                                     replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
                                     replyIsFragmentQuote = attachmentIsFrag
                                 )
-                            } else {
-                                val documentJson = org.json.JSONObject().apply {
-                                    put("uri", uriToSend.toString())
-                                    put("name", fileNameToSend)
-                                    put("size", selectedFileSize)
-                                    put("mimeType", selectedFileMime)
-                                }.toString()
-
-                                viewModel.sendMessage(
+                            } else if (com.example.media.ChatFileTransferManager.isAudioMimeOrName(selectedFileMime, fileNameToSend)) {
+                                viewModel.uploadAndSendAudio(
+                                    context = context,
                                     chatId = chatId,
                                     senderId = activeAccount?.id ?: "",
-                                    text = captionToSend,
-                                    audioPath = null,
+                                    audioUri = uriToSend!!,
+                                    title = fileNameToSend.substringBeforeLast('.').ifBlank { fileNameToSend },
+                                    artist = "",
+                                    fileName = fileNameToSend,
+                                    mimeType = selectedFileMime.ifBlank { "audio/mpeg" },
+                                    caption = captionToSend,
                                     expiresIn = expiresIn,
-                                    documentData = documentJson,
+                                    replyToMessageId = replyingToMessage?.id,
+                                    replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                    sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
+                                    replyAuthorName = attachmentReplyAuthor,
+                                    replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                                    replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                                    replyIsFragmentQuote = attachmentIsFrag
+                                )
+                            } else {
+                                viewModel.uploadAndSendFile(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = activeAccount?.id ?: "",
+                                    fileUri = uriToSend!!,
+                                    fileName = fileNameToSend,
+                                    caption = captionToSend,
+                                    sizeBytes = selectedFileSize,
+                                    mimeType = selectedFileMime,
+                                    expiresIn = expiresIn,
                                     replyToMessageId = replyingToMessage?.id,
                                     replyToMessageText = customQuoteText ?: replyingToMessage?.text,
                                     sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
@@ -4839,9 +4855,14 @@ fun ChatScreen(
                                                 }
                                                 extractLightboxMediaItem(msg, msgSender, msg.senderId == activeAccount?.id)
                                             }
-                                            val clickedIndex = allChatImages.indexOfFirst { it.messageId == clickedItem.messageId }.coerceAtLeast(0)
-                                            activeLightboxItems = if (allChatImages.isNotEmpty()) allChatImages else listOf(clickedItem)
-                                            lightboxInitialIndex = clickedIndex
+                                            val existingIdx = allChatImages.indexOfFirst { it.messageId == clickedItem.messageId }
+                                            if (existingIdx >= 0) {
+                                                activeLightboxItems = allChatImages
+                                                lightboxInitialIndex = existingIdx
+                                            } else {
+                                                activeLightboxItems = listOf(clickedItem)
+                                                lightboxInitialIndex = 0
+                                            }
                                             showLightboxViewer = true
                                         },
                                         onCommandClick = { clickedCmd ->
@@ -6069,30 +6090,53 @@ fun ChatScreen(
                     payloads.forEach { payload ->
                         val info = AttachmentMediaRepository.inspectPickedUri(context, payload.renderedUri)
                         if (!payload.isVideo) {
-                            val preset = when {
-                                payload.sendWithoutCompression || options.sendWithoutCompression -> com.example.utils.ImageCompressionPreset.ORIGINAL
-                                payload.isHd -> com.example.utils.ImageCompressionPreset.HIGH_QUALITY
-                                else -> com.example.utils.ImageCompressionPreset.BALANCED_AUTO
+                            if (payload.sendWithoutCompression || options.sendWithoutCompression) {
+                                viewModel.uploadAndSendFile(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    fileUri = payload.renderedUri,
+                                    fileName = payload.displayName.ifBlank { info.name },
+                                    caption = payload.caption,
+                                    sizeBytes = info.sizeBytes,
+                                    mimeType = info.mimeType.ifBlank { "image/jpeg" },
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved,
+                                    hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
+                                    groupId = payload.groupId
+                                )
+                            } else {
+                                val preset = if (payload.isHd) {
+                                    com.example.utils.ImageCompressionPreset.HIGH_QUALITY
+                                } else {
+                                    com.example.utils.ImageCompressionPreset.BALANCED_AUTO
+                                }
+                                viewModel.uploadAndSendPhoto(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    imageUri = payload.renderedUri,
+                                    fileName = payload.displayName.ifBlank { info.name },
+                                    caption = payload.caption,
+                                    preset = preset,
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved,
+                                    hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
+                                    groupId = payload.groupId
+                                )
                             }
-                            viewModel.uploadAndSendPhoto(
-                                context = context,
-                                chatId = chatId,
-                                senderId = senderIdValue,
-                                imageUri = payload.renderedUri,
-                                fileName = payload.displayName.ifBlank { info.name },
-                                caption = payload.caption,
-                                preset = preset,
-                                expiresIn = expiresIn,
-                                replyToMessageId = replyIdSnapshot,
-                                replyToMessageText = replyTextSnapshot,
-                                sendAsIdentity = sendIdentity,
-                                replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySrcChatId,
-                                replySourceChatTitle = replySrcTitle,
-                                replyIsFragmentQuote = replyIsFragResolved,
-                                hideWithSpoiler = payload.hideWithSpoiler || options.hideWithSpoiler,
-                                groupId = payload.groupId
-                            )
                         } else {
                             viewModel.uploadAndSendVideo(
                                 context = context,
@@ -6181,41 +6225,46 @@ fun ChatScreen(
                                     replyIsFragmentQuote = replyIsFragResolved,
                                     groupId = galleryGroupId
                                 )
+                            } else if (com.example.media.ChatFileTransferManager.isAudioMimeOrName(info.mimeType, info.name)) {
+                                viewModel.uploadAndSendAudio(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    audioUri = uri,
+                                    title = info.name.substringBeforeLast('.').ifBlank { info.name },
+                                    artist = "",
+                                    fileName = info.name,
+                                    mimeType = info.mimeType.ifBlank { "audio/mpeg" },
+                                    caption = itemCaption,
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved
+                                )
                             } else {
-                                coroutineScope.launch {
-                                    val persistedUri = withContext(Dispatchers.IO) {
-                                        com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                                            context = context,
-                                            sourceUri = uri,
-                                            subDir = "sent_files",
-                                            preferredName = info.name
-                                        )
-                                    }
-                                    val docJson = org.json.JSONObject().apply {
-                                        put("uri", persistedUri.toString())
-                                        put("localUri", persistedUri.toString())
-                                        put("name", info.name)
-                                        put("size", info.sizeBytes)
-                                        put("mimeType", info.mimeType)
-                                    }.toString()
-                                    viewModel.sendMessage(
-                                        chatId = chatId,
-                                        senderId = senderIdValue,
-                                        text = itemCaption,
-                                        audioPath = null,
-                                        expiresIn = expiresIn,
-                                        documentData = docJson,
-                                        replyToMessageId = replyIdSnapshot,
-                                        replyToMessageText = replyTextSnapshot,
-                                        mediaPath = persistedUri.toString(),
-                                        mediaType = "file",
-                                        sendAsIdentity = sendIdentity,
-                                        replyAuthorName = replyAuthorResolved,
-                                        replySourceChatId = replySrcChatId,
-                                        replySourceChatTitle = replySrcTitle,
-                                        replyIsFragmentQuote = replyIsFragResolved
-                                    )
-                                }
+                                viewModel.uploadAndSendFile(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    fileUri = uri,
+                                    fileName = info.name,
+                                    caption = itemCaption,
+                                    sizeBytes = info.sizeBytes,
+                                    mimeType = info.mimeType,
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved,
+                                    groupId = galleryGroupId
+                                )
                             }
                         }
                     }
@@ -6251,50 +6300,66 @@ fun ChatScreen(
                     val sendIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
 
                     files.forEach { file ->
-                        val isVideoFile = file.mimeType.startsWith("video/", ignoreCase = true) ||
-                            file.name.endsWith(".mp4", ignoreCase = true) ||
-                            file.name.endsWith(".mov", ignoreCase = true) ||
-                            file.name.endsWith(".webm", ignoreCase = true)
-                        if (isVideoFile) {
-                            viewModel.uploadAndSendVideo(
-                                context = context,
-                                chatId = chatId,
-                                senderId = senderIdValue,
-                                videoUri = android.net.Uri.parse(file.uri),
-                                fileName = file.name,
-                                sizeBytes = file.sizeBytes,
-                                mimeType = file.mimeType.ifBlank { "video/mp4" },
-                                expiresIn = expiresIn,
-                                replyToMessageId = replyIdSnapshot,
-                                replyToMessageText = replyTextSnapshot,
-                                sendAsIdentity = sendIdentity,
-                                replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySrcChatId,
-                                replySourceChatTitle = replySrcTitle,
-                                replyIsFragmentQuote = replyIsFragResolved
-                            )
-                        } else {
-                            val docJson = org.json.JSONObject().apply {
-                                put("uri", file.uri)
-                                put("name", file.name)
-                                put("size", file.sizeBytes)
-                                put("mimeType", file.mimeType)
-                            }.toString()
-                            viewModel.sendMessage(
-                                chatId = chatId,
-                                senderId = senderIdValue,
-                                text = "",
-                                audioPath = null,
-                                expiresIn = expiresIn,
-                                documentData = docJson,
-                                replyToMessageId = replyIdSnapshot,
-                                replyToMessageText = replyTextSnapshot,
-                                sendAsIdentity = sendIdentity,
-                                replyAuthorName = replyAuthorResolved,
-                                replySourceChatId = replySrcChatId,
-                                replySourceChatTitle = replySrcTitle,
-                                replyIsFragmentQuote = replyIsFragResolved
-                            )
+                        val pickedUri = android.net.Uri.parse(file.uri)
+                        when {
+                            com.example.media.ChatFileTransferManager.isVideoMimeOrName(file.mimeType, file.name) -> {
+                                viewModel.uploadAndSendVideo(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    videoUri = pickedUri,
+                                    fileName = file.name,
+                                    sizeBytes = file.sizeBytes,
+                                    mimeType = file.mimeType.ifBlank { "video/mp4" },
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved
+                                )
+                            }
+                            com.example.media.ChatFileTransferManager.isAudioMimeOrName(file.mimeType, file.name) -> {
+                                viewModel.uploadAndSendAudio(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    audioUri = pickedUri,
+                                    title = file.name.substringBeforeLast('.').ifBlank { file.name },
+                                    artist = "",
+                                    fileName = file.name,
+                                    mimeType = file.mimeType.ifBlank { "audio/mpeg" },
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved
+                                )
+                            }
+                            else -> {
+                                viewModel.uploadAndSendFile(
+                                    context = context,
+                                    chatId = chatId,
+                                    senderId = senderIdValue,
+                                    fileUri = pickedUri,
+                                    fileName = file.name,
+                                    sizeBytes = file.sizeBytes,
+                                    mimeType = file.mimeType,
+                                    expiresIn = expiresIn,
+                                    replyToMessageId = replyIdSnapshot,
+                                    replyToMessageText = replyTextSnapshot,
+                                    sendAsIdentity = sendIdentity,
+                                    replyAuthorName = replyAuthorResolved,
+                                    replySourceChatId = replySrcChatId,
+                                    replySourceChatTitle = replySrcTitle,
+                                    replyIsFragmentQuote = replyIsFragResolved
+                                )
+                            }
                         }
                     }
                     clearActiveReply()
@@ -6384,22 +6449,21 @@ fun ChatScreen(
                     clearActiveReply()
                 },
                 onSendMusicTrack = { track ->
-                    val payload = SoundAttachmentPayload(
-                        id = track.id,
+                    viewModel.uploadAndSendAudio(
+                        context = context,
+                        chatId = chatId,
+                        senderId = activeAccount?.id ?: "",
+                        audioUri = android.net.Uri.parse(track.uri),
+                        trackId = track.id,
                         title = track.title,
                         artist = track.artist,
                         durationSec = track.durationSec,
-                        uri = track.uri,
+                        fileName = track.title.ifBlank { "track" } + ".mp3",
+                        mimeType = "audio/mpeg",
                         isSoundEffect = false,
-                        viaInlineSounds = false
-                    )
-                    viewModel.sendMessage(
-                        chatId = chatId,
-                        senderId = activeAccount?.id ?: "",
-                        text = "🎵 ${track.title} — ${track.artist}",
-                        audioPath = track.uri,
+                        viaInlineSounds = false,
+                        caption = "🎵 ${track.title} — ${track.artist}",
                         expiresIn = expiresIn,
-                        documentData = payload.toDocumentJson(),
                         replyToMessageId = replyingToMessage?.id,
                         replyToMessageText = customQuoteText ?: replyingToMessage?.text,
                         sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
@@ -6411,22 +6475,21 @@ fun ChatScreen(
                     clearActiveReply()
                 },
                 onSendSoundTrack = { sound ->
-                    val payload = SoundAttachmentPayload(
-                        id = sound.id,
+                    viewModel.uploadAndSendAudio(
+                        context = context,
+                        chatId = chatId,
+                        senderId = activeAccount?.id ?: "",
+                        audioUri = android.net.Uri.parse(sound.uri),
+                        trackId = sound.id,
                         title = sound.title,
                         artist = sound.artist,
                         durationSec = sound.durationSec,
-                        uri = sound.uri,
+                        fileName = sound.title.ifBlank { "sound" } + ".wav",
+                        mimeType = "audio/wav",
                         isSoundEffect = true,
-                        viaInlineSounds = false
-                    )
-                    viewModel.sendMessage(
-                        chatId = chatId,
-                        senderId = activeAccount?.id ?: "",
-                        text = "🎵 ${sound.title}",
-                        audioPath = sound.uri,
+                        viaInlineSounds = false,
+                        caption = "🎵 ${sound.title}",
                         expiresIn = expiresIn,
-                        documentData = payload.toDocumentJson(),
                         replyToMessageId = replyingToMessage?.id,
                         replyToMessageText = customQuoteText ?: replyingToMessage?.text,
                         sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
@@ -7193,107 +7256,32 @@ fun MessageBubble(
                     }
                     SoundMessageBubbleContent(payload = soundPayload, isMe = isMe)
                 } else if (message.documentData != null) {
-                    val documentData = message.documentData
-                    val parsedData = androidx.compose.runtime.remember(documentData) {
-                        var name = "File"
-                        var size = 0L
-                        var mime = ""
-                        try {
-                            val json = org.json.JSONObject(documentData)
-                            name = json.optString("name", "File")
-                            size = json.optLong("size", 0L)
-                            mime = json.optString("mimeType", "")
-                        } catch(e: Exception) {}
-                        Triple(name, size, mime)
-                    }
-                    val (name, size, mime) = parsedData
-
-                    
-                    val icon = if (mime.startsWith("image/")) Icons.Filled.Image
-                        else if (mime.startsWith("video/")) Icons.Filled.VideoFile
-                        else if (mime.startsWith("audio/")) Icons.Filled.AudioFile
-                        else Icons.AutoMirrored.Filled.InsertDriveFile
-
-                    var showDownloadDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-
-                    if (showDownloadDialog) {
-                        androidx.compose.material3.AlertDialog(
-                            onDismissRequest = { showDownloadDialog = false },
-                            title = { Text("File Preview") },
-                            text = {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                                    Icon(icon, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.height(16.dp))
-                                    Text(name, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                                    Text("${size / 1024} KB", style = MaterialTheme.typography.bodyMedium)
-                                    Spacer(Modifier.height(16.dp))
-                                    Text("Open or download this file to your device?", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                }
-                            },
-                            confirmButton = {
-                                TextButton(onClick = { showDownloadDialog = false }) { Text("Download") }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showDownloadDialog = false }) { Text("Cancel") }
-                            }
+                    com.example.ui.attachments.FileMessageBubbleContent(
+                        message = message,
+                        senderName = senderName,
+                        isMe = isMe,
+                        isSelectionMode = isSelectionMode,
+                        onSelectionClick = onClick,
+                        onOpenInMediaViewer = { item ->
+                            onImageClick?.invoke(item)
+                        }
+                    )
+                } else if (message.audioPath != null) {
+                    val fallbackSoundPayload = remember(message.id, message.audioPath, message.text, message.mediaPath) {
+                        val rawAudio = message.audioPath.orEmpty()
+                        val rawName = rawAudio.substringAfterLast('/').substringBefore('?').ifBlank { "Аудиозапись.mp3" }
+                        SoundAttachmentPayload(
+                            id = message.id,
+                            title = message.text.removePrefix("🎵").trim().ifBlank { rawName.substringBeforeLast('.') },
+                            artist = "Аудиозапись",
+                            durationSec = 10,
+                            uri = rawAudio,
+                            isSoundEffect = false,
+                            viaInlineSounds = false,
+                            fileName = rawName
                         )
                     }
-
-                    val isSpoilerDoc = remember(documentData) {
-                        runCatching { org.json.JSONObject(documentData).optBoolean("isSpoiler", false) }.getOrDefault(false)
-                    }
-                    var docSpoilerRevealed by remember(message.id) { mutableStateOf(false) }
-
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (isSpoilerDoc && !docSpoilerRevealed) {
-                                        docSpoilerRevealed = true
-                                    } else {
-                                        val isVideo = mime.startsWith("video/") || name.endsWith(".mp4") || name.endsWith(".webm") || name.endsWith(".mov") || message.mediaType == "video"
-                                        if (isVideo && onOpenVideoNote != null) {
-                                            onOpenVideoNote()
-                                        } else {
-                                            showDownloadDialog = true
-                                        }
-                                    }
-                                }
-                                .padding(8.dp)
-                        ) {
-                            Icon(
-                                if (isSpoilerDoc && !docSpoilerRevealed) Icons.Filled.VisibilityOff else icon,
-                                contentDescription = "File",
-                                tint = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    if (isSpoilerDoc && !docSpoilerRevealed) "Скрытое медиа (спойлер)" else name,
-                                    color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    if (isSpoilerDoc && !docSpoilerRevealed) "Нажмите, чтобы открыть" else "${size / 1024} KB",
-                                    color = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                        if (message.text.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                } else if (message.audioPath != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = "Play Audio", tint = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.width(8.dp))
-                        Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                    }
+                    SoundMessageBubbleContent(payload = fallbackSoundPayload, isMe = isMe)
                 } else {
                     val hasInviteLink = remember(message.text) {
                         message.text.contains("t.me/+", ignoreCase = true)

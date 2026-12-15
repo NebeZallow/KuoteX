@@ -172,6 +172,40 @@ class FirestoreChatRepositoryImpl(
             }
             return null
         }
+
+        internal fun buildChatPreviewText(
+            text: String,
+            mediaType: String?,
+            documentData: String?,
+            audioPath: String?
+        ): String {
+            val cleaned = text.trim()
+            if (cleaned.isNotEmpty()) return cleaned.take(4000)
+
+            val docJson = documentData?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { org.json.JSONObject(raw) }.getOrNull()
+            }
+            val normalizedType = mediaType?.trim()?.lowercase().orEmpty()
+            return when {
+                normalizedType == "video_note" -> "📹 Видеосообщение"
+                normalizedType == "voice_note" -> "🎤 Голосовое сообщение"
+                normalizedType == "video" -> "🎬 Видео"
+                normalizedType == "image" || normalizedType == "photo" -> "📷 Фото"
+                normalizedType == "sticker" -> "Стикер"
+                normalizedType == "gif" -> "GIF"
+                normalizedType == "audio" || !audioPath.isNullOrBlank() -> {
+                    val title = docJson?.optString("title", "").orEmpty().trim()
+                        .ifBlank { docJson?.optString("fileName", "").orEmpty().trim() }
+                    if (title.isNotEmpty()) "🎵 $title".take(4000) else "🎵 Аудио"
+                }
+                normalizedType == "file" || docJson != null -> {
+                    val name = docJson?.optString("name", "").orEmpty().trim()
+                        .ifBlank { docJson?.optString("title", "").orEmpty().trim() }
+                    if (name.isNotEmpty()) "📎 $name".take(4000) else "📎 Файл"
+                }
+                else -> ""
+            }
+        }
     }
 
     private fun getFirestore(): FirebaseFirestore? {
@@ -210,8 +244,14 @@ class FirestoreChatRepositoryImpl(
         ).filterValues { it != null }
         val chatRef = db.collection(CHATS_COLLECTION).document(message.chatId)
         val messageRef = chatRef.collection(MESSAGES_SUBCOLLECTION).document(message.id)
+        val previewText = buildChatPreviewText(
+            text = message.text,
+            mediaType = message.mediaType,
+            documentData = message.documentData,
+            audioPath = message.audioPath
+        )
         val preview = mutableMapOf<String, Any>(
-            "lastMessage" to message.text.take(4000),
+            "lastMessage" to previewText,
             "lastMessageTimestamp" to message.createdAt,
             "lastSenderId" to message.senderId
         )
@@ -344,9 +384,15 @@ class FirestoreChatRepositoryImpl(
             messageDao.insertMessage(localMessage.encryptedForCache())
             val currentChat = chatDao.getChatById(chatId)
             if (currentChat != null) {
+                val localPreview = buildChatPreviewText(
+                    text = text,
+                    mediaType = mediaType,
+                    documentData = documentData,
+                    audioPath = audioPath
+                )
                 chatDao.insertChat(
                     currentChat.copy(
-                        lastMessage = text,
+                        lastMessage = localPreview,
                         lastMessageTimestamp = timestamp,
                         lastMessageSenderName = "Вы"
                     )

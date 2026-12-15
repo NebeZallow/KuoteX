@@ -31,6 +31,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
 
@@ -74,7 +75,12 @@ data class SoundAttachmentPayload(
     val durationSec: Int,
     val uri: String,
     val isSoundEffect: Boolean,
-    val viaInlineSounds: Boolean
+    val viaInlineSounds: Boolean,
+    val storagePath: String = "",
+    val localUri: String = "",
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val mimeType: String = "audio/mpeg"
 ) {
     fun toDocumentJson(): String = JSONObject().apply {
         put("type", "telegram_sound")
@@ -83,6 +89,11 @@ data class SoundAttachmentPayload(
         put("artist", artist)
         put("durationSec", durationSec)
         put("uri", uri)
+        if (localUri.isNotBlank()) put("localUri", localUri)
+        if (storagePath.isNotBlank()) put("storagePath", storagePath)
+        if (fileName.isNotBlank()) put("fileName", fileName)
+        if (sizeBytes > 0L) put("size", sizeBytes)
+        if (mimeType.isNotBlank()) put("mimeType", mimeType)
         put("isSoundEffect", isSoundEffect)
         put("viaInlineSounds", viaInlineSounds)
     }.toString()
@@ -100,7 +111,12 @@ data class SoundAttachmentPayload(
                     durationSec = j.optInt("durationSec", 2),
                     uri = j.optString("uri", ""),
                     isSoundEffect = j.optBoolean("isSoundEffect", false),
-                    viaInlineSounds = j.optBoolean("viaInlineSounds", false)
+                    viaInlineSounds = j.optBoolean("viaInlineSounds", false),
+                    storagePath = j.optString("storagePath", ""),
+                    localUri = j.optString("localUri", ""),
+                    fileName = j.optString("fileName", "").ifBlank { j.optString("name", "") },
+                    sizeBytes = j.optLong("size", 0L).coerceAtLeast(0L),
+                    mimeType = j.optString("mimeType", "audio/mpeg").ifBlank { "audio/mpeg" }
                 )
             } catch (_: Exception) {
                 null
@@ -243,8 +259,100 @@ fun SoundMessageBubbleContent(
     payload: SoundAttachmentPayload,
     isMe: Boolean
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val controller = rememberAudioPreviewController()
-    val track = remember(payload) {
+    val downloadStates by com.example.media.ChatFileTransferManager.downloadStates.collectAsState()
+    val stateKey = remember(payload.id, payload.uri) {
+        payload.id.ifBlank { payload.uri }
+    }
+    val downloadState = downloadStates[stateKey]
+    val isDownloading = downloadState is com.example.media.FileDownloadState.Downloading
+    var cachedFile by remember(payload.id, payload.uri, payload.localUri, payload.storagePath) {
+        mutableStateOf(
+            com.example.media.ChatFileTransferManager.findExistingLocalOrCachedFile(
+                context = context,
+                fileUrl = payload.uri,
+                localUri = payload.localUri,
+                storagePath = payload.storagePath,
+                fileName = payload.fileName.ifBlank { "${payload.title}.mp3" }
+            )
+        )
+    }
+    LaunchedEffect(downloadState) {
+        if (downloadState is com.example.media.FileDownloadState.Ready) {
+            cachedFile = downloadState.localFile
+        }
+    }
+
+    val isPlaying = controller.playingTrackId == payload.id
+    var playbackFraction by remember(payload.id) { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            playbackFraction = controller.currentPositionFraction()
+            kotlinx.coroutines.delay(150L)
+        }
+        playbackFraction = 0f
+    }
+
+    fun resolveTrackAndPlay() {
+        if (isPlaying) {
+            controller.stop()
+            return
+        }
+        if (isDownloading) return
+
+        val readyFile = cachedFile
+        if (readyFile != null && readyFile.exists()) {
+            controller.togglePlay(
+                AudioTrackItem(
+                    id = payload.id,
+                    title = payload.title,
+                    artist = payload.artist,
+                    durationSec = payload.durationSec,
+                    uri = Uri.fromFile(readyFile).toString(),
+                    isSoundEffect = payload.isSoundEffect
+                )
+            )
+            return
+        }
+
+        coroutineScope.launch {
+            val file = com.example.media.ChatFileTransferManager.ensureFileCached(
+                context = context,
+                stateKey = stateKey,
+                fileUrl = payload.uri,
+                localUri = payload.localUri,
+                storagePath = payload.storagePath,
+                fileName = payload.fileName.ifBlank { "${payload.title}.mp3" }
+            )
+            val playableUri = if (file != null && file.exists()) {
+                cachedFile = file
+                Uri.fromFile(file).toString()
+            } else {
+                com.example.media.ChatVideoTransferManager.resolvePlayableHttpOrStorageUrl(
+                    videoUrl = payload.uri,
+                    storagePath = payload.storagePath
+                ) ?: payload.uri
+            }
+            if (playableUri.isNotBlank()) {
+                controller.togglePlay(
+                    AudioTrackItem(
+                        id = payload.id,
+                        title = payload.title,
+                        artist = payload.artist,
+                        durationSec = payload.durationSec,
+                        uri = playableUri,
+                        isSoundEffect = payload.isSoundEffect
+                    )
+                )
+            } else {
+                android.widget.Toast.makeText(context, "Аудиофайл недоступен", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val trackMeta = remember(payload) {
         AudioTrackItem(
             id = payload.id,
             title = payload.title,
@@ -254,9 +362,8 @@ fun SoundMessageBubbleContent(
             isSoundEffect = payload.isSoundEffect
         )
     }
-    val isPlaying = controller.playingTrackId == payload.id
 
-    Column(modifier = Modifier.widthIn(min = 190.dp, max = 260.dp)) {
+    Column(modifier = Modifier.widthIn(min = 210.dp, max = 272.dp)) {
         if (payload.viaInlineSounds) {
             Text(
                 text = "via @sounds",
@@ -270,38 +377,102 @@ fun SoundMessageBubbleContent(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { controller.togglePlay(track) }
+                .clickable { resolveTrackAndPlay() }
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(if (isMe) Color.White.copy(alpha = 0.24f) else Color(0xFF9E7BFF)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+                when {
+                    isDownloading -> {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = payload.title,
+                    text = payload.title.ifBlank { payload.fileName.ifBlank { "Аудио" } },
                     color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val sizeLabel = com.example.media.ChatFileTransferManager.formatFileSize(payload.sizeBytes)
+                val subtitle = listOfNotNull(
+                    payload.artist.takeIf { it.isNotBlank() },
+                    trackMeta.formattedDuration(),
+                    sizeLabel.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
                 Text(
-                    text = "${payload.artist} • ${track.formattedDuration()}",
+                    text = if (isDownloading) "Загрузка аудио..." else subtitle,
                     color = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.8f),
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                if (isPlaying) {
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { playbackFraction },
+                        color = if (isMe) Color.White else Color(0xFF9E7BFF),
+                        trackColor = (if (isMe) Color.White else Color(0xFF9E7BFF)).copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+            IconButton(
+                onClick = {
+                    coroutineScope.launch {
+                        val file = cachedFile ?: com.example.media.ChatFileTransferManager.ensureFileCached(
+                            context = context,
+                            stateKey = stateKey,
+                            fileUrl = payload.uri,
+                            localUri = payload.localUri,
+                            storagePath = payload.storagePath,
+                            fileName = payload.fileName.ifBlank { "${payload.title}.mp3" }
+                        )
+                        if (file != null && file.exists()) {
+                            cachedFile = file
+                            val opened = com.example.media.ChatFileTransferManager.openFileInSystemViewer(
+                                context = context,
+                                file = file,
+                                mimeType = payload.mimeType
+                            )
+                            if (!opened) {
+                                android.widget.Toast.makeText(context, "Нет приложения для открытия аудио", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            android.widget.Toast.makeText(context, "Не удалось скачать аудиофайл", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.OpenInNew,
+                    contentDescription = "Открыть аудио в другом приложении",
+                    tint = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.75f),
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }

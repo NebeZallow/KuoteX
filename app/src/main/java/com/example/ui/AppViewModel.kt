@@ -2476,6 +2476,215 @@ class AppViewModel(
         }
     }
 
+    fun uploadAndSendFile(
+        context: android.content.Context,
+        chatId: String,
+        senderId: String,
+        fileUri: android.net.Uri,
+        fileName: String,
+        caption: String = "",
+        sizeBytes: Long = 0L,
+        mimeType: String = "",
+        expiresIn: Long? = null,
+        replyToMessageId: String? = null,
+        replyToMessageText: String? = null,
+        sendAsIdentity: com.example.ui.group.SendAsIdentity? = null,
+        replyAuthorName: String? = null,
+        replySourceChatId: String? = null,
+        replySourceChatTitle: String? = null,
+        replyIsFragmentQuote: Boolean = false,
+        hideWithSpoiler: Boolean = false,
+        groupId: String? = null
+    ) {
+        viewModelScope.launch {
+            try {
+                val uploadResult = com.example.media.ChatFileTransferManager.prepareAndUploadFile(
+                    context = context,
+                    chatId = chatId,
+                    sourceUri = fileUri,
+                    fileName = fileName,
+                    knownSizeBytes = sizeBytes,
+                    knownMimeType = mimeType
+                )
+                val docJson = org.json.JSONObject(uploadResult.toDocumentJson(isSpoiler = hideWithSpoiler)).apply {
+                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
+                }.toString()
+
+                sendMessage(
+                    chatId = chatId,
+                    senderId = senderId,
+                    text = caption,
+                    audioPath = null,
+                    expiresIn = expiresIn,
+                    documentData = docJson,
+                    replyToMessageId = replyToMessageId,
+                    replyToMessageText = replyToMessageText,
+                    mediaPath = uploadResult.downloadUrl,
+                    mediaType = "file",
+                    sendAsIdentity = sendAsIdentity,
+                    replyAuthorName = replyAuthorName,
+                    replySourceChatId = replySourceChatId,
+                    replySourceChatTitle = replySourceChatTitle,
+                    replyIsFragmentQuote = replyIsFragmentQuote
+                )
+                kotlinx.coroutines.delay(400)
+                com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: Exception) {
+                android.util.Log.e("AppViewModel", "Failed to prepare & upload file", e)
+                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                    context = context,
+                    sourceUri = fileUri,
+                    subDir = "sent_files",
+                    preferredName = fileName
+                )
+                val persistedStr = persistedUri.toString()
+                val resolvedMime = com.example.media.ChatFileTransferManager.inferMimeType(fileName, mimeType)
+                val fallbackDoc = org.json.JSONObject().apply {
+                    put("uri", persistedStr)
+                    put("localUri", persistedStr)
+                    put("name", fileName)
+                    put("size", sizeBytes)
+                    put("mimeType", resolvedMime)
+                    if (hideWithSpoiler) put("isSpoiler", true)
+                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
+                }.toString()
+
+                sendMessage(
+                    chatId = chatId,
+                    senderId = senderId,
+                    text = caption,
+                    audioPath = null,
+                    expiresIn = expiresIn,
+                    documentData = fallbackDoc,
+                    replyToMessageId = replyToMessageId,
+                    replyToMessageText = replyToMessageText,
+                    mediaPath = persistedStr,
+                    mediaType = "file",
+                    sendAsIdentity = sendAsIdentity,
+                    replyAuthorName = replyAuthorName,
+                    replySourceChatId = replySourceChatId,
+                    replySourceChatTitle = replySourceChatTitle,
+                    replyIsFragmentQuote = replyIsFragmentQuote
+                )
+                com.example.data.FirebaseStorageManager.resetState()
+            }
+        }
+    }
+
+    fun uploadAndSendAudio(
+        context: android.content.Context,
+        chatId: String,
+        senderId: String,
+        audioUri: android.net.Uri,
+        trackId: String = java.util.UUID.randomUUID().toString(),
+        title: String = "",
+        artist: String = "",
+        durationSec: Int = 0,
+        fileName: String = "",
+        mimeType: String = "audio/mpeg",
+        isSoundEffect: Boolean = false,
+        viaInlineSounds: Boolean = false,
+        caption: String = "",
+        expiresIn: Long? = null,
+        replyToMessageId: String? = null,
+        replyToMessageText: String? = null,
+        sendAsIdentity: com.example.ui.group.SendAsIdentity? = null,
+        replyAuthorName: String? = null,
+        replySourceChatId: String? = null,
+        replySourceChatTitle: String? = null,
+        replyIsFragmentQuote: Boolean = false
+    ) {
+        viewModelScope.launch {
+            try {
+                val uploadResult = com.example.media.ChatFileTransferManager.prepareAndUploadAudio(
+                    context = context,
+                    chatId = chatId,
+                    sourceUri = audioUri,
+                    title = title,
+                    artist = artist,
+                    durationSec = durationSec,
+                    fileName = fileName,
+                    mimeType = mimeType
+                )
+                val payload = com.example.ui.attachments.SoundAttachmentPayload(
+                    id = trackId,
+                    title = uploadResult.title,
+                    artist = uploadResult.artist,
+                    durationSec = uploadResult.durationSec,
+                    uri = uploadResult.downloadUrl,
+                    isSoundEffect = isSoundEffect,
+                    viaInlineSounds = viaInlineSounds,
+                    storagePath = uploadResult.storagePath,
+                    localUri = uploadResult.localUri,
+                    fileName = uploadResult.fileName,
+                    sizeBytes = uploadResult.sizeBytes,
+                    mimeType = uploadResult.mimeType
+                )
+                sendMessage(
+                    chatId = chatId,
+                    senderId = senderId,
+                    text = caption,
+                    audioPath = uploadResult.downloadUrl,
+                    expiresIn = expiresIn,
+                    documentData = payload.toDocumentJson(),
+                    replyToMessageId = replyToMessageId,
+                    replyToMessageText = replyToMessageText,
+                    mediaPath = uploadResult.downloadUrl,
+                    mediaType = "audio",
+                    sendAsIdentity = sendAsIdentity,
+                    replyAuthorName = replyAuthorName,
+                    replySourceChatId = replySourceChatId,
+                    replySourceChatTitle = replySourceChatTitle,
+                    replyIsFragmentQuote = replyIsFragmentQuote
+                )
+                kotlinx.coroutines.delay(400)
+                com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: Exception) {
+                android.util.Log.e("AppViewModel", "Failed to prepare & upload audio", e)
+                val safeName = fileName.ifBlank { title.ifBlank { "audio_${System.currentTimeMillis()}.mp3" } }
+                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
+                    context = context,
+                    sourceUri = audioUri,
+                    subDir = "sent_audio",
+                    preferredName = safeName
+                )
+                val persistedStr = persistedUri.toString()
+                val fallbackPayload = com.example.ui.attachments.SoundAttachmentPayload(
+                    id = trackId,
+                    title = title.ifBlank { safeName.substringBeforeLast('.') },
+                    artist = artist.ifBlank { "Аудиозапись" },
+                    durationSec = durationSec.coerceAtLeast(1),
+                    uri = persistedStr,
+                    isSoundEffect = isSoundEffect,
+                    viaInlineSounds = viaInlineSounds,
+                    storagePath = "",
+                    localUri = persistedStr,
+                    fileName = safeName,
+                    sizeBytes = 0L,
+                    mimeType = mimeType.ifBlank { "audio/mpeg" }
+                )
+                sendMessage(
+                    chatId = chatId,
+                    senderId = senderId,
+                    text = caption,
+                    audioPath = persistedStr,
+                    expiresIn = expiresIn,
+                    documentData = fallbackPayload.toDocumentJson(),
+                    replyToMessageId = replyToMessageId,
+                    replyToMessageText = replyToMessageText,
+                    mediaPath = persistedStr,
+                    mediaType = "audio",
+                    sendAsIdentity = sendAsIdentity,
+                    replyAuthorName = replyAuthorName,
+                    replySourceChatId = replySourceChatId,
+                    replySourceChatTitle = replySourceChatTitle,
+                    replyIsFragmentQuote = replyIsFragmentQuote
+                )
+                com.example.data.FirebaseStorageManager.resetState()
+            }
+        }
+    }
+
     fun sendMessage(
         chatId: String, 
         senderId: String, 
@@ -2778,6 +2987,30 @@ class AppViewModel(
                     originalMessage.senderId
                 } else {
                     originalMessage.chatId
+                }
+
+                val firebaseUid = activeFirebaseUid.value
+                val fsRepo = firestoreChatRepository
+                if (targetChatId.startsWith("direct_") &&
+                    firebaseUid != null &&
+                    fsRepo != null &&
+                    com.example.data.safeCurrentFirebaseUser()?.uid == firebaseUid
+                ) {
+                    val remotePeerId = resolveOtherUserId(targetChatId, firebaseUid)
+                    if (!remotePeerId.isNullOrBlank()) {
+                        fsRepo.sendMessage(
+                            chatId = targetChatId,
+                            senderId = firebaseUid,
+                            receiverId = remotePeerId,
+                            text = sanitizedText,
+                            audioPath = originalMessage.audioPath,
+                            mediaPath = originalMessage.mediaPath,
+                            mediaType = originalMessage.mediaType,
+                            documentData = originalMessage.documentData,
+                            locationData = originalMessage.locationData
+                        )
+                        continue
+                    }
                 }
 
                 val messageId = java.util.UUID.randomUUID().toString()

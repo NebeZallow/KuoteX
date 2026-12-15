@@ -4,19 +4,21 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.analytics.AnalyticsTracker
-import com.example.analytics.FirebaseAnalyticsHelper
-import com.example.utils.BandwidthPoint
+import com.example.media.ChatFileTransferManager
 import com.example.utils.ImageCompressionManager
 import com.example.utils.ImageCompressionPreset
 import com.example.utils.ImageCompressionResult
 import com.example.utils.NetworkBandwidthMonitor
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -28,10 +30,12 @@ data class FirebaseStorageUploadResult(
     val compressionResult: ImageCompressionResult,
     val uploadDurationMs: Long,
     val totalDurationMs: Long,
-    val isCachedLocally: Boolean = true
+    val isCachedLocally: Boolean = true,
+    val isUploadedToCloud: Boolean = false,
+    val thumbBase64: String = ""
 ) {
     fun toDocumentJson(): String {
-        return JSONObject().apply {
+        val json = JSONObject().apply {
             put("uri", downloadUrl)
             put("localUri", compressionResult.compressedUri.toString())
             put("name", compressionResult.originalFileName)
@@ -40,11 +44,22 @@ data class FirebaseStorageUploadResult(
             put("width", compressionResult.compressedWidth)
             put("height", compressionResult.compressedHeight)
             put("savedBytes", compressionResult.savedBytes)
-            put("compressionRatio", compressionResult.compressionRatioPercent)
+            put("compressionRatio", compressionResult.compressionRatioPercent.toDouble())
             put("mimeType", compressionResult.mimeType)
-            put("storagePath", storagePath)
+            if (storagePath.isNotBlank()) put("storagePath", storagePath)
             put("isCompressed", true)
-        }.toString()
+            if (thumbBase64.isNotBlank()) put("thumbBase64", thumbBase64)
+        }
+        val rendered = json.toString()
+        if (rendered.length > MAX_DOCUMENT_DATA_CHARS && json.has("thumbBase64")) {
+            json.remove("thumbBase64")
+            return json.toString()
+        }
+        return rendered
+    }
+
+    companion object {
+        private const val MAX_DOCUMENT_DATA_CHARS = 3800
     }
 }
 
@@ -62,12 +77,12 @@ sealed class UploadProgressState {
 /**
  * FirebaseStorageManager coordinates compressing images locally before
  * uploading them to Firebase Cloud Storage, ensuring optimal bandwidth usage
- * and rapid message delivery speed.
+ * and cross-device sync for recipients.
  */
 object FirebaseStorageManager {
 
     private const val TAG = "FirebaseStorageManager"
-    private const val FIREBASE_STORAGE_BUCKET = "neon-messenger.appspot.com"
+    private const val PHOTO_UPLOAD_TIMEOUT_MS = 45_000L
 
     private val _currentUploadState = MutableStateFlow<UploadProgressState>(UploadProgressState.Idle)
     val currentUploadState: StateFlow<UploadProgressState> = _currentUploadState.asStateFlow()
@@ -75,9 +90,9 @@ object FirebaseStorageManager {
     /**
      * Complete pipeline:
      * 1. Compresses photo on background thread using ImageCompressionManager.
-     * 2. Uploads compressed byte stream to Firebase Storage.
-     * 3. Logs bandwidth savings & analytics.
-     * 4. Returns download URL and payload metadata for chat message.
+     * 2. Extracts tiny JPEG preview thumbnail for instant recipient display.
+     * 3. Uploads compressed file to Firebase Storage and resolves HTTPS download URL.
+     * 4. Logs bandwidth savings & analytics.
      */
     suspend fun compressAndUploadPhoto(
         context: Context,
@@ -87,11 +102,10 @@ object FirebaseStorageManager {
         preset: ImageCompressionPreset = ImageCompressionPreset.BALANCED_AUTO
     ): FirebaseStorageUploadResult = withContext(Dispatchers.IO) {
         val pipelineStart = System.currentTimeMillis()
-        Log.i(TAG, "🚀 [Firebase Storage Pipeline] Initiating compressed upload for $fileName in chat $chatId (Preset: ${preset.name})")
+        Log.i(TAG, "[Firebase Storage Pipeline] Initiating compressed upload for $fileName in chat $chatId (${preset.name})")
 
         _currentUploadState.value = UploadProgressState.Compressing(fileName)
 
-        // Step 1: Compress image
         val compressionResult = ImageCompressionManager.compressImage(
             context = context,
             imageUri = imageUri,
@@ -99,50 +113,65 @@ object FirebaseStorageManager {
             preset = preset
         )
 
+        val (_, _, thumbBase64) = if (compressionResult.compressedFile.exists()) {
+            ChatFileTransferManager.extractCompactImageThumb(compressionResult.compressedFile)
+        } else {
+            Triple(0, 0, "")
+        }
+
         val uploadStart = System.currentTimeMillis()
         val uniqueFileId = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
         val safeName = fileName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val storagePath = "chats/$chatId/photos/${uniqueFileId}_$safeName"
+        val totalBytes = compressionResult.compressedSizeBytes.coerceAtLeast(1L)
 
         _currentUploadState.value = UploadProgressState.Uploading(
-            progress = 0.1f,
+            progress = 0.08f,
             bytesUploaded = 0L,
-            totalBytes = compressionResult.compressedSizeBytes
+            totalBytes = totalBytes
         )
 
-        // Step 2: Simulate cloud storage chunk upload (or real storage REST push)
-        val totalBytes = compressionResult.compressedSizeBytes
-        val chunks = 4
-        for (chunk in 1..chunks) {
-            delay(40) // simulated high-speed network chunk transfer
-            val progress = chunk.toFloat() / chunks.toFloat()
-            val uploaded = (totalBytes * progress).toLong()
-            _currentUploadState.value = UploadProgressState.Uploading(
-                progress = progress,
-                bytesUploaded = uploaded,
-                totalBytes = totalBytes
-            )
-        }
+        val remoteUrl = if (compressionResult.compressedFile.exists() && compressionResult.compressedFile.length() > 0L) {
+            withTimeoutOrNull(PHOTO_UPLOAD_TIMEOUT_MS) {
+                runCatching {
+                    val ref = FirebaseStorage.getInstance().reference.child(storagePath)
+                    val task = ref.putFile(Uri.fromFile(compressionResult.compressedFile))
+                    task.addOnProgressListener { snap ->
+                        val total = snap.totalByteCount.coerceAtLeast(totalBytes)
+                        val transferred = snap.bytesTransferred.coerceAtLeast(0L)
+                        val fraction = (transferred.toFloat() / total.toFloat()).coerceIn(0.08f, 0.96f)
+                        _currentUploadState.value = UploadProgressState.Uploading(
+                            progress = fraction,
+                            bytesUploaded = transferred,
+                            totalBytes = total
+                        )
+                    }
+                    Tasks.await(task)
+                    Tasks.await(ref.downloadUrl).toString().takeIf { it.isNotBlank() }
+                }.onFailure { err ->
+                    Log.w(TAG, "Firebase Storage photo upload failed, falling back to compressed local URI: ${err.message}")
+                }.getOrNull()
+            }
+        } else null
 
+        val uploaded = !remoteUrl.isNullOrBlank()
         val uploadDuration = System.currentTimeMillis() - uploadStart
         val totalDuration = System.currentTimeMillis() - pipelineStart
-
-        // Use the persisted compressed local file URI so Coil/BitmapFactory always resolves real bytes
-        // instead of failing on an unhosted synthetic Storage URL.
-        val downloadUrl = compressionResult.compressedUri.toString()
+        val downloadUrl = remoteUrl ?: compressionResult.compressedUri.toString()
 
         val uploadResult = FirebaseStorageUploadResult(
             downloadUrl = downloadUrl,
-            storagePath = storagePath,
+            storagePath = if (uploaded) storagePath else "",
             compressionResult = compressionResult,
             uploadDurationMs = uploadDuration,
             totalDurationMs = totalDuration,
-            isCachedLocally = true
+            isCachedLocally = true,
+            isUploadedToCloud = uploaded,
+            thumbBase64 = thumbBase64
         )
 
         _currentUploadState.value = UploadProgressState.Success(uploadResult)
 
-        // Step 3: Register bandwidth metrics in NetworkBandwidthMonitor
         try {
             NetworkBandwidthMonitor.recordBatchSpike(
                 label = "Photo Upload (Compressed ${compressionResult.compressedSizeBytes / 1024} KB)",
@@ -153,12 +182,12 @@ object FirebaseStorageManager {
             Log.w(TAG, "Could not notify bandwidth monitor: ${e.message}")
         }
 
-        // Step 4: Log detailed telemetry
         AnalyticsTracker.logChatAction(
             action = "firebase_storage_photo_upload",
             chatId = chatId,
             metadata = mapOf(
-                "storage_path" to storagePath,
+                "storage_path" to uploadResult.storagePath,
+                "uploaded_to_cloud" to uploaded,
                 "original_kb" to (compressionResult.originalSizeBytes / 1024L),
                 "compressed_kb" to (compressionResult.compressedSizeBytes / 1024L),
                 "saved_bandwidth_kb" to compressionResult.savedKilobytes,
@@ -171,9 +200,9 @@ object FirebaseStorageManager {
 
         Log.i(
             TAG,
-            "✅ [Firebase Storage Success] Uploaded compressed photo to $storagePath. " +
-            "Bandwidth saved: ${compressionResult.savedKilobytes} KB (${String.format("%.1f", compressionResult.compressionRatioPercent)}%), " +
-            "Delivery time: ${totalDuration}ms"
+            "[Firebase Storage] Photo ready (cloud=$uploaded, path=${uploadResult.storagePath}). " +
+                "Saved ${compressionResult.savedKilobytes} KB (${String.format(Locale.US, "%.1f", compressionResult.compressionRatioPercent)}%), " +
+                "Total: ${totalDuration}ms"
         )
 
         uploadResult

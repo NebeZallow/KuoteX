@@ -892,7 +892,8 @@ fun LightboxImageViewerDialog(
                                                     savePhotoToDeviceGallery(
                                                         context = context,
                                                         imageUrl = currentItem.imageUrl,
-                                                        fileName = currentItem.fileName
+                                                        fileName = currentItem.fileName,
+                                                        storagePath = currentItem.storagePath
                                                     )
                                                 }
                                                 Toast.makeText(
@@ -993,7 +994,8 @@ fun LightboxImageViewerDialog(
                                                     sharePhotoViaFileProvider(
                                                         context = context,
                                                         imageUrl = currentItem.imageUrl,
-                                                        caption = currentItem.caption
+                                                        caption = currentItem.caption,
+                                                        storagePath = currentItem.storagePath
                                                     )
                                                 }
                                             }
@@ -1981,9 +1983,53 @@ private fun ZoomableImagePage(
                     isCircular = false
                 )
             } else {
+                val resolvedImageUrl by produceState(
+                    initialValue = mediaItem.imageUrl,
+                    key1 = mediaItem.imageUrl,
+                    key2 = mediaItem.storagePath
+                ) {
+                    val current = mediaItem.imageUrl.trim()
+                    val needsResolution = current.isBlank() ||
+                        current.startsWith("gs://", ignoreCase = true) ||
+                        ((current.startsWith("file://") || current.startsWith("/")) && !isExistingLocalFileUri(current))
+                    if (needsResolution && mediaItem.storagePath.isNotBlank()) {
+                        val resolved = ChatVideoTransferManager.resolvePlayableHttpOrStorageUrl(
+                            videoUrl = current,
+                            storagePath = mediaItem.storagePath
+                        )
+                        if (!resolved.isNullOrBlank()) {
+                            value = resolved
+                        }
+                    }
+                }
+                val thumbPreviewBitmap = remember(mediaItem.messageId, mediaItem.thumbBase64) {
+                    ChatVideoTransferManager.decodeThumbnailBitmap(mediaItem.messageId, mediaItem.thumbBase64)
+                }
+
+                if (thumbPreviewBitmap != null && (isImageLoading || isImageFailed)) {
+                    Image(
+                        bitmap = thumbPreviewBitmap.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .offset {
+                                IntOffset(
+                                    x = offset.value.x.roundToInt(),
+                                    y = (offset.value.y + dismissOffsetY.value).roundToInt()
+                                )
+                            }
+                            .graphicsLayer {
+                                scaleX = scale.value
+                                scaleY = scale.value
+                                alpha = 0.72f
+                            }
+                    )
+                }
+
                 AsyncImage(
                     model = ImageRequest.Builder(context)
-                        .data(mediaItem.imageUrl)
+                        .data(resolvedImageUrl)
                         .crossfade(true)
                         .allowHardware(false)
                         .build(),
@@ -2278,16 +2324,48 @@ internal fun MediaThumbnailImage(
 ) {
     val context = LocalContext.current
     if (!item.isVideo) {
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(item.imageUrl)
-                .crossfade(false)
-                .allowHardware(false)
-                .build(),
-            contentDescription = item.fileName,
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-        )
+        val resolvedThumbUrl by produceState(
+            initialValue = item.imageUrl,
+            key1 = item.imageUrl,
+            key2 = item.storagePath
+        ) {
+            val current = item.imageUrl.trim()
+            val needsResolution = current.isBlank() ||
+                current.startsWith("gs://", ignoreCase = true) ||
+                ((current.startsWith("file://") || current.startsWith("/")) && !isExistingLocalFileUri(current))
+            if (needsResolution && item.storagePath.isNotBlank()) {
+                val resolved = ChatVideoTransferManager.resolvePlayableHttpOrStorageUrl(
+                    videoUrl = current,
+                    storagePath = item.storagePath
+                )
+                if (!resolved.isNullOrBlank()) {
+                    value = resolved
+                }
+            }
+        }
+        val fallbackThumb = remember(item.messageId, item.thumbBase64) {
+            ChatVideoTransferManager.decodeThumbnailBitmap(item.messageId, item.thumbBase64)
+        }
+        Box(modifier = modifier) {
+            if (fallbackThumb != null) {
+                Image(
+                    bitmap = fallbackThumb.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(resolvedThumbUrl)
+                    .crossfade(false)
+                    .allowHardware(false)
+                    .build(),
+                contentDescription = item.fileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         return
     }
 
@@ -2357,18 +2435,34 @@ internal fun formatVideoClock(millis: Long): String {
     }
 }
 
-private suspend fun openImageInputStream(context: Context, imageUrl: String): InputStream? = withContext(Dispatchers.IO) {
+private suspend fun openImageInputStream(
+    context: Context,
+    imageUrl: String,
+    storagePath: String = ""
+): InputStream? = withContext(Dispatchers.IO) {
+    val trimmed = imageUrl.trim()
+    val effectiveUrl = if (
+        (trimmed.isBlank() ||
+            trimmed.startsWith("gs://", ignoreCase = true) ||
+            ((trimmed.startsWith("file://") || trimmed.startsWith("/")) && !isExistingLocalFileUri(trimmed))) &&
+        storagePath.isNotBlank()
+    ) {
+        ChatVideoTransferManager.resolvePlayableHttpOrStorageUrl(trimmed, storagePath) ?: trimmed
+    } else {
+        trimmed
+    }
+
     runCatching {
         when {
-            imageUrl.startsWith("http://") || imageUrl.startsWith("https://") -> {
-                URL(imageUrl).openStream()
+            effectiveUrl.startsWith("http://") || effectiveUrl.startsWith("https://") -> {
+                URL(effectiveUrl).openStream()
             }
-            imageUrl.startsWith("/") -> {
-                val f = File(imageUrl)
+            effectiveUrl.startsWith("/") -> {
+                val f = File(effectiveUrl)
                 if (f.exists()) FileInputStream(f) else null
             }
             else -> {
-                val parsed = Uri.parse(imageUrl)
+                val parsed = Uri.parse(effectiveUrl)
                 if (parsed.scheme == "file") {
                     val f = File(parsed.path.orEmpty())
                     if (f.exists()) FileInputStream(f) else null
@@ -2516,7 +2610,8 @@ private suspend fun shareVideoViaFileProvider(
 private suspend fun savePhotoToDeviceGallery(
     context: Context,
     imageUrl: String,
-    fileName: String
+    fileName: String,
+    storagePath: String = ""
 ): Boolean = withContext(Dispatchers.IO) {
     val cleanBaseName = fileName.substringBeforeLast(".").ifBlank { "KuoteX_${System.currentTimeMillis()}" }
     val exportName = "${cleanBaseName}_${System.currentTimeMillis()}.jpg"
@@ -2534,7 +2629,7 @@ private suspend fun savePhotoToDeviceGallery(
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: return@withContext false
 
-        val copied = openImageInputStream(context, imageUrl)?.use { input ->
+        val copied = openImageInputStream(context, imageUrl, storagePath)?.use { input ->
             resolver.openOutputStream(uri)?.use { output ->
                 input.copyTo(output)
                 output.flush()
@@ -2560,13 +2655,14 @@ private suspend fun savePhotoToDeviceGallery(
 private suspend fun sharePhotoViaFileProvider(
     context: Context,
     imageUrl: String,
-    caption: String
+    caption: String,
+    storagePath: String = ""
 ) {
     val shareFile = withContext(Dispatchers.IO) {
         runCatching {
             val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
             val outFile = File(shareDir, "share_${System.currentTimeMillis()}.jpg")
-            openImageInputStream(context, imageUrl)?.use { input ->
+            openImageInputStream(context, imageUrl, storagePath)?.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output)
                     output.flush()

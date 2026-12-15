@@ -485,7 +485,7 @@ fun GalleryAttachmentTab(
                     CameraTileCard(onClick = { cameraPreviewLauncher.launch(null) })
                 }
 
-                if (accessLevel == GalleryAccessLevel.DENIED || filteredItems.isEmpty()) {
+                if (accessLevel != GalleryAccessLevel.FULL || filteredItems.isEmpty()) {
                     item(key = "system_picker_tile") {
                         SystemPickerTileCard(
                             onClick = {
