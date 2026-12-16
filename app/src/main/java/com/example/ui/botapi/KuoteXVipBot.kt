@@ -1,219 +1,135 @@
 package com.example.ui.botapi
 
-import android.util.Log
 import com.example.botapi.BotApiMoshi
 import com.example.botapi.InlineKeyboardButton
 import com.example.botapi.InlineKeyboardMarkup
-import com.example.botapi.Invoice
-import com.example.botapi.PaymentWebhookPayload
-import com.example.botapi.VipSubscriptionPlan
 import com.example.data.MessengerRepository
 import com.example.data.ecosystem.KuoteXEcosystemFirestoreManager
 import com.example.ui.Chat
 import com.example.utils.MessageSanitizer
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
-/**
- * KuoteX Automated VIP Subscription & Payment Fulfillment Bot
- * Uses Moshi serialization to generate Telegram-compliant invoices, processes callback queries,
- * and updates user status in Firestore real-time.
- */
+internal fun vipDate(time: Long) = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(time))
+
 class KuoteXVipBot : Bot {
     override val id = "kuotex_vip_bot"
     override val name = "KuoteX VIP Bot"
-    override val description = "Активация и управление подпиской KuoteX VIP"
+    override val description = "Подписка KuoteX VIP от 200 ₽"
     override val category = "Payments & VIP"
-    override val longDescription = "Официальный бот подписок KuoteX. Позволяет оформить VIP-статус, получить буст-голоса и эксклюзивные привилегии."
+    override val longDescription = "Оформление и продление KuoteX VIP. Оплата на странице выбранного сервиса."
     override val commands = listOf(
-        BotCommand("/start", "Главное меню и статус подписки"),
-        BotCommand("/vip", "Оформить подписку KuoteX VIP (300 ⭐️)"),
-        BotCommand("/status", "Проверить статус подписки и доступные бусты"),
-        BotCommand("/help", "Информация о привилегиях VIP")
+        BotCommand("start", "Выбрать срок"), BotCommand("buy", "Купить VIP"),
+        BotCommand("status", "Моя подписка"), BotCommand("help", "Как оплатить")
     )
+    private val processing = Mutex()
 
-    private val defaultPlan = VipSubscriptionPlan(
-        planId = "kuotex_vip_30d",
-        title = "KuoteX VIP на 30 дней",
-        durationDays = 30,
-        priceStars = 300L,
-        boostVotesGranted = 4
-    )
+    private fun row(label: String, data: String) = listOf(InlineKeyboardButton(label, callbackData = data))
 
-    override suspend fun onMessageReceived(
-        messageText: String,
-        chat: Chat,
-        repository: MessengerRepository
-    ) {
-        val trimmed = messageText.trim()
-        when {
-            trimmed == "/start" || trimmed == "/vip" -> {
-                sendVipInvoice(chat, repository)
-            }
-            trimmed == "/status" -> {
-                sendStatusReport(chat, repository)
-            }
-            trimmed == "/help" -> {
-                val helpText = """
-                    🌟 **Привилегии KuoteX VIP:**
-                    
-                    • ⭐️ **4 голоса буста** для прокачки любых каналов и групп
-                    • 👑 **Эксклюзивный значок VIP** рядом с именем
-                    • 🎁 **До 6 закрепленных анимированных подарков** в шапке профиля
-                    • 🎨 **Кастомизация каналов**: цвета, эмодзи-статусы, обои
-                    • ⚡️ **Увеличенная скорость** отправки медиа и лимит историй
-                    
-                    Для оформления нажмите **/vip**.
-                """.trimIndent()
-                sendReply(helpText, chat.id, repository)
-            }
-            else -> {
-                sendReply("Используйте команду /vip для оформления подписки или /status для проверки.", chat.id, repository)
-            }
+    override suspend fun onMessageReceived(messageText: String, chat: Chat, repository: MessengerRepository) {
+        if (chat.id != id) return
+        when (messageText.trim().substringBefore(' ').lowercase()) {
+            "/status" -> status(repository)
+            "/help" -> reply(repository,
+                "Выберите срок и способ оплаты. Проверьте сумму и валюту, затем откройте счёт. " +
+                    "Подписка включится после подтверждения сервиса. Если статус не изменился, нажмите «Проверить оплату» под счётом.",
+                listOf(row("Выбрать срок", "vip:plans")))
+            else -> plans(repository)
         }
     }
 
-    private suspend fun sendVipInvoice(
-        chat: Chat,
-        repository: MessengerRepository
-    ) {
-        val markup = InlineKeyboardMarkup(
-            inlineKeyboard = listOf(
-                listOf(
-                    InlineKeyboardButton(text = "⭐️ Оплатить 300 Stars (30 дней)", callbackData = "pay_vip_300")
-                ),
-                listOf(
-                    InlineKeyboardButton(text = "ℹ️ Подробнее о привилегиях", callbackData = "info_vip")
-                )
-            )
-        )
+    private suspend fun plans(repository: MessengerRepository) = reply(repository,
+        "✦ KuoteX VIP\n\nДо 10 закреплённых чатов, 4 голоса для буста за каждый месяц, дополнительные настройки приватности и значок VIP.\n\nВыберите срок. Автопродления нет.",
+        vipPlans.map { row("${it.label}  ·  ${it.price}", "vip:plan:${it.months}") } +
+            listOf(row("Моя подписка", "vip:status")))
 
-        val adapter = BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java)
-        val jsonMarkup = adapter.toJson(markup)
-
-        val invoice = Invoice(
-            title = defaultPlan.title,
-            description = "Активация статуса KuoteX VIP на 30 дней с начислением 4 буст-голосов.",
-            startParameter = "vip_sub_30d",
-            currency = "XTR",
-            totalAmount = defaultPlan.priceStars.toInt()
-        )
-
-        val invoiceText = """
-            🧾 **Счет на оплату: ${invoice.title}**
-            
-            ${invoice.description}
-            
-            Стоимость: **${invoice.totalAmount} ⭐️ Stars**
-            Срок действия: **30 дней**
-            Бонус: **+4 буст-голоса**
-            
-            Нажмите кнопку ниже для подтверждения оплаты:
-        """.trimIndent()
-
-        sendReplyWithMarkup(invoiceText, jsonMarkup, chat.id, repository)
+    internal suspend fun offer(repository: MessengerRepository, plan: VipPlan, recipient: String? = null) {
+        require(recipient == null || recipient.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val suffix = recipient?.let { ":$it" }.orEmpty()
+        val target = recipient?.let { "Подарок для ID $it\n" }.orEmpty()
+        val key = UUID.randomUUID().toString().replace("-", "")
+        reply(repository,
+            "${target}✦ KuoteX VIP  ·  ${plan.label}\nК оплате ${plan.price} за ${plan.months} мес.\n\n" +
+                "Выберите способ оплаты. Если сервис принимает другую валюту, покажу итоговую сумму до перехода.",
+            vipProviders.map { (code, title) -> row(title, "vip:pay:${plan.months}:$code:$key$suffix") } +
+                if (recipient == null) listOf(row("Изменить срок", "vip:plans")) else emptyList())
     }
 
-    private suspend fun sendStatusReport(
-        chat: Chat,
-        repository: MessengerRepository
-    ) {
-        val currentUser = KuoteXEcosystemFirestoreManager.currentUserState.value
-        val isVip = currentUser?.isVipActive() == true
-        val expirationText = if (currentUser != null && currentUser.vipExpiration > 0) {
-            val date = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
-                .format(java.util.Date(currentUser.vipExpiration))
-            "до $date"
-        } else if (isVip) "Бессрочно (Admin/Dev)" else "Не активна"
-
-        val votes = currentUser?.availableBoostVotes ?: 0
-        val balance = currentUser?.balance ?: 1000L
-
-        val text = """
-            👤 **Статус аккаунта KuoteX:**
-            
-            • VIP-статус: **${if (isVip) "АКТИВЕН 🌟" else "Не активен ⚪️"}**
-            • Срок действия: **$expirationText**
-            • Доступно буст-голосов: **$votes 🚀**
-            • Баланс: **$balance ⭐️ Stars**
-            
-            ${if (!isVip) "Оформить подписку: /vip" else "Спасибо за поддержку KuoteX!"}
-        """.trimIndent()
-
-        sendReply(text, chat.id, repository)
+    private suspend fun status(repository: MessengerRepository) {
+        val uid = repository.activeAccountFlow.first()?.id
+        val user = KuoteXEcosystemFirestoreManager.currentUserState.value?.takeIf { it.userId == uid }
+        val text = when {
+            user == null -> "Войдите в аккаунт и дождитесь синхронизации профиля."
+            !user.isVipActive() -> "Нет активной подписки."
+            user.vipExpiration == 0L -> "Бессрочная подписка."
+            else -> "Подписка активна до ${vipDate(user.vipExpiration)}."
+        }
+        reply(repository, "✦ KuoteX VIP\n$text\nДоступно голосов: ${user?.availableBoostVotes ?: 0}",
+            listOf(row("Выбрать срок", "vip:plans")))
     }
 
-    override suspend fun onCallbackQuery(
-        callbackData: String,
-        messageId: String,
-        chat: Chat,
-        repository: MessengerRepository
-    ) {
-        when (callbackData) {
-            "pay_vip_300" -> {
-                // Process atomic transaction via KuoteXEcosystemFirestoreManager
-                val userId = KuoteXEcosystemFirestoreManager.currentUserState.value?.userId ?: chat.id
-                val idempotencyKey = "vip_pay_${UUID.randomUUID()}"
-
-                CoroutineScope(Dispatchers.IO).launch {
-                    val result = KuoteXEcosystemFirestoreManager.activateVipSubscriptionAtomic(
-                        userId = userId,
-                        months = 1,
-                        idempotencyKey = idempotencyKey,
-                        price = 300L
-                    )
-
-                    result.fold(
-                        onSuccess = { userDoc ->
-                            val successMsg = """
-                                🎉 **Оплата прошла успешно!**
-                                
-                                Подписка **KuoteX VIP** успешно активирована на 30 дней!
-                                
-                                ⭐️ **Начислено +4 буст-голоса** для прокачки каналов.
-                                👑 Значок VIP и расширенные возможности профиля уже доступны в вашем аккаунте.
-                            """.trimIndent()
-                            sendReply(successMsg, chat.id, repository)
-                        },
-                        onFailure = { error ->
-                            val errorMsg = "❌ Не удалось завершить транзакцию: ${error.localizedMessage ?: "Недостаточно средств на балансе"}. Пополните баланс Stars и повторите попытку."
-                            sendReply(errorMsg, chat.id, repository)
-                        }
-                    )
-                }
+    override suspend fun onCallbackQuery(callbackData: String, messageId: String, chat: Chat, repository: MessengerRepository) {
+        if (chat.id != id || !processing.tryLock()) return
+        try {
+            val parts = callbackData.split(':')
+            val plan = vipPlans.find { it.months == parts.getOrNull(2)?.toIntOrNull() }
+            val uid = repository.activeAccountFlow.first()?.id
+            when {
+                callbackData == "vip:status" -> status(repository)
+                callbackData.startsWith("vip:plan:") && plan != null -> offer(repository, plan)
+                callbackData.startsWith("vip:pay:") && plan != null && parts.size in 5..6 && parts[3] in vipProviders ->
+                    invoice(repository, VipCheckout.create(uid ?: throw VipFailure("AUTH_REQUIRED"), plan, parts[3], parts[4], parts.getOrNull(5)), false)
+                callbackData.startsWith("vip:check:") && parts.size == 3 ->
+                    invoice(repository, VipCheckout.status(uid ?: throw VipFailure("AUTH_REQUIRED"), parts[2]), true)
+                else -> plans(repository)
             }
-            "info_vip" -> {
-                val helpText = """
-                    🌟 **Привилегии KuoteX VIP:**
-                    
-                    • ⭐️ **4 голоса буста** для прокачки любых каналов и групп
-                    • 👑 **Эксклюзивный значок VIP** рядом с именем
-                    • 🎁 **До 6 закрепленных анимированных подарков** в шапке профиля
-                    • 🎨 **Кастомизация каналов**: цвета, эмодзи-статусы, обои
-                    • ⚡️ **Увеличенная скорость** отправки медиа и лимит историй
-                """.trimIndent()
-                sendReply(helpText, chat.id, repository)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = when ((e as? VipFailure)?.reason) {
+                "NOT_CONFIGURED" -> "Этот способ оплаты пока не подключён. Выберите другой."
+                "AUTH_REQUIRED", "PROFILE_MISSING" -> "Войдите в аккаунт и дождитесь синхронизации профиля."
+                "LIFETIME" -> "У вас уже есть бессрочная подписка."
+                "EXPIRED" -> "Ссылка устарела. Если вы уже оплатили счёт, проверьте его статус."
+                "IN_PROGRESS", "RATE_LIMITED" -> "Подождите несколько секунд и повторите запрос."
+                "ORDER_NOT_FOUND" -> "Счёт недоступен для этого аккаунта."
+                else -> "Сервис недоступен. Повторите запрос позже. Если уже оплатили, проверьте прежний счёт."
             }
+            reply(repository, message, listOf(row("Выбрать срок", "vip:plans")))
+        } finally {
+            processing.unlock()
         }
     }
 
-    private suspend fun sendReplyWithMarkup(
-        text: String,
-        jsonMarkup: String,
-        chatId: String,
-        repository: MessengerRepository
-    ) {
-        val sanitizedText = MessageSanitizer.sanitize(text)
-        val replyMsg = com.example.ui.Message(
-            id = UUID.randomUUID().toString(),
-            chatId = chatId,
-            senderId = "bot_$id",
-            text = sanitizedText,
-            buttonsData = jsonMarkup,
-            timestamp = System.currentTimeMillis()
+    private suspend fun invoice(repository: MessengerRepository, order: VipOrder, checking: Boolean) {
+        val target = order.giftTo?.let { "Подарок для ID $it\n" }.orEmpty()
+        if (order.paid) {
+            val expiry = if (order.expires > 0) "Срок по этому платежу — до ${vipDate(order.expires)}." else "Бессрочный VIP."
+            reply(repository, "${target}✓ Оплата подтверждена · ${order.price}\n$expiry", listOf(row("Моя подписка", "vip:status")))
+            return
+        }
+        val instruction = when {
+            order.provider == "kofi" -> "\n\nВнесите ровно ${order.price} одним разовым платежом. Скопируйте в поле Message только этот код и отметьте сообщение как приватное:\nKX-${order.id}"
+            else -> ""
+        }
+        val note = if (checking) "\n\nПодтверждения пока нет. Если уже оплатили, не платите повторно." else ""
+        reply(repository, "${target}KuoteX VIP  ·  ${order.plan.label}\n${vipProviders[order.provider]}  ·  ${order.price}$instruction$note",
+            listOf(listOf(InlineKeyboardButton("Оплатить ${order.price} ↗", url = order.url)),
+                row("Проверить оплату", "vip:check:${order.id}"), row("Тарифы для себя", "vip:plans")))
+    }
+
+    private suspend fun reply(repository: MessengerRepository, text: String, rows: List<List<InlineKeyboardButton>>) {
+        val markup = BotApiMoshi.moshi.adapter(InlineKeyboardMarkup::class.java).toJson(InlineKeyboardMarkup(rows))
+        val body = MessageSanitizer.sanitize(text)
+        val message = com.example.ui.Message(
+            id = UUID.randomUUID().toString(), chatId = id, senderId = "bot_$id", text = body,
+            buttonsData = markup, timestamp = System.currentTimeMillis()
         )
-        repository.insertMessageAndUpdateChat(replyMsg, sanitizedText, name)
+        repository.insertMessageAndUpdateChat(message, body, name)
     }
 }

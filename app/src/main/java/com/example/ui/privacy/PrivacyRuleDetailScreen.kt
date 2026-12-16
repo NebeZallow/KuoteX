@@ -1,5 +1,9 @@
 package com.example.ui.privacy
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -58,6 +62,7 @@ fun PrivacyRuleDetailScreen(
     val savedState by PrivacySettingsManager.state.collectAsStateWithLifecycle()
     val drafts by PrivacySettingsManager.activeDrafts.collectAsStateWithLifecycle()
 
+    val vip = com.example.ui.vipUser()?.isVipActive() == true
     val savedConfig = savedState.rule(ruleKey)
     val draftConfig = drafts[ruleKey] ?: savedConfig
     val isDirty = draftConfig != savedConfig
@@ -69,7 +74,21 @@ fun PrivacyRuleDetailScreen(
         PrivacySettingsManager.updateDraft(ruleKey, transform(draftConfig))
     }
 
+    val scope = rememberCoroutineScope()
+    var syncPrompt by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     fun commitAndExit() {
+        if (!vip && ((ruleKey == PrivacyRuleKey.MESSAGES && draftConfig.messageMode == MessagePrivacyMode.PAID_STARS) ||
+            (ruleKey == PrivacyRuleKey.VOICE_MESSAGES && draftConfig.audience != PrivacyAudience.EVERYONE))) {
+            showPremiumDialog = true
+            return
+        }
+        if (ruleKey == PrivacyRuleKey.LAST_SEEN || ruleKey == PrivacyRuleKey.VOICE_MESSAGES ||
+            ruleKey == PrivacyRuleKey.PROFILE_PHOTOS) {
+            syncPrompt = true
+            return
+        }
         PrivacySettingsManager.commitDraft(ruleKey)
         if (ruleKey == PrivacyRuleKey.INVITES) {
             val mapped = when (draftConfig.audience) {
@@ -80,6 +99,61 @@ fun PrivacyRuleDetailScreen(
             viewModel.updateActiveUserGroupInvitePrivacy(mapped)
         }
         navController.popBackStack()
+    }
+
+    if (syncPrompt) {
+        val contactIds = if (draftConfig.audience == PrivacyAudience.CONTACTS)
+            contacts.filter { it.isRegistered }.map { it.id } else emptyList()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!syncing) syncPrompt = false },
+            title = { androidx.compose.material3.Text(
+                if (ruleKey == PrivacyRuleKey.PROFILE_PHOTOS) "Применить к фото профиля и публикациям?" else "Применить в личных чатах?"
+            ) },
+            text = { androidx.compose.material3.Text(
+                "KuoteX сохранит на сервере правило доступа и идентификаторы исключений. Список доступен только вам." +
+                    if (draftConfig.audience == PrivacyAudience.CONTACTS)
+                        " Будут учтены зарегистрированные контакты (${contactIds.size}) на момент сохранения. При изменении контактов сохраните правило повторно."
+                    else ""
+            ) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(enabled = !syncing, onClick = {
+                    syncing = true
+                    scope.launch {
+                        try {
+                            val uid = requireNotNull(activeAccount?.id)
+                            check(uid == com.example.data.safeCurrentFirebaseUser()?.uid)
+                            val voice = ruleKey == PrivacyRuleKey.VOICE_MESSAGES
+                            val kind = when (ruleKey) {
+                                PrivacyRuleKey.VOICE_MESSAGES -> "voice"
+                                PrivacyRuleKey.PROFILE_PHOTOS -> "profile_photos"
+                                else -> "presence"
+                            }
+                            val ref = com.example.data.FirestoreClientProvider.getFirestore()
+                                .document("users/$uid/audiences/$kind")
+                            if (voice && !vip) ref.delete().await()
+                            else if (ruleKey == PrivacyRuleKey.PROFILE_PHOTOS) {
+                                val chats = viewModel.repository.allChats.first()
+                                val members = viewModel.repository.getAllGroupMembers().first()
+                                val audience = draftConfig.photoAudience(uid, chats, members)
+                                ref.set(audience.audienceDocument(contactIds)).await()
+                            } else ref.set(draftConfig.audienceDocument(contactIds)).await()
+                            if (uid == com.example.data.safeCurrentFirebaseUser()?.uid) {
+                                PrivacySettingsManager.saveRule(ruleKey, draftConfig)
+                                PrivacySettingsManager.discardDraft(ruleKey)
+                                syncPrompt = false
+                                navController.popBackStack()
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) {
+                            Toast.makeText(context, "Правило не сохранено. Проверьте подключение и доступ.", Toast.LENGTH_LONG).show()
+                        } finally { syncing = false }
+                    }
+                }) { androidx.compose.material3.Text(if (syncing) "Сохраняем…" else "Применить") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(enabled = !syncing, onClick = { syncPrompt = false }) {
+                androidx.compose.material3.Text("Отмена")
+            } }
+        )
     }
 
     fun discardAndExit() {
@@ -110,7 +184,8 @@ fun PrivacyRuleDetailScreen(
         PrivacyTopBar(
             title = ruleKey.title,
             onBack = { handleBack() },
-            showSaveButton = isDirty,
+            showSaveButton = isDirty || ruleKey == PrivacyRuleKey.LAST_SEEN ||
+                ruleKey == PrivacyRuleKey.VOICE_MESSAGES || ruleKey == PrivacyRuleKey.PROFILE_PHOTOS,
             onSave = { commitAndExit() },
             backTestTag = "privacy_rule_back_${ruleKey.routeKey}",
             saveTestTag = "privacy_rule_save_${ruleKey.routeKey}"
@@ -160,10 +235,11 @@ fun PrivacyRuleDetailScreen(
                             PrivacyRadioRow(
                                 title = mode.label,
                                 selected = draftConfig.messageMode == mode,
-                                isLocked = mode == MessagePrivacyMode.PAID_STARS && !savedState.hasPremiumUnlocked,
+                                isLocked = mode == MessagePrivacyMode.PAID_STARS && !vip,
                                 testTag = "privacy_msg_mode_${mode.code}",
                                 onClick = {
-                                    updateDraft { it.copy(messageMode = mode) }
+                                    if (!vip && mode == MessagePrivacyMode.PAID_STARS) showPremiumDialog = true
+                                    else updateDraft { it.copy(messageMode = mode) }
                                 }
                             )
                         }
@@ -194,10 +270,12 @@ fun PrivacyRuleDetailScreen(
                                 selected = draftConfig.audience == audience,
                                 isLocked = ruleKey == PrivacyRuleKey.VOICE_MESSAGES &&
                                     audience != PrivacyAudience.EVERYONE &&
-                                    !savedState.hasPremiumUnlocked,
+                                    !vip,
                                 testTag = "privacy_audience_${audience.code}",
                                 onClick = {
-                                    updateDraft { it.copy(audience = audience) }
+                                    if (!vip && ruleKey == PrivacyRuleKey.VOICE_MESSAGES &&
+                                        audience != PrivacyAudience.EVERYONE) showPremiumDialog = true
+                                    else updateDraft { it.copy(audience = audience) }
                                 }
                             )
                         }
@@ -212,6 +290,8 @@ fun PrivacyRuleDetailScreen(
             ) {
                 Column {
                     Spacer(modifier = Modifier.height(12.dp))
+                    Text("Предпросмотр тарифа. Цена сохранится на устройстве. Отправка остаётся бесплатной, звёзды не списываются.",
+                        modifier = Modifier.padding(16.dp), color = PrivacyColors.TextPrimary)
                     PrivacyCard(header = "Плата за входящее сообщение") {
                         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
                             Row(
@@ -565,13 +645,16 @@ fun PrivacyRuleDetailScreen(
     if (showPremiumDialog) {
         TelegramStyleDialog(
             onDismissRequest = { showPremiumDialog = false },
-            title = "KuoteX Premium",
-            dismissLabel = null,
-            confirmLabel = "Понятно",
-            onConfirm = { showPremiumDialog = false }
+            title = "KuoteX VIP",
+            dismissLabel = "Закрыть",
+            confirmLabel = "Тарифы",
+            onConfirm = {
+                showPremiumDialog = false
+                navController.navigateSafe("settings/vip")
+            }
         ) {
             Text(
-                text = "С подпиской KuoteX Premium доступны расширенные настройки приватности: гибкое управление входящими голосовыми и сообщениями, просмотр времени захода и прочтения, а также защита профиля.",
+                text = "С VIP можно настроить круг отправителей голосовых и цену входящих сообщений.",
                 color = PrivacyColors.TextPrimary,
                 fontSize = 15.sp,
                 lineHeight = 21.sp

@@ -69,8 +69,11 @@ object ChannelCustomizationManager {
                         discussionJoinRequestsRequired = obj.optBoolean("discussionJoinRequestsRequired", base.discussionJoinRequestsRequired),
                         isPublic = obj.optBoolean("isPublic", base.isPublic),
                         inviteLink = if (obj.has("inviteLink")) obj.optString("inviteLink", base.inviteLink) else base.inviteLink,
-                        description = if (obj.has("description")) obj.optString("description", base.description) else base.description,
-                        avatarUrl = if (!obj.has("avatarUrl") || obj.isNull("avatarUrl")) base.avatarUrl else obj.optString("avatarUrl", "").ifBlank { null },
+                        description = if (obj.has("description")) obj.optString("description", base.description)
+                            .takeUnless { it == "«Контроль над обществом возможен только там, где люди соглашаются его принять. Но разум — он не подчиняется. Он ищет путь.»" }
+                            .orEmpty() else base.description,
+                        avatarUrl = if (!obj.has("avatarUrl") || obj.isNull("avatarUrl")) base.avatarUrl
+                            else obj.optString("avatarUrl", "").takeIf(com.example.data.AvatarStorageManager::isProfilePhoto),
                         subscriberCount = obj.optInt("subscriberCount", base.subscriberCount),
                         restrictSavingContent = obj.optBoolean("restrictSavingContent", base.restrictSavingContent)
                     )
@@ -129,14 +132,15 @@ object ChannelCustomizationManager {
         }
     }
 
-    fun updateAvatar(chatId: String, avatarUrl: String) {
+    fun updateAvatar(chatId: String, avatarUrl: String, localEdit: Boolean = false) {
+        if (customizations.value[chatId]?.avatarUrl == avatarUrl) return
         customizations.update { map ->
             val current = map[chatId] ?: ChannelCustomization(chatId = chatId)
             val updated = current.copy(avatarUrl = avatarUrl)
             map + (chatId to updated)
         }
         persistAppearances()
-        logAdminAction(
+        if (localEdit) logAdminAction(
             chatId = chatId,
             title = "Обновлен аватар",
             details = "Загружена новая фотография профиля"
@@ -299,7 +303,7 @@ object ChannelCustomizationManager {
                     BoosterUser(
                         userId = "me",
                         userName = "Вы",
-                        avatarUrl = "https://picsum.photos/seed/my_avatar/100",
+                        avatarUrl = "",
                         boostsCount = 1,
                         levelGranted = 1,
                         timestamp = System.currentTimeMillis()
@@ -886,7 +890,7 @@ object ChannelCustomizationManager {
             val currentList = map[chatId] ?: emptyList()
             val newLog = AdminActionLog(
                 adminName = "Вы (Администратор)",
-                adminAvatar = "https://picsum.photos/seed/my_avatar/100",
+                adminAvatar = "",
                 actionTitle = title,
                 details = details,
                 timestamp = System.currentTimeMillis()

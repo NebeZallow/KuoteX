@@ -147,7 +147,7 @@ fun ChannelDirectMessagesChatScreen(
     val isThreadMuted = mutedThreads.contains(threadId)
 
     val dmMessages by viewModel.getMessages(threadId).collectAsStateWithLifecycle(initialValue = emptyList())
-    val userStarsBalance = userState?.balance ?: 0L
+    val userStarsBalance = userState?.takeIf { it.userId == activeAccount?.id }?.balance ?: 0L
 
     var inputText by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }

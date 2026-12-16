@@ -75,7 +75,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,13 +97,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.data.AvatarStorageManager
-import com.example.data.EntityType
 import com.example.ui.AppViewModel
 import com.example.ui.components.TelegramEmojiPickerBottomSheet
 import com.example.ui.navigateSafe
 import com.example.ui.popBackStackSafe
-import kotlinx.coroutines.launch
 
 /**
  * ChannelGroupAdminScreen ("Изменить")
@@ -153,33 +149,16 @@ fun ChannelGroupAdminScreen(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showLeaveConfirmDialog by remember { mutableStateOf(false) }
     var deleteForAllSubscribers by remember { mutableStateOf(true) }
-    val scope = rememberCoroutineScope()
+    val uploads by viewModel.photoProgress.collectAsStateWithLifecycle()
+    val uploading = chatId in uploads
 
-    val channelAvatar = remember(chatId, customization.avatarUrl) {
-        AvatarStorageManager.getAvatar(
-            context,
-            if (chat?.isGroup == true) EntityType.GROUP else EntityType.CHANNEL,
-            chatId,
-            customization.avatarUrl
-        )
-    }
-    val hasCustomChannelAvatar = remember(chatId, channelAvatar) {
-        AvatarStorageManager.hasCustomAvatar(
-            context,
-            if (chat?.isGroup == true) EntityType.GROUP else EntityType.CHANNEL,
-            chatId
-        )
-    }
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val channelAvatar = com.example.ui.rememberChatPhoto(chatId, isGroup, customization.avatarUrl)
+    val photoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val entityType = if (chat?.isGroup == true) EntityType.GROUP else EntityType.CHANNEL
-                val savedPath = AvatarStorageManager.saveAvatarFromUri(context, uri, entityType, chatId)
-                ChannelCustomizationManager.updateAvatar(chatId, savedPath)
-                Toast.makeText(context, "Фотография успешно сохранена!", Toast.LENGTH_SHORT).show()
-            }
+        val uid = activeAccount?.id
+        if (uri != null && uid != null && canChangeInfo) {
+            viewModel.publishPhotos(uid, listOf(uri), chatId = chatId)
         }
     }
 
@@ -461,14 +440,14 @@ fun ChannelGroupAdminScreen(
                                     .size(56.dp)
                                     .clip(CircleShape)
                                     .background(Brush.linearGradient(listOf(Color(0xFFBA7EFC), Color(0xFF8F52E6))))
-                                    .clickable(enabled = canChangeInfo) {
+                            .clickable(enabled = canChangeInfo && !uploading) {
                                         photoPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (hasCustomChannelAvatar || !customization.avatarUrl.isNullOrEmpty()) {
+                                if (channelAvatar != null) {
                                     AsyncImage(
                                         model = ImageRequest.Builder(context)
                                             .data(channelAvatar)
@@ -486,6 +465,7 @@ fun ChannelGroupAdminScreen(
                                         fontSize = 22.sp
                                     )
                                 }
+                        if (uploading) androidx.compose.material3.CircularProgressIndicator(color = Color.White)
                             }
 
                             Spacer(Modifier.width(14.dp))
@@ -558,7 +538,7 @@ fun ChannelGroupAdminScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
+                            .clickable(enabled = !uploading) {
                                         photoPickerLauncher.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                         )

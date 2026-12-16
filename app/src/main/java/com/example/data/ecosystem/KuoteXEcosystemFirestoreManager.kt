@@ -20,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,9 +83,6 @@ object KuoteXEcosystemFirestoreManager {
         return cleaned.ifBlank { "${fallbackPrefix}_${System.currentTimeMillis()}" }
     }
 
-    private fun isSampleGiftId(id: String): Boolean {
-        return id.startsWith("g_") || id.endsWith("_sample")
-    }
 
     // Local in-memory caching fallback for offline & fast UI rendering
     private val _currentUserState = MutableStateFlow<KuoteXUserDoc?>(null)
@@ -99,18 +97,55 @@ object KuoteXEcosystemFirestoreManager {
     private fun readCachedBalance(userId: String): Long? {
         val prefs = starsCachePrefs ?: return null
         val key = "$KEY_CACHED_BALANCE_PREFIX$userId"
-        return if (prefs.contains(key)) prefs.getLong(key, 1000L) else null
+        return if (prefs.contains(key)) prefs.getLong(key, 0L) else null
     }
 
     private fun saveCachedBalance(userId: String, balance: Long) {
         starsCachePrefs?.edit()?.putLong("$KEY_CACHED_BALANCE_PREFIX$userId", balance.coerceAtLeast(0L))?.apply()
     }
 
+    /** A provider webhook can update the profile while checkout is open in another app. */
+    suspend fun watchVipProfile(uid: String?) {
+        if (uid == null) {
+            _currentUserState.value = null
+            return
+        }
+        val db = getDbOrNull() ?: return
+        callbackFlow<KuoteXUserDoc?> {
+            val listener = db.collection(COLLECTION_USERS).document(uid).addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error == null && snapshot != null && !snapshot.metadata.hasPendingWrites()) {
+                    trySend(runCatching { snapshot.toObject(KuoteXUserDoc::class.java) }.getOrNull())
+                } else if (error != null) trySend(null)
+            }
+            awaitClose { listener.remove() }
+        }.collectLatest { user ->
+            if (currentAuthUid() != uid) return@collectLatest
+            if (user == null) {
+                _currentUserState.update { it?.takeIf { profile -> profile.userId == uid }
+                    ?.copy(vipStatus = false, availableBoostVotes = 0) }
+                return@collectLatest
+            }
+            saveCachedBalance(uid, user.balance)
+            _currentUserState.value = user
+            if (user.vipStatus && user.vipExpiration > 0L) {
+                while (true) {
+                    val left = user.vipExpiration - System.currentTimeMillis()
+                    if (left <= 0) break
+                    kotlinx.coroutines.delay(left.coerceAtMost(60_000L))
+                }
+                _currentUserState.update { current ->
+                    if (current?.userId == uid && current.vipExpiration == user.vipExpiration)
+                        current.copy(vipStatus = false) else current
+                }
+            }
+        }
+    }
+
     fun ensureUserStateLoaded(userId: String, username: String = "user", displayName: String = "User") {
         val resolvedId = userId.ifBlank { "me" }
         val existing = _currentUserState.value
         if (existing != null && existing.userId == resolvedId) return
-        val cachedBal = readCachedBalance(resolvedId) ?: 1000L
+        val cachedBal = readCachedBalance(resolvedId) ?: 0L
         _currentUserState.value = KuoteXUserDoc(
             userId = resolvedId,
             username = username.ifBlank { "user" },
@@ -151,99 +186,6 @@ object KuoteXEcosystemFirestoreManager {
     fun pinCollectibleToUsername(userId: String, gift: CollectibleGift?) {
         _userPinnedCollectible.update { current ->
             current + (userId to gift)
-        }
-    }
-
-    /**
-     * Default sample gift documents matching Telegram references.
-     */
-    fun sampleUserGiftDocs(userId: String): List<KuoteXUserGiftDoc> {
-        return listOf(
-            KuoteXUserGiftDoc(
-                userGiftId = "g_heart_1",
-                catalogGiftId = "gift_heart_box_008",
-                senderId = "alex",
-                receiverId = userId,
-                isPinnedToHeader = true,
-                pinOrderIndex = 0,
-                upgradeLevel = 2,
-                cachedTitle = "Сердце с бантом",
-                cachedEmoji = "💝",
-                cachedColorHex = "#2E081E"
-            ),
-            KuoteXUserGiftDoc(
-                userGiftId = "g_bear_1",
-                catalogGiftId = "gift_teddy_bear_007",
-                senderId = "Сестра.",
-                receiverId = userId,
-                isPinnedToHeader = true,
-                pinOrderIndex = 1,
-                upgradeLevel = 1,
-                cachedTitle = "Плюшевый Мишка",
-                cachedEmoji = "🧸",
-                cachedColorHex = "#261E14"
-            ),
-            KuoteXUserGiftDoc(
-                userGiftId = "g_bear_2",
-                catalogGiftId = "gift_teddy_bear_007",
-                senderId = "round_fan",
-                receiverId = userId,
-                isPinnedToHeader = true,
-                pinOrderIndex = 2,
-                upgradeLevel = 1,
-                cachedTitle = "Плюшевый Мишка",
-                cachedEmoji = "🧸",
-                cachedColorHex = "#261E14"
-            ),
-            KuoteXUserGiftDoc(
-                userGiftId = "g_bear_3",
-                catalogGiftId = "gift_teddy_bear_007",
-                senderId = "Аноним",
-                receiverId = userId,
-                isPinnedToHeader = true,
-                pinOrderIndex = 3,
-                upgradeLevel = 1,
-                cachedTitle = "Плюшевый Мишка",
-                cachedEmoji = "🧸",
-                cachedColorHex = "#261E14"
-            ),
-            KuoteXUserGiftDoc(
-                userGiftId = "g_gold_1",
-                catalogGiftId = "gift_golden_present_009",
-                senderId = "best_friend",
-                receiverId = userId,
-                isPinnedToHeader = true,
-                pinOrderIndex = 4,
-                upgradeLevel = 3,
-                cachedTitle = "Золотой Подарок",
-                cachedEmoji = "🎁",
-                cachedColorHex = "#2D2206"
-            ),
-            KuoteXUserGiftDoc(
-                userGiftId = "g_dragon_1",
-                catalogGiftId = "gift_cyber_dragon_001",
-                senderId = "durov",
-                receiverId = userId,
-                isPinnedToHeader = true,
-                pinOrderIndex = 5,
-                upgradeLevel = 4,
-                cachedTitle = "Cyber Dragon 2026",
-                cachedEmoji = "🐉",
-                cachedColorHex = "#1E1B4B"
-            )
-        )
-    }
-
-    /**
-     * Initializes gifts for a user if not already in memory/cache.
-     */
-    fun initializeUserGiftsIfEmpty(userId: String, gifts: List<KuoteXUserGiftDoc> = sampleUserGiftDocs(userId)) {
-        _pinnedGiftsMap.update { currentMap ->
-            if (currentMap[userId].isNullOrEmpty()) {
-                currentMap + (userId to gifts)
-            } else {
-                currentMap
-            }
         }
     }
 
@@ -1044,7 +986,7 @@ object KuoteXEcosystemFirestoreManager {
                         userId = userId,
                         username = username,
                         displayName = displayName,
-                        balance = readCachedBalance(userId) ?: 1000L,
+                        balance = readCachedBalance(userId) ?: 0L,
                         role = role
                     )
                 }
@@ -1066,7 +1008,7 @@ object KuoteXEcosystemFirestoreManager {
                         userId = userId,
                         username = safeUsername,
                         displayName = safeDisplayName,
-                        balance = 1000L,
+                        balance = 0L,
                         role = "user",
                         vipStatus = false,
                         vipExpiration = 0L,
@@ -1101,13 +1043,26 @@ object KuoteXEcosystemFirestoreManager {
                         userId = userId,
                         username = username,
                         displayName = displayName,
-                        balance = readCachedBalance(userId) ?: 1000L,
+                        balance = readCachedBalance(userId) ?: 0L,
                         role = role
                     )
                 }
             }
         }
     }
+
+    // A cached balance is for display only. A failed transaction must never become a local purchase.
+    private fun starsPayer(expected: String): String {
+        val uid = currentAuthUid()
+        check(!uid.isNullOrBlank() && (expected == uid || expected == "me")) {
+            "Для списания звёзд войдите в свой аккаунт KuoteX."
+        }
+        return uid
+    }
+
+    private fun failedStarsDebit(cause: Exception) = IllegalStateException(
+        "Не удалось подтвердить списание. Проверьте историю в разделе «Звёзды».", cause
+    )
 
     /**
      * ATOMIC TRANSACTION: Process Gift Purchase and Transfer to Profile Header
@@ -1129,21 +1084,10 @@ object KuoteXEcosystemFirestoreManager {
         val resolvedSenderDisplay = if (isAnonymous) "" else senderName.trim()
         val resolvedSenderAvatar = if (isAnonymous) "" else senderAvatarUrl.trim()
 
-        val safeTargetFallback = if (targetUserId.isBlank() || targetUserId == "me") {
-            currentAuthUid()?.takeIf { it.isNotBlank() } ?: senderUserId.ifBlank { "me" }
-        } else {
-            targetUserId
-        }
         try {
             val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val authUid = currentAuthUid()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("User not signed in")
-            val effectiveSenderId = authUid
-            val effectiveTargetId = if (targetUserId.isBlank() || targetUserId == "me") {
-                authUid
-            } else {
-                targetUserId.take(128)
-            }
+            val effectiveSenderId = starsPayer(senderUserId)
+            val effectiveTargetId = if (targetUserId.isBlank() || targetUserId == "me") effectiveSenderId else targetUserId.take(128)
             val safeIdempotencyKey = sanitizeFirestoreId(idempotencyKey, "buy")
             val safeCatalogGiftId = sanitizeFirestoreId(catalogGiftId, "gift")
 
@@ -1162,14 +1106,14 @@ object KuoteXEcosystemFirestoreManager {
                 val senderSnap = transaction.get(senderRef)
                 val catalogSnap = transaction.get(catalogRef)
 
-                val senderBalance = senderSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: 1000L)
+                val senderBalance = checkNotNull(senderSnap.getLong("balance"))
                 val catalogData = catalogSnap.toObject(KuoteXCatalogGiftDoc::class.java)
                     ?: _catalogGifts.value.find { it.catalogGiftId == safeCatalogGiftId }
                     ?: throw IllegalArgumentException("Gift $safeCatalogGiftId not found in catalog")
 
                 val giftPrice = catalogData.price
                 if (senderBalance < giftPrice) {
-                    throw InsufficientBalanceException("Insufficient balance ($senderBalance < $giftPrice)")
+                    throw InsufficientBalanceException("Недостаточно звёзд ($senderBalance < $giftPrice)")
                 }
 
                 val availSupply = catalogData.availableSupply
@@ -1182,35 +1126,21 @@ object KuoteXEcosystemFirestoreManager {
                     (senderSnap.getLong("pinned_gifts_count") ?: 0L).toInt()
                 } else {
                     _pinnedGiftsMap.value[effectiveTargetId]?.count {
-                        it.isPinnedToHeader && !isSampleGiftId(it.userGiftId)
+                        it.isPinnedToHeader
                     } ?: 0
                 }
                 val shouldPin = pinToHeader && (targetPinnedCount < 12)
 
                 // 1. Deduct sender balance (and increment pinned_gifts_count if self-gift)
                 val newSenderBalance = senderBalance - giftPrice
-                if (senderSnap.exists()) {
-                    val senderUpdates = mutableMapOf<String, Any>(
-                        "balance" to newSenderBalance,
-                        "updated_at" to now
-                    )
-                    if (isSelfGift && shouldPin) {
-                        senderUpdates["pinned_gifts_count"] = (targetPinnedCount + 1).coerceAtMost(12)
-                    }
-                    transaction.update(senderRef, senderUpdates)
-                } else {
-                    val fallbackUser = KuoteXUserDoc(
-                        userId = effectiveSenderId,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        balance = newSenderBalance.coerceIn(0L, 1000L),
-                        role = "user",
-                        pinnedGiftsCount = if (isSelfGift && shouldPin) 1 else 0,
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    transaction.set(senderRef, fallbackUser.toFirestoreMap())
+                val senderUpdates = mutableMapOf<String, Any>(
+                    "balance" to newSenderBalance,
+                    "updated_at" to now
+                )
+                if (isSelfGift && shouldPin) {
+                    senderUpdates["pinned_gifts_count"] = (targetPinnedCount + 1).coerceAtMost(12)
                 }
+                transaction.update(senderRef, senderUpdates)
 
                 // 2. Decrement catalog supply if limited
                 if (availSupply > 0) {
@@ -1287,17 +1217,9 @@ object KuoteXEcosystemFirestoreManager {
 
             val purchasedPrice = userGiftResult.giftCostStars.takeIf { it > 0L }
                 ?: (_catalogGifts.value.find { g -> g.catalogGiftId == safeCatalogGiftId }?.price ?: 100L)
-            saveCachedBalance(effectiveSenderId, ((_currentUserState.value?.balance ?: 1000L) - purchasedPrice).coerceAtLeast(0L))
-            _currentUserState.update { current ->
-                current?.let {
-                    if (it.userId == effectiveSenderId) {
-                        it.copy(balance = (it.balance - purchasedPrice).coerceAtLeast(0L))
-                    } else it
-                }
-            }
-
+            // The profile listener applies the committed balance exactly once.
             _pinnedGiftsMap.update { currentMap ->
-                val existing = currentMap[effectiveTargetId]?.toMutableList() ?: sampleUserGiftDocs(effectiveTargetId).toMutableList()
+                val existing = currentMap[effectiveTargetId].orEmpty().toMutableList()
                 if (existing.none { it.userGiftId == userGiftResult.userGiftId }) {
                     existing.add(0, userGiftResult)
                 }
@@ -1318,76 +1240,7 @@ object KuoteXEcosystemFirestoreManager {
                 return@withContext Result.failure(e)
             }
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USER_GIFTS/$userGiftId")
-            Log.w(TAG, "Remote Firestore gift purchase failed (${e.message}). Executing local atomic fallback.")
-
-            val catalogData = _catalogGifts.value.find { it.catalogGiftId == catalogGiftId }
-                ?: return@withContext Result.failure(IllegalArgumentException("Gift $catalogGiftId not found in catalog"))
-
-            val currentBalance = _currentUserState.value?.balance ?: 1000L
-            val giftPrice = catalogData.price
-            if (currentBalance < giftPrice) {
-                return@withContext Result.failure(InsufficientBalanceException("Недостаточно звёзд ($currentBalance < $giftPrice)"))
-            }
-
-            val availSupply = catalogData.availableSupply
-            if (availSupply != -1L && availSupply <= 0) {
-                return@withContext Result.failure(GiftSoldOutException("Gift is completely sold out"))
-            }
-
-            _currentUserState.update { curr ->
-                curr?.copy(balance = (curr.balance - giftPrice).coerceAtLeast(0L))
-                    ?: KuoteXUserDoc(userId = senderUserId, username = "me", displayName = "Me", balance = (1000L - giftPrice).coerceAtLeast(0L))
-            }
-
-            if (availSupply > 0) {
-                _catalogGifts.update { list ->
-                    list.map {
-                        if (it.catalogGiftId == catalogGiftId) it.copy(availableSupply = (it.availableSupply - 1).coerceAtLeast(0L)) else it
-                    }
-                }
-            }
-
-            val existing = _pinnedGiftsMap.value[safeTargetFallback]?.toMutableList()
-                ?: sampleUserGiftDocs(safeTargetFallback).toMutableList()
-            val realPinnedCount = existing.count { it.isPinnedToHeader && !isSampleGiftId(it.userGiftId) }
-            val shouldPin = pinToHeader && (realPinnedCount < 12)
-            val lottieFile = resolveGiftLottieAsset(catalogData.lottieAssetUrl, catalogData.emojiIcon, catalogData.title)
-
-            val localUserGift = KuoteXUserGiftDoc(
-                userGiftId = userGiftId,
-                catalogGiftId = catalogGiftId,
-                senderId = if (isAnonymous) "anonymous" else senderUserId,
-                receiverId = safeTargetFallback,
-                isPinnedToHeader = shouldPin,
-                pinOrderIndex = if (shouldPin) realPinnedCount else -1,
-                upgradeLevel = 1,
-                transferable = false,
-                message = message,
-                isAnonymous = isAnonymous,
-                acquiredAt = now,
-                cachedTitle = catalogData.title,
-                cachedEmoji = catalogData.emojiIcon,
-                cachedColorHex = catalogData.backdropColorHex,
-                senderName = resolvedSenderDisplay,
-                senderAvatarUrl = resolvedSenderAvatar,
-                giftCostStars = giftPrice,
-                lottieAssetUrl = lottieFile
-            )
-
-            if (existing.none { it.userGiftId == localUserGift.userGiftId }) {
-                existing.add(0, localUserGift)
-            }
-            _pinnedGiftsMap.update { currentMap ->
-                currentMap + (safeTargetFallback to existing)
-            }
-
-            com.example.ui.rating.UserRatingManager.recordDirectGiftPurchase(
-                senderUserId = senderUserId,
-                starsSpent = giftPrice.toInt()
-            )
-
-            Log.i(TAG, "Gift purchase completed locally: ${localUserGift.userGiftId} (${catalogData.title})")
-            Result.success(localUserGift)
+            Result.failure(failedStarsDebit(e))
         }
     }
 
@@ -1413,18 +1266,10 @@ object KuoteXEcosystemFirestoreManager {
         val now = System.currentTimeMillis()
         val resolvedSenderDisplay = if (isAnonymous) "" else senderName.trim()
         val resolvedSenderAvatar = if (isAnonymous) "" else senderAvatarUrl.trim()
-        val safeTargetFallback = if (targetUserId.isBlank() || targetUserId == "me") {
-            currentAuthUid()?.takeIf { it.isNotBlank() } ?: senderUserId.ifBlank { "me" }
-        } else {
-            targetUserId
-        }
-
         try {
             val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val authUid = currentAuthUid()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("User not signed in")
-            val effectiveSenderId = authUid
-            val effectiveTargetId = if (targetUserId.isBlank() || targetUserId == "me") authUid else targetUserId.take(128)
+            val effectiveSenderId = starsPayer(senderUserId)
+            val effectiveTargetId = if (targetUserId.isBlank() || targetUserId == "me") effectiveSenderId else targetUserId.take(128)
             val safeIdempotencyKey = sanitizeFirestoreId(idempotencyKey, "skin")
 
             val userGiftResult = db.runTransaction { transaction ->
@@ -1438,7 +1283,7 @@ object KuoteXEcosystemFirestoreManager {
                 val userGiftRef = db.collection(COLLECTION_USER_GIFTS).document(userGiftId)
                 val senderSnap = transaction.get(senderRef)
 
-                val senderBalance = senderSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: 1000L)
+                val senderBalance = checkNotNull(senderSnap.getLong("balance"))
                 if (senderBalance < skin.priceStars) {
                     throw InsufficientBalanceException("Недостаточно звёзд ($senderBalance < ${skin.priceStars})")
                 }
@@ -1448,34 +1293,20 @@ object KuoteXEcosystemFirestoreManager {
                     (senderSnap.getLong("pinned_gifts_count") ?: 0L).toInt()
                 } else {
                     _pinnedGiftsMap.value[effectiveTargetId]?.count {
-                        it.isPinnedToHeader && !isSampleGiftId(it.userGiftId)
+                        it.isPinnedToHeader
                     } ?: 0
                 }
                 val shouldPin = pinToHeader && (targetPinnedCount < 12)
                 val newSenderBalance = senderBalance - skin.priceStars
 
-                if (senderSnap.exists()) {
-                    val senderUpdates = mutableMapOf<String, Any>(
-                        "balance" to newSenderBalance,
-                        "updated_at" to now
-                    )
-                    if (isSelfGift && shouldPin) {
-                        senderUpdates["pinned_gifts_count"] = (targetPinnedCount + 1).coerceAtMost(12)
-                    }
-                    transaction.update(senderRef, senderUpdates)
-                } else {
-                    val fallbackUser = KuoteXUserDoc(
-                        userId = effectiveSenderId,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        balance = newSenderBalance.coerceIn(0L, 1000L),
-                        role = "user",
-                        pinnedGiftsCount = if (isSelfGift && shouldPin) 1 else 0,
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    transaction.set(senderRef, fallbackUser.toFirestoreMap())
+                val senderUpdates = mutableMapOf<String, Any>(
+                    "balance" to newSenderBalance,
+                    "updated_at" to now
+                )
+                if (isSelfGift && shouldPin) {
+                    senderUpdates["pinned_gifts_count"] = (targetPinnedCount + 1).coerceAtMost(12)
                 }
+                transaction.update(senderRef, senderUpdates)
 
                 val senderFallbackName = resolvedSenderDisplay.ifBlank {
                     senderSnap.getString("display_name")
@@ -1532,11 +1363,7 @@ object KuoteXEcosystemFirestoreManager {
                 userGiftDoc
             }.await()
 
-            saveCachedBalance(effectiveSenderId, ((_currentUserState.value?.balance ?: 1000L) - skin.priceStars).coerceAtLeast(0L))
-            _currentUserState.update { curr ->
-                curr?.let { if (it.userId == effectiveSenderId) it.copy(balance = (it.balance - skin.priceStars).coerceAtLeast(0L)) else it }
-            }
-
+            // The profile listener applies the committed balance exactly once.
             _collectibleMarketplaceGifts.update { list ->
                 val updated = list.map {
                     if (it.id == collectibleGiftId) it.copy(ownerId = effectiveTargetId, ownerName = "me", isForSale = false) else it
@@ -1546,7 +1373,7 @@ object KuoteXEcosystemFirestoreManager {
             }
 
             _pinnedGiftsMap.update { currentMap ->
-                val existing = currentMap[effectiveTargetId]?.toMutableList() ?: sampleUserGiftDocs(effectiveTargetId).toMutableList()
+                val existing = currentMap[effectiveTargetId].orEmpty().toMutableList()
                 if (existing.none { it.userGiftId == userGiftResult.userGiftId }) {
                     existing.add(0, userGiftResult)
                 }
@@ -1565,300 +1392,7 @@ object KuoteXEcosystemFirestoreManager {
                 return@withContext Result.failure(e)
             }
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USER_GIFTS/$userGiftId")
-            val currentBalance = _currentUserState.value?.balance ?: 1000L
-            if (currentBalance < skin.priceStars) {
-                return@withContext Result.failure(InsufficientBalanceException("Недостаточно звёзд ($currentBalance < ${skin.priceStars})"))
-            }
-
-            _currentUserState.update { curr ->
-                curr?.copy(balance = (curr.balance - skin.priceStars).coerceAtLeast(0L))
-                    ?: KuoteXUserDoc(userId = senderUserId, username = "me", displayName = "Me", balance = (1000L - skin.priceStars).coerceAtLeast(0L))
-            }
-
-            _collectibleMarketplaceGifts.update { list ->
-                val updated = list.map {
-                    if (it.id == collectibleGiftId) it.copy(ownerId = safeTargetFallback, ownerName = "me", isForSale = false) else it
-                }
-                rebuildCollectibleCollections(updated)
-                updated
-            }
-
-            val existing = _pinnedGiftsMap.value[safeTargetFallback]?.toMutableList()
-                ?: sampleUserGiftDocs(safeTargetFallback).toMutableList()
-            val realPinnedCount = existing.count { it.isPinnedToHeader && !isSampleGiftId(it.userGiftId) }
-            val shouldPin = pinToHeader && (realPinnedCount < 12)
-
-            val localDoc = KuoteXUserGiftDoc(
-                userGiftId = userGiftId,
-                catalogGiftId = "col_${skin.effectiveCollectionId}",
-                senderId = if (isAnonymous) "anonymous" else senderUserId,
-                receiverId = safeTargetFallback,
-                isPinnedToHeader = shouldPin,
-                pinOrderIndex = if (shouldPin) realPinnedCount else -1,
-                upgradeLevel = 1,
-                transferable = true,
-                message = message,
-                isAnonymous = isAnonymous,
-                acquiredAt = now,
-                cachedTitle = "${skin.baseTitle} (${skin.modelName})",
-                cachedEmoji = skin.emojiIcon,
-                cachedColorHex = skin.backdropColorHex,
-                senderName = resolvedSenderDisplay,
-                senderAvatarUrl = resolvedSenderAvatar,
-                giftCostStars = skin.priceStars,
-                isCollectible = true,
-                serialNumber = skin.serialNumber,
-                modelName = skin.modelName,
-                patternName = skin.patternName,
-                accentColorHex = skin.accentGlowHex,
-                lottieAssetUrl = skin.effectiveLottieAsset
-            )
-            if (existing.none { it.userGiftId == localDoc.userGiftId }) {
-                existing.add(0, localDoc)
-            }
-            _pinnedGiftsMap.update { it + (safeTargetFallback to existing) }
-
-            com.example.ui.rating.UserRatingManager.recordDirectGiftPurchase(
-                senderUserId = senderUserId,
-                starsSpent = skin.priceStars.toInt()
-            )
-            Result.success(localDoc)
-        }
-    }
-
-    /**
-     * ATOMIC TRANSACTION: Gift KuoteX Premium (3 / 6 / 12 months) using Stars.
-     * Applies VIP immediately for self-gifts or issues a claimable VIP pass to recipient's profile.
-     */
-    suspend fun giftPremiumSubscriptionAtomic(
-        senderUserId: String,
-        targetUserId: String,
-        months: Int,
-        priceStars: Long,
-        senderName: String = "",
-        senderAvatarUrl: String = "",
-        idempotencyKey: String
-    ): Result<KuoteXUserGiftDoc> = withContext(Dispatchers.IO) {
-        val safeTarget = targetUserId.ifBlank { senderUserId }
-        val authUid = currentAuthUid()?.takeIf { it.isNotBlank() }
-        val isSelfGift = (safeTarget == "me" || safeTarget == senderUserId || (authUid != null && safeTarget == authUid))
-        val now = System.currentTimeMillis()
-        val durationMs = months * 30L * 86400000L
-        val userGiftId = "ug_vip_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        val txId = "tx_vipp_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-
-        if (isSelfGift) {
-            val res = activateVipSubscriptionAtomic(senderUserId, months, idempotencyKey, priceStars)
-            return@withContext res.map {
-                KuoteXUserGiftDoc(
-                    userGiftId = userGiftId,
-                    catalogGiftId = "gift_premium_${months}m",
-                    senderId = authUid ?: senderUserId,
-                    receiverId = authUid ?: senderUserId,
-                    isPinnedToHeader = true,
-                    pinOrderIndex = 0,
-                    upgradeLevel = 5,
-                    acquiredAt = now,
-                    cachedTitle = "KuoteX Premium ($months мес.)",
-                    cachedEmoji = "⭐",
-                    cachedColorHex = "#241242",
-                    senderName = senderName,
-                    senderAvatarUrl = senderAvatarUrl,
-                    giftCostStars = priceStars,
-                    lottieAssetUrl = "gift_star_premium.json",
-                    premiumClaimed = true
-                )
-            }
-        }
-
-        try {
-            val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val effectiveSender = authUid ?: throw IllegalStateException("User not signed in")
-            val effectiveTarget = safeTarget.take(128)
-            val safeIdem = sanitizeFirestoreId(idempotencyKey, "vipp")
-
-            val passDoc = db.runTransaction { transaction ->
-                val idemRef = db.collection(COLLECTION_IDEMPOTENCY).document(safeIdem)
-                if (transaction.get(idemRef).exists()) {
-                    throw DuplicateTransactionException("Idempotency key already processed")
-                }
-
-                val senderRef = db.collection(COLLECTION_USERS).document(effectiveSender)
-                val userGiftRef = db.collection(COLLECTION_USER_GIFTS).document(userGiftId)
-                val ledgerRef = db.collection(COLLECTION_LEDGER_TX).document(txId)
-                val senderSnap = transaction.get(senderRef)
-
-                val balance = senderSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: 1000L)
-                if (balance < priceStars) {
-                    throw InsufficientBalanceException("Недостаточно звёзд ($balance < $priceStars)")
-                }
-
-                val newBalance = balance - priceStars
-                if (senderSnap.exists()) {
-                    transaction.update(senderRef, mapOf("balance" to newBalance, "updated_at" to now))
-                } else {
-                    val fallbackUser = KuoteXUserDoc(
-                        userId = effectiveSender,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        balance = newBalance.coerceIn(0L, 1000L),
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    transaction.set(senderRef, fallbackUser.toFirestoreMap())
-                }
-
-                val doc = KuoteXUserGiftDoc(
-                    userGiftId = userGiftId,
-                    catalogGiftId = "gift_premium_${months}m",
-                    senderId = effectiveSender,
-                    receiverId = effectiveTarget,
-                    isPinnedToHeader = true,
-                    pinOrderIndex = 0,
-                    upgradeLevel = 5,
-                    message = "KuoteX Premium на $months мес.",
-                    acquiredAt = now,
-                    cachedTitle = "KuoteX Premium ($months мес.)",
-                    cachedEmoji = "⭐",
-                    cachedColorHex = "#241242",
-                    senderName = senderName.ifBlank { senderSnap.getString("display_name") ?: "" },
-                    senderAvatarUrl = senderAvatarUrl,
-                    giftCostStars = priceStars,
-                    accentColorHex = "#A855F7",
-                    lottieAssetUrl = "gift_star_premium.json",
-                    premiumClaimed = false
-                )
-                transaction.set(userGiftRef, doc.toFirestoreMap())
-
-                transaction.set(
-                    ledgerRef,
-                    KuoteXLedgerTxDoc(
-                        txId = txId,
-                        idempotencyKey = safeIdem,
-                        type = LedgerTransactionType.VIP_SUBSCRIPTION.value,
-                        fromUserId = effectiveSender,
-                        toUserId = effectiveTarget,
-                        amount = priceStars,
-                        status = LedgerTransactionStatus.COMMITTED.value,
-                        metadata = mapOf("months" to months, "user_gift_id" to userGiftId),
-                        createdAt = now
-                    ).toFirestoreMap()
-                )
-                transaction.set(idemRef, mapOf("tx_id" to txId, "user_id" to effectiveSender, "created_at" to now))
-                doc
-            }.await()
-
-            saveCachedBalance(effectiveSender, ((_currentUserState.value?.balance ?: 1000L) - priceStars).coerceAtLeast(0L))
-            _currentUserState.update { curr ->
-                curr?.let { if (it.userId == effectiveSender) it.copy(balance = (it.balance - priceStars).coerceAtLeast(0L)) else it }
-            }
-            _pinnedGiftsMap.update { currentMap ->
-                val existing = currentMap[effectiveTarget]?.toMutableList() ?: sampleUserGiftDocs(effectiveTarget).toMutableList()
-                existing.add(0, passDoc)
-                currentMap + (effectiveTarget to existing)
-            }
-            com.example.ui.rating.UserRatingManager.recordDirectGiftPurchase(effectiveSender, priceStars.toInt())
-            Result.success(passDoc)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e is InsufficientBalanceException || e is DuplicateTransactionException) {
-                return@withContext Result.failure(e)
-            }
-            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USER_GIFTS/$userGiftId")
-            val currentBalance = _currentUserState.value?.balance ?: 1000L
-            if (currentBalance < priceStars) {
-                return@withContext Result.failure(InsufficientBalanceException("Недостаточно звёзд ($currentBalance < $priceStars)"))
-            }
-            _currentUserState.update { curr ->
-                curr?.copy(balance = (curr.balance - priceStars).coerceAtLeast(0L))
-            }
-            val localPass = KuoteXUserGiftDoc(
-                userGiftId = userGiftId,
-                catalogGiftId = "gift_premium_${months}m",
-                senderId = senderUserId,
-                receiverId = safeTarget,
-                isPinnedToHeader = true,
-                pinOrderIndex = 0,
-                upgradeLevel = 5,
-                message = "KuoteX Premium на $months мес.",
-                acquiredAt = now,
-                cachedTitle = "KuoteX Premium ($months мес.)",
-                cachedEmoji = "⭐",
-                cachedColorHex = "#241242",
-                senderName = senderName,
-                senderAvatarUrl = senderAvatarUrl,
-                giftCostStars = priceStars,
-                accentColorHex = "#A855F7",
-                lottieAssetUrl = "gift_star_premium.json",
-                premiumClaimed = false
-            )
-            _pinnedGiftsMap.update { currentMap ->
-                val existing = currentMap[safeTarget]?.toMutableList() ?: sampleUserGiftDocs(safeTarget).toMutableList()
-                existing.add(0, localPass)
-                currentMap + (safeTarget to existing)
-            }
-            Result.success(localPass)
-        }
-    }
-
-    private suspend fun redeemReceivedPremiumGiftsIfNeeded(uid: String, gifts: List<KuoteXUserGiftDoc>) {
-        val db = getDbOrNull() ?: return
-        val authUid = currentAuthUid() ?: return
-        if (uid != authUid) return
-
-        val unclaimed = gifts.filter {
-            it.catalogGiftId.startsWith("gift_premium_") && !it.premiumClaimed && it.receiverId == authUid
-        }
-        if (unclaimed.isEmpty()) return
-
-        for (gift in unclaimed) {
-            val months = gift.catalogGiftId
-                .removePrefix("gift_premium_")
-                .removeSuffix("m")
-                .toIntOrNull()
-                ?.coerceIn(1, 24) ?: 3
-            val now = System.currentTimeMillis()
-            val durationMs = months * 30L * 86400000L
-            try {
-                db.runTransaction { tx ->
-                    val userRef = db.collection(COLLECTION_USERS).document(authUid)
-                    val giftRef = db.collection(COLLECTION_USER_GIFTS).document(gift.userGiftId)
-                    val userSnap = tx.get(userRef)
-                    val giftSnap = tx.get(giftRef)
-                    if (!giftSnap.exists() || giftSnap.getBoolean("premium_claimed") == true) return@runTransaction
-
-                    val currentExp = userSnap.getLong("vip_expiration") ?: 0L
-                    val newExp = (if (currentExp > now) currentExp else now) + durationMs
-                    val currentVotes = (userSnap.getLong("available_boost_votes") ?: 0L).toInt()
-                    val newVotes = currentVotes + (4 * months)
-
-                    if (userSnap.exists()) {
-                        tx.update(
-                            userRef,
-                            mapOf(
-                                "vip_status" to true,
-                                "vip_expiration" to newExp,
-                                "available_boost_votes" to newVotes,
-                                "updated_at" to now
-                            )
-                        )
-                    }
-                    tx.update(giftRef, mapOf("premium_claimed" to true))
-                }.await()
-                _currentUserState.update { curr ->
-                    curr?.copy(
-                        vipStatus = true,
-                        vipExpiration = (if (curr.vipExpiration > now) curr.vipExpiration else now) + durationMs,
-                        availableBoostVotes = curr.availableBoostVotes + (4 * months),
-                        updatedAt = now
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to auto-claim Premium gift ${gift.userGiftId}: ${e.message}")
-            }
+            Result.failure(failedStarsDebit(e))
         }
     }
 
@@ -1896,7 +1430,7 @@ object KuoteXEcosystemFirestoreManager {
         }
         _currentUserState.update { curr ->
             curr?.copy(balance = curr.balance + starsCredited)
-                ?: KuoteXUserDoc(userId = userId, username = userId, displayName = userId, balance = 1000L + starsCredited)
+                ?: KuoteXUserDoc(userId = userId, username = userId, displayName = userId, balance = starsCredited)
         }
         com.example.ui.rating.UserRatingManager.recordGiftExchangeForStars(
             userId = userId,
@@ -1918,128 +1452,6 @@ object KuoteXEcosystemFirestoreManager {
             refundedStars = safeRefund.toInt()
         )
         return Result.success(safeRefund)
-    }
-
-    /**
-     * ATOMIC TRANSACTION: Activate or Extend KuoteX VIP Subscription
-     */
-    suspend fun activateVipSubscriptionAtomic(
-        userId: String,
-        months: Int = 1,
-        idempotencyKey: String,
-        price: Long = 300L
-    ): Result<KuoteXUserDoc> = withContext(Dispatchers.IO) {
-        val txId = "tx_vip_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-        val now = System.currentTimeMillis()
-        val durationMs = months * 30L * 86400000L
-
-        try {
-            val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val effectiveUserId = currentAuthUid()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("User not signed in")
-            val safeIdempotencyKey = sanitizeFirestoreId(idempotencyKey, "vip")
-            val updatedUser = db.runTransaction { transaction ->
-                val idempotencyRef = db.collection(COLLECTION_IDEMPOTENCY).document(safeIdempotencyKey)
-                if (transaction.get(idempotencyRef).exists()) {
-                    throw DuplicateTransactionException("Idempotency key already processed")
-                }
-
-                val userRef = db.collection(COLLECTION_USERS).document(effectiveUserId)
-                val ledgerRef = db.collection(COLLECTION_LEDGER_TX).document(txId)
-                val userSnap = transaction.get(userRef)
-
-                val currentBalance = userSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: 1000L)
-                if (currentBalance < price) {
-                    throw InsufficientBalanceException("Insufficient balance for VIP subscription ($currentBalance < $price)")
-                }
-
-                val currentVipExp = userSnap.getLong("vip_expiration") ?: 0L
-                val newVipExp = (if (currentVipExp > now) currentVipExp else now) + durationMs
-                val currentVotes = (userSnap.getLong("available_boost_votes") ?: 0L).toInt()
-                val newVotes = currentVotes + (4 * months)
-
-                val newBalance = currentBalance - price
-                val baseDoc = userSnap.toObject(KuoteXUserDoc::class.java)
-                    ?: KuoteXUserDoc(
-                        userId = effectiveUserId,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        createdAt = now
-                    )
-                val updatedDoc = baseDoc.copy(
-                    userId = effectiveUserId,
-                    balance = newBalance,
-                    vipStatus = true,
-                    vipExpiration = newVipExp,
-                    availableBoostVotes = newVotes,
-                    updatedAt = now
-                )
-
-                if (userSnap.exists()) {
-                    transaction.update(userRef, mapOf(
-                        "balance" to newBalance,
-                        "vip_status" to true,
-                        "vip_expiration" to newVipExp,
-                        "available_boost_votes" to newVotes,
-                        "updated_at" to now
-                    ))
-                } else {
-                    transaction.set(
-                        userRef,
-                        updatedDoc.copy(balance = newBalance.coerceIn(0L, 1000L), role = "user").toFirestoreMap()
-                    )
-                }
-
-                // Immutable Ledger Entry
-                val ledgerDoc = KuoteXLedgerTxDoc(
-                    txId = txId,
-                    idempotencyKey = safeIdempotencyKey,
-                    type = LedgerTransactionType.VIP_SUBSCRIPTION.value,
-                    fromUserId = effectiveUserId,
-                    toUserId = "system_kuotex_vip",
-                    amount = price,
-                    status = LedgerTransactionStatus.COMMITTED.value,
-                    metadata = mapOf("months" to months, "vip_expiration" to newVipExp),
-                    createdAt = now
-                )
-                transaction.set(ledgerRef, ledgerDoc.toFirestoreMap())
-
-                transaction.set(idempotencyRef, mapOf("tx_id" to txId, "user_id" to effectiveUserId, "created_at" to now))
-
-                updatedDoc
-            }.await()
-
-            _currentUserState.value = updatedUser
-            Result.success(updatedUser)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e is InsufficientBalanceException || e is DuplicateTransactionException) {
-                Log.e(TAG, "Failed VIP activation due to business constraint: ${e.message}")
-                return@withContext Result.failure(e)
-            }
-            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USERS/$userId")
-            Log.w(TAG, "Remote Firestore VIP activation failed (${e.message}). Activating locally.")
-            val currentBalance = _currentUserState.value?.balance ?: 1000L
-            if (currentBalance < price) {
-                return@withContext Result.failure(InsufficientBalanceException("Недостаточно Stars ($currentBalance < $price)"))
-            }
-            val currentVipExp = _currentUserState.value?.vipExpiration ?: 0L
-            val newVipExp = (if (currentVipExp > now) currentVipExp else now) + durationMs
-            val currentVotes = _currentUserState.value?.availableBoostVotes ?: 0
-            val newVotes = currentVotes + (4 * months)
-            val newBalance = (currentBalance - price).coerceAtLeast(0L)
-
-            val localUser = (_currentUserState.value ?: KuoteXUserDoc(userId = userId)).copy(
-                balance = newBalance,
-                vipStatus = true,
-                vipExpiration = newVipExp,
-                availableBoostVotes = newVotes,
-                updatedAt = now
-            )
-            _currentUserState.value = localUser
-            Result.success(localUser)
-        }
     }
 
     /**
@@ -2160,13 +1572,7 @@ object KuoteXEcosystemFirestoreManager {
                 channelDoc
             }.await()
 
-            // Update user state locally
-            _currentUserState.update { curr ->
-                curr?.copy(
-                    availableBoostVotes = (curr.availableBoostVotes - votesToApply).coerceAtLeast(0)
-                )
-            }
-
+            // The profile snapshot carries the committed vote balance.
             com.example.ui.rating.UserRatingManager.recordBoostActivity(userId = userId)
 
             Result.success(updatedChannel)
@@ -2178,32 +1584,7 @@ object KuoteXEcosystemFirestoreManager {
                 return@withContext Result.failure(e)
             }
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_CHANNELS/$channelId")
-            Log.w(TAG, "Remote Firestore channel boost failed (${e.message}). Applying locally.")
-            val user = _currentUserState.value
-            val availableVotes = user?.availableBoostVotes ?: 0
-            if (availableVotes < votesToApply && user?.role?.equals("developer", ignoreCase = true) != true) {
-                return@withContext Result.failure(InsufficientBoostVotesException("Недостаточно голосов буста ($availableVotes < $votesToApply)"))
-            }
-            _currentUserState.update { curr ->
-                curr?.copy(availableBoostVotes = (curr.availableBoostVotes - votesToApply).coerceAtLeast(0))
-            }
-            val newTotalVotes = votesToApply
-            val newLevel = KuoteXBoostProgression.calculateLevel(newTotalVotes)
-            val nextReq = KuoteXBoostProgression.nextLevelRequirement(newTotalVotes)
-            val channelDoc = KuoteXChannelDoc(
-                channelId = channelId,
-                title = "Канал",
-                currentVotes = newTotalVotes,
-                level = newLevel,
-                nextLevelRequiredVotes = nextReq,
-                customColorUnlocked = newLevel >= 1,
-                statusEmojiUnlocked = newLevel >= 2,
-                wallpaperUnlocked = newLevel >= 3,
-                storiesPerDayLimit = (newLevel * 2).coerceAtLeast(0),
-                updatedAt = now
-            )
-            com.example.ui.rating.UserRatingManager.recordBoostActivity(userId = userId)
-            Result.success(channelDoc)
+            Result.failure(e)
         }
     }
 
@@ -2220,8 +1601,8 @@ object KuoteXEcosystemFirestoreManager {
 
         try {
             val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val effectiveUserId = currentAuthUid()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("User not signed in")
+            val effectiveUserId = starsPayer(userId)
+            require(upgradeCostStars > 0L)
             val safeUserGiftId = sanitizeFirestoreId(userGiftId, "ug")
             val updatedUserGift = db.runTransaction { transaction ->
                 val userRef = db.collection(COLLECTION_USERS).document(effectiveUserId)
@@ -2231,41 +1612,22 @@ object KuoteXEcosystemFirestoreManager {
                 val userSnap = transaction.get(userRef)
                 val giftSnap = transaction.get(giftRef)
 
-                val currentBalance = userSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: 1000L)
+                val currentBalance = checkNotNull(userSnap.getLong("balance"))
                 if (currentBalance < upgradeCostStars) {
-                    throw InsufficientBalanceException("Insufficient Stars balance to upgrade gift ($currentBalance < $upgradeCostStars)")
+                    throw InsufficientBalanceException("Недостаточно звёзд для улучшения ($currentBalance < $upgradeCostStars)")
                 }
 
-                val currentGift = giftSnap.toObject(KuoteXUserGiftDoc::class.java)
-                    ?: (_pinnedGiftsMap.value[effectiveUserId] ?: _pinnedGiftsMap.value[userId])?.find { it.userGiftId == safeUserGiftId }
-                    ?: throw IllegalArgumentException("User gift $safeUserGiftId not found")
-
-                val newLevel = (currentGift.upgradeLevel + 1).coerceAtMost(5)
+                check(giftSnap.getString("receiver_id") == effectiveUserId)
+                val currentGift = checkNotNull(giftSnap.toObject(KuoteXUserGiftDoc::class.java))
+                check(currentGift.upgradeLevel in 0..4)
+                val newLevel = currentGift.upgradeLevel + 1
                 val upgradedDoc = currentGift.copy(
                     upgradeLevel = newLevel
                 )
 
                 val newBalance = currentBalance - upgradeCostStars
-                if (userSnap.exists()) {
-                    transaction.update(userRef, mapOf("balance" to newBalance, "updated_at" to now))
-                } else {
-                    val fallbackUser = KuoteXUserDoc(
-                        userId = effectiveUserId,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        balance = newBalance.coerceIn(0L, 1000L),
-                        role = "user",
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    transaction.set(userRef, fallbackUser.toFirestoreMap())
-                }
-
-                if (giftSnap.exists() && giftSnap.getString("receiver_id") == effectiveUserId) {
-                    transaction.update(giftRef, mapOf("upgrade_level" to newLevel))
-                } else if (!giftSnap.exists() && (upgradedDoc.isAnonymous || upgradedDoc.senderId == effectiveUserId)) {
-                    transaction.set(giftRef, upgradedDoc.copy(receiverId = effectiveUserId).toFirestoreMap())
-                }
+                transaction.update(userRef, mapOf("balance" to newBalance, "updated_at" to now))
+                transaction.update(giftRef, mapOf("upgrade_level" to newLevel))
 
                 // Immutable Ledger
                 val ledgerDoc = KuoteXLedgerTxDoc(
@@ -2284,11 +1646,7 @@ object KuoteXEcosystemFirestoreManager {
                 upgradedDoc
             }.await()
 
-            // Update local state
-            _currentUserState.update { curr ->
-                curr?.let { it.copy(balance = (it.balance - upgradeCostStars).coerceAtLeast(0L)) }
-            }
-
+            // The profile listener applies the committed balance exactly once.
             _pinnedGiftsMap.update { currentMap ->
                 val list = currentMap[userId]?.toMutableList() ?: mutableListOf()
                 val idx = list.indexOfFirst { it.userGiftId == userGiftId }
@@ -2309,49 +1667,9 @@ object KuoteXEcosystemFirestoreManager {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is InsufficientBalanceException) return@withContext Result.failure(e)
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USER_GIFTS/$userGiftId")
-            Log.w(TAG, "Remote Firestore gift upgrade failed: ${e.message}. Attempting local ecosystem update.")
-            
-            // If Firestore transaction fails due to PERMISSION_DENIED or network issues,
-            // provide seamless local execution so user experience is not disrupted.
-            val currentGifts = _pinnedGiftsMap.value[userId]?.toMutableList() ?: mutableListOf()
-            val existingGift = currentGifts.find { it.userGiftId == userGiftId }
-            val currentBalance = _currentUserState.value?.balance ?: 1000L
-
-            if (currentBalance < upgradeCostStars) {
-                Log.e(TAG, "Gift upgrade failed: Insufficient balance ($currentBalance < $upgradeCostStars)")
-                return@withContext Result.failure(InsufficientBalanceException("Недостаточно Stars для улучшения подарка ($currentBalance < $upgradeCostStars)"))
-            }
-
-            if (existingGift != null) {
-                val newLevel = (existingGift.upgradeLevel + 1).coerceAtMost(5)
-                val upgradedLocalDoc = existingGift.copy(upgradeLevel = newLevel)
-                val idx = currentGifts.indexOfFirst { it.userGiftId == userGiftId }
-                if (idx >= 0) {
-                    currentGifts[idx] = upgradedLocalDoc
-                } else {
-                    currentGifts.add(upgradedLocalDoc)
-                }
-                
-                // Update cached balance and pinned gifts
-                _currentUserState.update { curr ->
-                    curr?.copy(balance = (curr.balance - upgradeCostStars).coerceAtLeast(0L))
-                        ?: KuoteXUserDoc(userId = userId, username = "user", displayName = "User", balance = (1000L - upgradeCostStars).coerceAtLeast(0L))
-                }
-                _pinnedGiftsMap.update { currentMap ->
-                    currentMap + (userId to currentGifts)
-                }
-                
-                com.example.ui.rating.UserRatingManager.recordMarketOrPaidAction(
-                    userId = userId,
-                    starsSpent = upgradeCostStars.toInt()
-                )
-                Log.i(TAG, "Gift upgraded locally successfully: ${upgradedLocalDoc.userGiftId} to level $newLevel")
-                Result.success(upgradedLocalDoc)
-            } else {
-                Log.e(TAG, "Gift upgrade failed: gift not found: $userGiftId", e)
-                Result.failure(e)
-            }
+            Result.failure(failedStarsDebit(e))
         }
     }
 
@@ -2415,87 +1733,6 @@ object KuoteXEcosystemFirestoreManager {
     }
 
     /**
-     * Top-up user internal currency balance (KuoteX Stars / Coins)
-     */
-    suspend fun topUpUserBalanceAtomic(
-        userId: String,
-        amount: Long,
-        providerTxId: String
-    ): Result<Long> = withContext(Dispatchers.IO) {
-        val txId = "topup_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-        val now = System.currentTimeMillis()
-
-        try {
-            val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val effectiveUserId = currentAuthUid()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("User not signed in")
-            val safeProviderTxId = sanitizeFirestoreId(providerTxId, "topup")
-            val newBalance = db.runTransaction { transaction ->
-                val idempotencyRef = db.collection(COLLECTION_IDEMPOTENCY).document(safeProviderTxId)
-                if (transaction.get(idempotencyRef).exists()) {
-                    throw DuplicateTransactionException("Provider tx $safeProviderTxId already credited")
-                }
-
-                val userRef = db.collection(COLLECTION_USERS).document(effectiveUserId)
-                val ledgerRef = db.collection(COLLECTION_LEDGER_TX).document(txId)
-                val userSnap = transaction.get(userRef)
-
-                val currentBalance = userSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: 1000L)
-                val updatedBalance = currentBalance + amount
-
-                if (userSnap.exists()) {
-                    transaction.update(userRef, mapOf(
-                        "balance" to updatedBalance,
-                        "updated_at" to now
-                    ))
-                } else {
-                    val fallbackUser = KuoteXUserDoc(
-                        userId = effectiveUserId,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        balance = updatedBalance.coerceIn(0L, 1000L),
-                        role = "user",
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    transaction.set(userRef, fallbackUser.toFirestoreMap())
-                }
-
-                val ledgerDoc = KuoteXLedgerTxDoc(
-                    txId = txId,
-                    idempotencyKey = safeProviderTxId,
-                    type = LedgerTransactionType.BALANCE_TOPUP.value,
-                    fromUserId = "external_payment_gateway",
-                    toUserId = effectiveUserId,
-                    amount = amount,
-                    status = LedgerTransactionStatus.COMMITTED.value,
-                    metadata = mapOf("provider_tx_id" to safeProviderTxId),
-                    createdAt = now
-                )
-                transaction.set(ledgerRef, ledgerDoc.toFirestoreMap())
-                transaction.set(idempotencyRef, mapOf("tx_id" to txId, "user_id" to effectiveUserId, "created_at" to now))
-
-                updatedBalance
-            }.await()
-
-            _currentUserState.update { it?.copy(balance = newBalance) }
-            Result.success(newBalance)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e is DuplicateTransactionException) {
-                Log.e(TAG, "Balance top-up error: ${e.message}", e)
-                return@withContext Result.failure(e)
-            }
-            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USERS/$userId")
-            Log.e(TAG, "Balance top-up failed (${e.message}). NOT crediting locally.")
-// Начислять звёзды на клиенте нельзя: сервер мог операцию не принять.
-// Пусть UI покажет ошибку, а пользователь повторит с тем же ключом.
-Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связаться с сервером"))
-        }
-    }
-
-    /**
      * Observes real-time Pinned Gifts for a profile header.
      */
     fun observePinnedGifts(userId: String): Flow<List<KuoteXUserGiftDoc>> = callbackFlow {
@@ -2522,20 +1759,8 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
             }
             val remoteGifts = (snapshot?.documents?.mapNotNull { it.toObject(KuoteXUserGiftDoc::class.java) } ?: emptyList())
                 .sortedByDescending { it.acquiredAt }
-            if (userId == authUid && remoteGifts.any { it.catalogGiftId.startsWith("gift_premium_") && !it.premiumClaimed }) {
-                managerScope.launch {
-                    redeemReceivedPremiumGiftsIfNeeded(userId, remoteGifts)
-                }
-            }
-            val remoteIds = remoteGifts.mapTo(HashSet()) { it.userGiftId }
-            var mergedResult: List<KuoteXUserGiftDoc> = remoteGifts
-            _pinnedGiftsMap.update { currentMap ->
-                val existing = currentMap[userId] ?: sampleUserGiftDocs(userId)
-                val retained = existing.filter { it.userGiftId !in remoteIds }
-                mergedResult = remoteGifts + retained
-                currentMap + (userId to mergedResult)
-            }
-            trySend(mergedResult)
+            _pinnedGiftsMap.update { it + (userId to remoteGifts) }
+            trySend(remoteGifts)
         }
 
         awaitClose { listener.remove() }
@@ -2565,36 +1790,6 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
     }
 
     /**
-     * Purchases a Stars bundle via atomic top-up, with local cached fallback when backend is offline/unauthenticated.
-     */
-    suspend fun purchaseStarsBundle(
-        userId: String,
-        amount: Long,
-        packageId: String
-    ): Result<Long> = withContext(Dispatchers.IO) {
-        val resolvedId = userId.ifBlank { "me" }
-        val providerTxId = "bundle_${packageId}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-        val remoteResult = topUpUserBalanceAtomic(resolvedId, amount, providerTxId)
-        if (remoteResult.isSuccess) {
-            val newBal = remoteResult.getOrThrow()
-            saveCachedBalance(resolvedId, newBal)
-            return@withContext Result.success(newBal)
-        }
-        val err = remoteResult.exceptionOrNull()
-        if (err is DuplicateTransactionException) {
-            return@withContext Result.failure(err)
-        }
-        val currentBal = _currentUserState.value?.balance ?: readCachedBalance(resolvedId) ?: 1000L
-        val updatedBal = (currentBal + amount).coerceAtLeast(0L)
-        saveCachedBalance(resolvedId, updatedBal)
-        _currentUserState.update { curr ->
-            curr?.copy(balance = updatedBal, updatedAt = System.currentTimeMillis())
-                ?: KuoteXUserDoc(userId = resolvedId, username = "user", displayName = "User", balance = updatedBal)
-        }
-        Result.success(updatedBal)
-    }
-
-    /**
      * Escrows Stars from a subscriber when proposing a paid Suggested Post.
      */
     suspend fun processSuggestedPostEscrow(
@@ -2605,15 +1800,14 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
     ): Result<Long> = withContext(Dispatchers.IO) {
         val resolvedId = senderUserId.ifBlank { "me" }
         if (priceStars <= 0L) {
-            val cur = _currentUserState.value?.balance ?: readCachedBalance(resolvedId) ?: 1000L
+            val cur = _currentUserState.value?.balance ?: readCachedBalance(resolvedId) ?: 0L
             return@withContext Result.success(cur)
         }
         val txId = "sp_escrow_${proposalId}_${System.currentTimeMillis()}"
         val now = System.currentTimeMillis()
         try {
             val db = getDbOrNull() ?: throw IllegalStateException("Firestore unavailable")
-            val effectiveUserId = currentAuthUid()?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("User not signed in")
+            val effectiveUserId = starsPayer(resolvedId)
             val safeIdemId = sanitizeFirestoreId("escrow_$proposalId", "escrow")
             val newBalance = db.runTransaction { transaction ->
                 val idemRef = db.collection(COLLECTION_IDEMPOTENCY).document(safeIdemId)
@@ -2623,25 +1817,12 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
                 val userRef = db.collection(COLLECTION_USERS).document(effectiveUserId)
                 val ledgerRef = db.collection(COLLECTION_LEDGER_TX).document(txId)
                 val userSnap = transaction.get(userRef)
-                val currentBalance = userSnap.getLong("balance") ?: (_currentUserState.value?.balance ?: readCachedBalance(effectiveUserId) ?: 1000L)
+                val currentBalance = checkNotNull(userSnap.getLong("balance"))
                 if (currentBalance < priceStars) {
                     throw InsufficientBalanceException("Недостаточно звёзд ($currentBalance < $priceStars)")
                 }
                 val updatedBalance = currentBalance - priceStars
-                if (userSnap.exists()) {
-                    transaction.update(userRef, mapOf("balance" to updatedBalance, "updated_at" to now))
-                } else {
-                    val fallbackUser = KuoteXUserDoc(
-                        userId = effectiveUserId,
-                        username = _currentUserState.value?.username?.ifBlank { "user" } ?: "user",
-                        displayName = _currentUserState.value?.displayName?.ifBlank { "User" } ?: "User",
-                        balance = updatedBalance.coerceIn(0L, 1000L),
-                        role = "user",
-                        createdAt = now,
-                        updatedAt = now
-                    )
-                    transaction.set(userRef, fallbackUser.toFirestoreMap())
-                }
+                transaction.update(userRef, mapOf("balance" to updatedBalance, "updated_at" to now))
                 transaction.set(
                     ledgerRef,
                     KuoteXLedgerTxDoc(
@@ -2660,11 +1841,6 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
                 updatedBalance
             }.await()
 
-            saveCachedBalance(effectiveUserId, newBalance)
-            _currentUserState.update { curr ->
-                curr?.copy(balance = newBalance, updatedAt = now)
-                    ?: KuoteXUserDoc(userId = effectiveUserId, username = "user", displayName = "User", balance = newBalance)
-            }
             com.example.ui.rating.UserRatingManager.recordMarketOrPaidAction(effectiveUserId, priceStars.toInt())
             Result.success(newBalance)
         } catch (e: CancellationException) {
@@ -2674,18 +1850,7 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
                 return@withContext Result.failure(e)
             }
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USERS/$resolvedId")
-            val currentBalance = _currentUserState.value?.balance ?: readCachedBalance(resolvedId) ?: 1000L
-            if (currentBalance < priceStars) {
-                return@withContext Result.failure(InsufficientBalanceException("Недостаточно звёзд ($currentBalance < $priceStars)"))
-            }
-            val updatedBalance = (currentBalance - priceStars).coerceAtLeast(0L)
-            saveCachedBalance(resolvedId, updatedBalance)
-            _currentUserState.update { curr ->
-                curr?.copy(balance = updatedBalance, updatedAt = now)
-                    ?: KuoteXUserDoc(userId = resolvedId, username = "user", displayName = "User", balance = updatedBalance)
-            }
-            com.example.ui.rating.UserRatingManager.recordMarketOrPaidAction(resolvedId, priceStars.toInt())
-            Result.success(updatedBalance)
+            Result.failure(failedStarsDebit(e))
         }
     }
 
@@ -2718,7 +1883,7 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
                 val isOwnAccount = targetOwner == authUid
                 val ownerRef = if (isOwnAccount) db.collection(COLLECTION_USERS).document(authUid) else null
                 val snap = ownerRef?.let { transaction.get(it) }
-                val currentBalance = snap?.getLong("balance") ?: (_currentUserState.value?.balance ?: readCachedBalance(targetOwner) ?: 1000L)
+                val currentBalance = snap?.getLong("balance") ?: (_currentUserState.value?.balance ?: readCachedBalance(targetOwner) ?: 0L)
                 val nextBal = currentBalance + ownerShare
                 if (ownerRef != null && snap != null && snap.exists()) {
                     transaction.update(ownerRef, mapOf("balance" to nextBal, "updated_at" to now))
@@ -2752,7 +1917,7 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
             if (e is DuplicateTransactionException) return@withContext Result.success(0L)
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USERS/$resolvedOwner")
             if (_currentUserState.value?.userId == resolvedOwner) {
-                val cur = _currentUserState.value?.balance ?: readCachedBalance(resolvedOwner) ?: 1000L
+                val cur = _currentUserState.value?.balance ?: readCachedBalance(resolvedOwner) ?: 0L
                 val nextBal = cur + ownerShare
                 saveCachedBalance(resolvedOwner, nextBal)
                 _currentUserState.update { it?.copy(balance = nextBal, updatedAt = now) }
@@ -2789,7 +1954,7 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
                 val isOwnAccount = targetSub == authUid
                 val userRef = if (isOwnAccount) db.collection(COLLECTION_USERS).document(authUid) else null
                 val snap = userRef?.let { transaction.get(it) }
-                val cur = snap?.getLong("balance") ?: (_currentUserState.value?.balance ?: readCachedBalance(targetSub) ?: 1000L)
+                val cur = snap?.getLong("balance") ?: (_currentUserState.value?.balance ?: readCachedBalance(targetSub) ?: 0L)
                 val nextBal = cur + priceStars
                 if (userRef != null && snap != null && snap.exists()) {
                     transaction.update(userRef, mapOf("balance" to nextBal, "updated_at" to now))
@@ -2823,9 +1988,9 @@ Result.failure(PaymentOutcomeUnknown(providerTxId, "Не удалось связ
             if (e is DuplicateTransactionException) return@withContext Result.success(0L)
             handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_USERS/$resolvedSub")
             val cur = if (_currentUserState.value?.userId == resolvedSub) {
-                _currentUserState.value?.balance ?: readCachedBalance(resolvedSub) ?: 1000L
+                _currentUserState.value?.balance ?: readCachedBalance(resolvedSub) ?: 0L
             } else {
-                readCachedBalance(resolvedSub) ?: 1000L
+                readCachedBalance(resolvedSub) ?: 0L
             }
             val nextBal = cur + priceStars
             saveCachedBalance(resolvedSub, nextBal)

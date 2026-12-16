@@ -17,6 +17,8 @@ data class SettingsItem(
 
 object SettingsRegistry {
     val items = listOf(
+        SettingsItem("vip", "KuoteX VIP", listOf("подписка", "premium", "премиум", "оплата"), Icons.Filled.Star, Color(0xFF8656E9), "Аккаунт > KuoteX VIP", "settings/vip"),
+        SettingsItem("stars", "Звёзды", listOf("звезды", "кошелёк", "кошелек", "баланс", "пополнение", "stars", "оплата"), Icons.Filled.Star, Color(0xFFFFA52A), "Аккаунт > Звёзды", com.example.ui.navigation.AppDestinations.BUY_STARS),
         SettingsItem("profile_phone", "Номер телефона", listOf("телефон", "изменить", "phone", "аккаунт"), Icons.Filled.Phone, Color(0xFF3B82F6), "Аккаунт > Номер телефона", "settings/profile"),
         SettingsItem("profile_username", "Имя пользователя", listOf("юзернейм", "username", "ник", "аккаунт"), Icons.Filled.AlternateEmail, Color(0xFF3B82F6), "Аккаунт > Имя пользователя", "settings/profile"),
         SettingsItem("profile_bio", "О себе", listOf("био", "bio", "описание", "аккаунт"), Icons.Filled.Info, Color(0xFF3B82F6), "Аккаунт > О себе", "settings/profile"),

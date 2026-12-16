@@ -426,8 +426,9 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(filtered) { item ->
                             SearchResultTile(item = item, query = debouncedQuery) {
-                                // Simulate Deep Navigation
-                                                                navController.navigate("${item.routeAction}?highlightId=${item.id}")
+                                val route = if (item.id == "vip" || item.id == "stars") item.routeAction
+                                    else "${item.routeAction}?highlightId=${item.id}"
+                                navController.navigate(route)
                                 isSearchMode = false
                                 viewModel.setSearchQuery("")
                             }
@@ -450,8 +451,9 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box {
-                    val imageUrl = activeAccount.profilePicUrl.ifEmpty { "https://picsum.photos/seed/${activeAccount.id}/150" }
-                    AsyncImage(
+                val imageUrl = rememberAccountPhotos(activeAccount.id, activeAccount.profilePicUrl).firstOrNull()
+                if (imageUrl == null) ProfileInitials(activeAccount.displayName, Modifier.size(100.dp).clip(CircleShape))
+                else AsyncImage(
                         model = imageUrl,
                         contentDescription = "Avatar",
                         modifier = Modifier.size(100.dp).clip(CircleShape),
@@ -473,7 +475,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = activeAccount.displayName.uppercase(),
+                    text = activeAccount.displayName.uppercase() + com.example.ui.vip.rememberVipPreferences()?.badge()?.let { " $it" }.orEmpty(),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -517,8 +519,10 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val accountImageUrl = account.profilePicUrl.ifEmpty { "https://picsum.photos/seed/${account.id}/100" }
-                            AsyncImage(
+                    val accountImageUrl = com.example.data.AvatarStorageManager.getAvatar(
+                        androidx.compose.ui.platform.LocalContext.current, com.example.data.EntityType.ACCOUNT, account.id, account.profilePicUrl)
+                    if (accountImageUrl.isBlank()) ProfileInitials(account.displayName, Modifier.size(40.dp).clip(CircleShape))
+                    else AsyncImage(
                                 model = accountImageUrl,
                                 contentDescription = "Avatar",
                                 modifier = Modifier.size(40.dp).clip(CircleShape),
@@ -572,6 +576,11 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
             
             Spacer(modifier = Modifier.height(24.dp))
             
+            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(20.dp)) {
+                VipEntry(navController)
+                com.example.ui.stars.StarsEntry(navController)
+            }
+            Spacer(Modifier.height(12.dp))
             // Settings Categories Block
             Card(
                 modifier = Modifier
@@ -662,21 +671,15 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
 fun SettingsProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val activeAccount = com.example.ui.LocalActiveAccount.current ?: return
     
-    var username by remember { mutableStateOf(activeAccount.username.removePrefix("@")) }
+    var username by remember(activeAccount.id) { mutableStateOf(activeAccount.username.removePrefix("@")) }
     var usernameError by remember { mutableStateOf<String?>(null) }
-    var displayName by remember { mutableStateOf(activeAccount.displayName) }
-    var bio by remember { mutableStateOf(activeAccount.bio) }
-    var customStatus by remember { mutableStateOf(activeAccount.customStatus) }
-    var profilePicUrl by remember { mutableStateOf(activeAccount.profilePicUrl) }
-    
-    val avatars = remember(profilePicUrl) {
-        listOf(
-            profilePicUrl.ifEmpty { "https://picsum.photos/seed/${activeAccount.id}/400" },
-            "https://picsum.photos/seed/${activeAccount.id}_1/400",
-            "https://picsum.photos/seed/${activeAccount.id}_2/400"
-        )
-    }
-    val pagerState = rememberPagerState(pageCount = { avatars.size })
+    var displayName by remember(activeAccount.id) { mutableStateOf(activeAccount.displayName) }
+    var bio by remember(activeAccount.id) { mutableStateOf(activeAccount.bio) }
+    val bioLimit = com.example.ui.vip.VipLimits.bio.value(vipUser()?.isVipActive() == true)
+    var customStatus by remember(activeAccount.id) { mutableStateOf(activeAccount.customStatus) }
+    val avatars = rememberAccountPhotos(activeAccount.id, activeAccount.profilePicUrl)
+    val pagerState = rememberPagerState(pageCount = { avatars.size.coerceAtLeast(1) })
+    LaunchedEffect(avatars.firstOrNull()) { pagerState.scrollToPage(0) }
     val coroutineScope = rememberCoroutineScope()
     
     Column(
@@ -698,34 +701,23 @@ fun SettingsProfileScreen(viewModel: AppViewModel, navController: NavController)
         Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.BottomEnd, modifier = Modifier.size(160.dp)) {
                 val context = androidx.compose.ui.platform.LocalContext.current
-                val imageLoader = remember {
-                    coil.ImageLoader.Builder(context)
-                        .allowHardware(false)
-                        .components {
-                            if (android.os.Build.VERSION.SDK_INT >= 28) {
-                                add(coil.decode.ImageDecoderDecoder.Factory())
-                            } else {
-                                add(coil.decode.GifDecoder.Factory())
-                            }
-                        }
-                        .build()
-                }
                 
                 Box(modifier = Modifier.fillMaxSize().clip(CircleShape).border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)) {
                     HorizontalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize().clickable {
-                            coroutineScope.launch {
+                    if (avatars.size > 1) coroutineScope.launch {
                                 pagerState.animateScrollToPage((pagerState.currentPage + 1) % avatars.size)
                             }
                         }
                     ) { page ->
-                        coil.compose.AsyncImage(
+                    val avatar = avatars.getOrNull(page)
+                    if (avatar == null) ProfileInitials(activeAccount.displayName, Modifier.fillMaxSize(), large = true)
+                    else coil.compose.AsyncImage(
                             model = coil.request.ImageRequest.Builder(context).allowHardware(false)
-                                .data(avatars[page])
+                            .data(avatar)
                                 .crossfade(true)
                                 .build(),
-                            imageLoader = imageLoader,
                             contentDescription = "Profile Picture",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop
@@ -759,7 +751,7 @@ fun SettingsProfileScreen(viewModel: AppViewModel, navController: NavController)
                     contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
                 ) { uri ->
                     if (uri != null) {
-                        profilePicUrl = uri.toString()
+                    viewModel.publishPhotos(activeAccount.id, listOf(uri))
                     }
                 }
                 
@@ -773,7 +765,10 @@ fun SettingsProfileScreen(viewModel: AppViewModel, navController: NavController)
                 }
             }
             
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(16.dp))
+            VipEntry(navController)
+            com.example.ui.stars.StarsEntry(navController)
+            Spacer(Modifier.height(16.dp))
             OutlinedTextField(
                 value = displayName,
                 onValueChange = { displayName = it },
@@ -805,8 +800,8 @@ fun SettingsProfileScreen(viewModel: AppViewModel, navController: NavController)
             Spacer(Modifier.height(16.dp))
             OutlinedTextField(
                 value = bio,
-                onValueChange = { bio = it },
-                label = { Text("Bio") },
+                onValueChange = { if (it.length <= maxOf(bioLimit, bio.length)) bio = it },
+                label = { Text("О себе · ${bio.length}/$bioLimit") },
                 modifier = Modifier.fillMaxWidth(),
                 maxLines = 3
             )
@@ -823,7 +818,7 @@ fun SettingsProfileScreen(viewModel: AppViewModel, navController: NavController)
                 onClick = {
                     if (usernameError == null) {
                         val finalUsername = "@${username.removePrefix("@")}"
-                        viewModel.updateProfile(activeAccount.id, finalUsername, displayName, bio, profilePicUrl, customStatus)
+                    viewModel.updateProfile(activeAccount.id, finalUsername, displayName, bio, customStatus)
                         navController.popBackStack()
                     }
                 },

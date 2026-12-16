@@ -112,6 +112,7 @@ fun GalleryAttachmentTab(
     var pendingOpenSourceId by remember { mutableStateOf<String?>(null) }
     var isSendingBatch by remember { mutableStateOf(false) }
     var caption by remember { mutableStateOf("") }
+    val captionLimit = com.example.ui.vip.VipLimits.captions.value(com.example.ui.vipUser()?.isVipActive() == true)
 
     val galleryPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -1024,7 +1025,7 @@ fun GalleryAttachmentTab(
                         }
                         BasicTextField(
                             value = caption,
-                            onValueChange = { caption = it },
+                            onValueChange = { caption = it.take(captionLimit) },
                             textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
                             cursorBrush = SolidColor(AccentViolet),
                             modifier = Modifier.fillMaxWidth()
@@ -1088,7 +1089,7 @@ fun GalleryAttachmentTab(
                         selectedIds.add(to, moved)
                     }
                 },
-                onCaptionChanged = { caption = it },
+                onCaptionChanged = { caption = it.take(captionLimit) },
                 onSendOptionsChanged = { sendOptions = it },
                 onOpenItemInEditor = { batchIdx ->
                     val targetItem = selectedBatchItems.getOrNull(batchIdx)
@@ -1117,7 +1118,7 @@ fun GalleryAttachmentTab(
                 caption = caption,
                 sendOptions = sendOptions,
                 draftMap = draftMap,
-                onCaptionChanged = { caption = it },
+                onCaptionChanged = { caption = it.take(captionLimit) },
                 onToggleSelectItem = { toggleSelection(it) },
                 onSendBatch = { payloads, options ->
                     activeEditorIndex = null

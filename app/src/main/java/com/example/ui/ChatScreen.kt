@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.vip.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.animation.togetherWith
@@ -195,13 +196,49 @@ fun ChatScreen(
         )
     )
     
-        val messages by remember(viewModel, chatId) { viewModel.getPagedMessages(chatId) }
+        val loadedMessages by remember(viewModel, chatId) { viewModel.getPagedMessages(chatId) }
             .collectAsStateWithLifecycle(initialValue = emptyList())
         val totalMessageCount by remember(viewModel, chatId) { viewModel.getMessageCountForChat(chatId) }
             .collectAsStateWithLifecycle(initialValue = 0)
         val isLoadingMoreMap by viewModel.isLoadingMoreMessages.collectAsStateWithLifecycle()
         val isLoadingMore = isLoadingMoreMap[chatId] == true
-        val hasMoreMessages = totalMessageCount > messages.size
+        val hasMoreMessages = totalMessageCount > loadedMessages.size
+    val vipPrefs = rememberVipPreferences()
+    val chatOwner = LocalActiveAccount.current?.id
+    val vipChat = remember(chatId, chatOwner, vipPrefs) { VipChatState(chatId) }
+    val vipEntry = remember(chatId, navController) { navController.currentBackStackEntry }
+    LaunchedEffect(vipChat, vipEntry) {
+        if (vipPrefs != null) {
+            val requested = vipEntry?.savedStateHandle?.remove<String>("vipTool")
+            vipChat.tool = VipFeature.entries.find { it.name == requested }
+        }
+    }
+    val starsChat = chatId == com.example.ui.stars.STARS_BOT_ID
+    val ownerPrefix = remember(starsChat, chatOwner) {
+        if (starsChat && chatOwner != null) com.example.ui.botapi.starsMessagePrefix(chatOwner) else null
+    }
+    val messages = when {
+        starsChat -> loadedMessages.filter { message -> chatOwner != null && (message.senderId == chatOwner ||
+            (ownerPrefix != null && message.id.startsWith(ownerPrefix) && message.senderId == "bot_$chatId")) }
+        chat.isChannel && vipPrefs?.enabled("adFree", true) == true ->
+            loadedMessages.filterNot { it.senderId == "system_sponsored" && it.mediaType == "sponsored" }
+        else -> loadedMessages
+    }
+    var starsInvoice by androidx.compose.runtime.saveable.rememberSaveable(chatId, chatOwner) { mutableStateOf<String?>(null) }
+    fun openStarsWallet() {
+        val wallet = AppDestinations.BUY_STARS
+        if (!navController.popBackStack(wallet, false)) navController.navigate(wallet) { launchSingleTop = true }
+    }
+    if (starsChat && chatOwner != null) starsInvoice?.let { orderId ->
+        com.example.ui.stars.StarsPaymentSheet(chatOwner, orderId, onClose = { starsInvoice = null },
+            onWallet = { starsInvoice = null; openStarsWallet() })
+    }
+    val peerId = chatOwner?.let { com.example.data.repository.FirestoreChatRepositoryImpl.resolveOtherUserId(chatId, it) }
+    val vipPeer = observeVipDocument(peerId?.takeIf(::validVipId)?.let { "vipProfiles/$it" })
+    val sharedWall = observeVipDocument(if (peerId != null) "chats/$chatId/vip/wallpaper" else null)
+    val protection = observeVipDocument(if (peerId != null) "chats/$chatId/vip/protection" else null)
+    val privateProtection = protection["value"] == 1L || vipPrefs?.enabled("protect.$chatId") == true
+    val vipRestricted = chat.isSecret || privateProtection
     
     var inputText by remember { mutableStateOf("") }
     var inlineBotResults by remember { mutableStateOf<List<Pair<com.example.ui.botapi.CustomBot, BotInlineResult>>>(emptyList()) }
@@ -407,7 +444,9 @@ fun ChatScreen(
     var searchStartDate by remember { mutableStateOf<Long?>(null) }
     var searchEndDate by remember { mutableStateOf<Long?>(null) }
     
-    val filteredMessages = if (!isSearchMode) messages else messages.filter { msg ->
+    val taggedMessages = if (vipPrefs != null && chatId == "saved_messages" && vipChat.filter.isNotEmpty())
+        messages.filter { vipPrefs.get("tag.★${it.id}") == vipChat.filter } else messages
+    val filteredMessages = if (!isSearchMode) taggedMessages else taggedMessages.filter { msg ->
         val queryMatch = searchQuery.isBlank() || msg.text.contains(searchQuery, ignoreCase = true) || msg.senderId.contains(searchQuery, ignoreCase = true)
         val senderMatch = searchSender.isBlank() || msg.senderId.contains(searchSender, ignoreCase = true)
         val mediaMatch = if (searchMediaOnly) (msg.mediaPath != null || msg.audioPath != null || msg.documentData != null) else true
@@ -436,6 +475,7 @@ fun ChatScreen(
     
     var inputMode by remember { mutableStateOf(com.example.ui.components.ChatInputMode.VOICE) }
     var isVoiceRecording by remember { mutableStateOf(false) }
+    val voiceRecorder = rememberVoiceRecorder(chatId) { isVoiceRecording = false }
     var isVideoRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var showMediaPanel by remember { mutableStateOf(false) }
@@ -515,7 +555,11 @@ fun ChatScreen(
     
     
     val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
-    val presence = userPresences[chatId]
+    val presence = if (peerId != null) {
+        key(chatOwner, peerId) {
+            remember(peerId) { PresenceManager.observePresence(peerId) }.collectAsStateWithLifecycle(initialValue = null).value
+        }
+    } else userPresences[chatId]
 
     val typingChats by viewModel.typingChats.collectAsState()
     val isTyping = typingChats.contains(chatId)
@@ -635,15 +679,16 @@ fun ChatScreen(
         currentContext as? android.app.Activity
     }
     
-    DisposableEffect(chat.isSecret) {
-        if (chat.isSecret) {
+    DisposableEffect(vipRestricted, activity) {
+        val wasSecure = ((activity?.window?.attributes?.flags ?: 0) and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (vipRestricted && !wasSecure) {
             activity?.window?.setFlags(
                 android.view.WindowManager.LayoutParams.FLAG_SECURE,
                 android.view.WindowManager.LayoutParams.FLAG_SECURE
             )
         }
         onDispose {
-            if (chat.isSecret) {
+            if (vipRestricted && !wasSecure) {
                 activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
@@ -693,7 +738,21 @@ fun ChatScreen(
     val channelPolls = channelPollsMap[chatId] ?: emptyList()
     var showCreatePollDialog by remember { mutableStateOf(false) }
     val isChannelOrGroupAdmin = com.example.ui.channel.isChannelAdminOrCreator(groupMembers, activeAccount)
-    val isCopyingRestricted = chat.isChannel && channelCustomization.restrictSavingContent && !isChannelOrGroupAdmin
+    val isCopyingRestricted = privateProtection || (chat.isChannel && channelCustomization.restrictSavingContent && !isChannelOrGroupAdmin)
+    VipChatProcessing(vipPrefs, chatId, messages, vipRestricted || isCopyingRestricted, vipChat.translations)
+    if (vipPrefs != null && !chat.isChannel && !chat.isBot) {
+        VipChatPanel(vipChat, chat, vipPrefs, messages, inputText, sharedWall, protection, vipRestricted,
+            changeDraft = { inputText = it },
+            send = { text, document ->
+                if (vipActive(vipPrefs.uid)) viewModel.sendMessage(chatId, vipPrefs.uid, text,
+                    expiresIn = expiresIn, documentData = document, sendAsIdentity = null)
+            },
+            react = { message, emoji -> viewModel.reactTo(message, emoji) },
+            attach = { tab -> attachmentSheetInitialTab = tab; showTelegramAttachmentSheet = true })
+    }
+    LaunchedEffect(isCopyingRestricted) {
+        if (isCopyingRestricted) { showLightboxViewer = false; activeVideoNoteToView = null }
+    }
     val currentChannelMember = com.example.ui.channel.findCurrentChannelMember(groupMembers, activeAccount)
     val linkedDiscussionGroupId = remember(chat.isChannel, chat.linkedDiscussionGroupId, channelCustomization.discussionChatId) {
         if (chat.isChannel) {
@@ -797,7 +856,7 @@ fun ChatScreen(
         val primaryAvatarUrl = if (firstMsg?.senderId == activeAccount?.id) {
             activeAccount?.profilePicUrl?.takeIf { it.isNotBlank() }
         } else {
-            customBot?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/200"
+                customBot?.botPicUri?.takeIf { it.isNotBlank() } ?: firstMsg?.senderAvatarUrl
         }
         val primarySenderId = when {
             firstMsg?.isForwarded == true && !firstMsg.forwardOriginalSenderId.isNullOrBlank() -> firstMsg.forwardOriginalSenderId
@@ -846,6 +905,8 @@ fun ChatScreen(
             activeTheme = activeTheme,
             modifier = Modifier.fillMaxSize()
         )
+        VipWallpaper(vipPrefs?.number("wall.$chatId", -1)?.takeIf { it >= 0 }
+            ?: (sharedWall["value"] as? Long)?.toInt())
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -1080,9 +1141,10 @@ fun ChatScreen(
                                 )
                             }
                         } else {
-                            val topBarAvatarUrl = currentCustomBot?.botPicUri?.takeIf { it.isNotBlank() } ?: "https://picsum.photos/seed/${chat.id}/400"
-
-                            coil.compose.AsyncImage(
+                                    val topBarAvatarUrl = currentCustomBot?.botPicUri?.takeIf { it.isNotBlank() }
+                                        ?: rememberChatAvatar(chat)
+                                    if (topBarAvatarUrl == null) ProfileInitials(chat.title, avatarModifier)
+                                    else coil.compose.AsyncImage(
                                 model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                                     .data(topBarAvatarUrl)
                                     .size(128)
@@ -1114,7 +1176,9 @@ fun ChatScreen(
                                     chat.title
                                 }
                                 Text(
-                                    topBarTitle,
+                                    topBarTitle + (vipPeer["status"] as? String)?.let { " $it" }.orEmpty() +
+                                        if (vipPeer["badge"] == true) " ✦" else "",
+                                    color = (vipPeer["color"] as? Long)?.toInt()?.let { vipColors.getOrNull(it) }?.let { Color(it) } ?: Color.Unspecified,
                                     modifier = titleModifier,
                                     maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -1160,6 +1224,13 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    if (vipPrefs != null && !chat.isBot && !chat.isChannel) {
+                        IconButton({ vipChat.menu = true }) {
+                            Text("✦", color = Color(0xFFAB78FF), fontSize = 25.sp, modifier = Modifier.semantics {
+                                contentDescription = "Инструменты VIP"
+                            })
+                        }
+                    }
                     if (!chat.isBot && !chat.isGroup && !chat.isChannel && chatId != "saved_messages") {
                         IconButton(onClick = { navController.navigate("call/${chat.id}?isVideo=false") }) {
                             Icon(Icons.Filled.Call, contentDescription = "Голосовой звонок")
@@ -1340,7 +1411,7 @@ fun ChatScreen(
                                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                                             .clickable {
                                                 selectedMessageIds.forEach { msgId ->
-                                                    viewModel.addReaction(msgId, emoji)
+                                                    messages.find { it.id == msgId }?.let { viewModel.reactTo(it, emoji) }
                                                 }
                                                 android.widget.Toast.makeText(context, "Реакция добавлена", android.widget.Toast.LENGTH_SHORT).show()
                                                 selectedMessageIds = emptySet()
@@ -2208,6 +2279,7 @@ fun ChatScreen(
                                             mode = inputMode,
                                             recordingSeconds = recordingSeconds,
                                             onCancel = {
+                                                voiceRecorder.cancel()
                                                 isVoiceRecording = false
                                                 isVideoRecording = false
                                                 recordingSeconds = 0
@@ -2674,7 +2746,7 @@ fun ChatScreen(
                                                     if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
                                                         isVideoRecording = true
                                                     } else {
-                                                        isVoiceRecording = true
+                                                        isVoiceRecording = voiceRecorder.begin()
                                                     }
                                                 },
                                                 onStopAndSend = { mode ->
@@ -2707,32 +2779,24 @@ fun ChatScreen(
                                                         isVideoRecording = false
                                                     } else {
                                                         if (isVoiceRecording) {
-                                                            val duration = recordingSeconds.coerceAtLeast(1)
-                                                            val minutes = duration / 60
-                                                            val seconds = duration % 60
-                                                            val durationStr = if (minutes > 0) String.format("%d:%02d", minutes, seconds) else String.format("0:%02d", seconds)
-                                                            viewModel.sendMessage(
-                                                                chatId = chatId,
-                                                                senderId = activeAccount?.id ?: "",
-                                                                text = "🎤 Голосовое сообщение ($durationStr)",
-                                                                audioPath = "voice_note_${System.currentTimeMillis()}.mp3",
-                                                                expiresIn = expiresIn,
-                                                                documentData = """{"type":"voice_note","duration":"$durationStr","durationSeconds":$duration}""",
-                                                                replyToMessageId = replyingToMessage?.id,
-                                                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                                                replyAuthorName = activeReplyAuthorName,
-                                                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                                                replyIsFragmentQuote = activeReplyIsFragment
-                                                            )
-                                                            clearActiveReply()
+                                                            val voice = voiceRecorder.finish()
+                                                            if (voice != null) {
+                                                                viewModel.uploadAndSendAudio(context, chatId, activeAccount?.id.orEmpty(),
+                                                                    android.net.Uri.fromFile(voice), title = "Голосовое сообщение",
+                                                                    fileName = voice.name, mimeType = "audio/mp4", voiceNote = true,
+                                                                    durationSec = recordingSeconds.coerceAtLeast(1),
+                                                                    expiresIn = expiresIn, replyToMessageId = replyingToMessage?.id,
+                                                                    replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                                                                    sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null)
+                                                                clearActiveReply()
+                                                            } else android.widget.Toast.makeText(context, "Запись слишком короткая", android.widget.Toast.LENGTH_SHORT).show()
                                                         }
                                                         isVoiceRecording = false
                                                     }
                                                     recordingSeconds = 0
                                                 },
                                                 onCancelRecording = {
+                                                    voiceRecorder.cancel()
                                                     isVoiceRecording = false
                                                     isVideoRecording = false
                                                     recordingSeconds = 0
@@ -2917,7 +2981,7 @@ fun ChatScreen(
                     val customBot = botObj as? com.example.ui.botapi.CustomBot
                     val authorAvatar = rMsg.senderAvatarUrl?.takeIf { it.isNotBlank() }
                         ?: customBot?.botPicUri?.takeIf { it.isNotBlank() }
-                        ?: "https://picsum.photos/seed/$authorIdForPicker/200"
+                            ?: ""
 
                     val draft = ReplyDraft(
                         targetChatId = "",
@@ -3965,6 +4029,7 @@ fun ChatScreen(
                     }
                 }
             }
+            ConversationToolsBar(vipChat, vipPrefs, vipPeer, privateProtection)
             val pinnedMessagesList = remember(messages, chat.pinnedMessageId) {
                 val explicitPinned = messages.filter { it.isPinned }.sortedByDescending { it.timestamp }
                 if (explicitPinned.isNotEmpty()) {
@@ -4495,7 +4560,7 @@ fun ChatScreen(
                                                 val clickedIndex = allChatImages.indexOfFirst { it.messageId == clickedItem.messageId }.coerceAtLeast(0)
                                                 activeLightboxItems = if (allChatImages.isNotEmpty()) allChatImages else albumItems
                                                 lightboxInitialIndex = clickedIndex
-                                                showLightboxViewer = true
+                                                showLightboxViewer = !isCopyingRestricted
                                             }
                                         },
                                         onBubbleClick = {
@@ -4514,7 +4579,7 @@ fun ChatScreen(
                                         },
                                         onDoubleClick = {
                                             if (!isSelectionMode) {
-                                                viewModel.addReaction(lastMsg.id, quickReactionEmoji)
+                                                viewModel.reactTo(lastMsg, quickReactionEmoji)
                                             }
                                         },
                                         onCommentClick = {
@@ -4749,6 +4814,9 @@ fun ChatScreen(
                                         )
                                     }
                                     MessageBubble(
+                                        vipTranslation = if (vipRestricted || vipPrefs == null) null else vipChat.translations.lines[message.id],
+                                        savedTag = if (chatId == "saved_messages") vipPrefs?.get("tag.★${message.id}") else null,
+                                        restrictSharing = isCopyingRestricted,
                                         senderName = senderName,
                                         senderStatus = senderStatus,
                                         senderCustomTag = senderCustomTag,
@@ -4799,7 +4867,7 @@ fun ChatScreen(
                                         },
                                         onDoubleClick = {
                                             if (!isSelectionMode) {
-                                                viewModel.addReaction(message.id, quickReactionEmoji)
+                                                viewModel.reactTo(message, quickReactionEmoji)
                                             }
                                         },
                                         onLongClick3s = {
@@ -4821,7 +4889,11 @@ fun ChatScreen(
                                             }
                                         },
                                         onButtonClick = { buttonText ->
-                                            if (buttonText.startsWith("Sandbox::")) {
+                                            if (starsChat && buttonText == "stars:wallet") {
+                                                openStarsWallet()
+                                            } else if (starsChat && buttonText.startsWith("stars:open:")) {
+                                                starsInvoice = buttonText.substringAfterLast(':')
+                                            } else if (buttonText.startsWith("Sandbox::")) {
                                                 val botId = buttonText.substringAfter("::")
                                                 navController.navigate("sandbox/$botId")
                                             } else if (buttonText.startsWith("Dashboard::")) {
@@ -4863,12 +4935,21 @@ fun ChatScreen(
                                                 activeLightboxItems = listOf(clickedItem)
                                                 lightboxInitialIndex = 0
                                             }
-                                            showLightboxViewer = true
+                                            showLightboxViewer = !isCopyingRestricted
                                         },
                                         onCommandClick = { clickedCmd ->
                                             viewModel.sendMessage(chatId, activeAccount?.id ?: "", clickedCmd, null, expiresIn)
                                         },
                                         onBotLinkClick = { clickedUrl ->
+                                            if (chatId == "kuotex_vip_bot" && clickedUrl.startsWith("https://t.me/")) {
+                                                runCatching {
+                                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                                        android.net.Uri.parse(clickedUrl)))
+                                                }.onFailure {
+                                                    android.widget.Toast.makeText(context, "Не удалось открыть Telegram", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                return@MessageBubble
+                                            }
                                             if (clickedUrl.startsWith("internal://", ignoreCase = true)) {
                                                 val targetBotId = clickedUrl.removePrefix("internal://").substringBefore("/").ifBlank { chat.id }
                                                 viewModel.openMiniApp(targetBotId, clickedUrl, sourceChatId = chatId)
@@ -4911,7 +4992,7 @@ fun ChatScreen(
                                             }
                                         },
                                         onOpenVideoNote = {
-                                            activeVideoNoteToView = message
+                                            if (!isCopyingRestricted) activeVideoNoteToView = message
                                         },
                                         onPlayBotGame = { game, messageId ->
                                             onPlayBotGame(
@@ -5227,7 +5308,10 @@ fun ChatScreen(
                 onDismissRequest = { showReactionDialogFor = null },
                 title = { Text("Действия с сообщением") },
                 text = {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        if (vipPrefs != null && selectedMessage != null && !chat.isChannel && !chat.isBot) {
+                            MessageTools(vipChat, selectedMessage, vipRestricted) { showReactionDialogFor = null }
+                        }
                         Row(horizontalArrangement = Arrangement.SpaceEvenly, modifier = Modifier.fillMaxWidth()) {
                             val emojis = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
                             for (emoji in emojis) {
@@ -5236,7 +5320,7 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .padding(4.dp)
                                         .combinedClickable(onClick = {
-                                            viewModel.addReaction(showReactionDialogFor!!, emoji)
+                                            selectedMessage?.let { viewModel.reactTo(it, emoji) }
                                             showReactionDialogFor = null
                                         }),
                                     style = LocalTextStyle.current.copy(fontSize = androidx.compose.ui.unit.TextUnit(24f, androidx.compose.ui.unit.TextUnitType.Sp))
@@ -5263,7 +5347,7 @@ fun ChatScreen(
                         }
                         
                         // Copy
-                        Row(
+                        if (!isCopyingRestricted) Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -5282,7 +5366,7 @@ fun ChatScreen(
                         }
 
                         // Copy link
-                        Row(
+                        if (!isCopyingRestricted) Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -6637,7 +6721,10 @@ fun MessageBubble(
     onBotLinkClick: ((String) -> Unit)? = null,
     onOpenVideoNote: (() -> Unit)? = null,
     onPlayBotGame: ((BotGameMessage, String) -> Unit)? = null,
-    gameScores: List<BotGameScore> = emptyList()
+    gameScores: List<BotGameScore> = emptyList(),
+    vipTranslation: String? = null,
+    savedTag: String? = null,
+    restrictSharing: Boolean = false
 ) {
     val gamePayload = remember(message.documentData, message.mediaType) { BotGameMessage.fromMessage(message) }
     if (gamePayload != null) {
@@ -6752,7 +6839,7 @@ fun MessageBubble(
                 payload = stickerPayload,
                 size = 156.dp
             )
-            if (message.reaction != null) {
+            if (!message.reaction.isNullOrBlank()) {
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFF232936),
@@ -6887,7 +6974,7 @@ fun MessageBubble(
             } else if (message.text.isNotBlank()) {
                 append("${message.text}. ")
             }
-            if (message.reaction != null) {
+            if (!message.reaction.isNullOrBlank()) {
                 append("Реакция: ${message.reaction}. ")
             }
             append("Время: ${formatTime(message.timestamp)}. ")
@@ -7048,16 +7135,6 @@ fun MessageBubble(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            val authorAvatarUrl = "https://picsum.photos/seed/$authorId/100"
-                            coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                                    .data(authorAvatarUrl)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = "Author Avatar",
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().clip(CircleShape)
-                            )
                             val initialLetter = (message.forwardOriginalSenderName.take(1).ifBlank { "U" }).uppercase()
                             Text(
                                 text = initialLetter,
@@ -7150,7 +7227,10 @@ fun MessageBubble(
                     }
                 }
 
-                if (lightboxItem != null) {
+                if (!savedTag.isNullOrBlank()) Text(savedTag, fontSize = 12.sp)
+                if (message.documentData?.startsWith("{\"type\":\"kuotex_vip\"") == true) {
+                    VipMessage(message, !isSelectionMode)
+                } else if (lightboxItem != null) {
                     val isSpoilerPhoto = remember(message.documentData, lightboxItem.isSpoiler) {
                         lightboxItem.isSpoiler || runCatching {
                             org.json.JSONObject(message.documentData ?: "").optBoolean("isSpoiler", false)
@@ -7255,6 +7335,8 @@ fun MessageBubble(
                         SoundAttachmentPayload.fromDocumentJson(message.documentData)!!
                     }
                     SoundMessageBubbleContent(payload = soundPayload, isMe = isMe)
+                } else if (message.documentData != null && restrictSharing) {
+                    Text("🔒 " + message.text.ifBlank { "Вложение защищено" })
                 } else if (message.documentData != null) {
                     com.example.ui.attachments.FileMessageBubbleContent(
                         message = message,
@@ -7314,7 +7396,7 @@ fun MessageBubble(
                                 onLinkClick = onBotLinkClick
                             )
                         } else {
-                            Text(message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                            Text(vipTranslation ?: message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
                         }
                         if (hasInviteLink && onOpenInviteUrl != null) {
                             val extractedUrl = remember(message.text) {
@@ -7333,7 +7415,7 @@ fun MessageBubble(
                     }
                 }
                 
-                if (message.reaction != null) {
+                if (!message.reaction.isNullOrBlank()) {
                     Box(modifier = Modifier.offset(y = 8.dp).background(Color.DarkGray, CircleShape).padding(4.dp)) {
                         Text(message.reaction)
                     }

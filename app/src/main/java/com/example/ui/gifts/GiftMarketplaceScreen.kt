@@ -103,8 +103,6 @@ import java.util.UUID
 private data class PremiumPromoTier(
     val months: Int,
     val title: String,
-    val priceStars: Long,
-    val discountLabel: String?,
     val gradientColors: List<Color>,
     val ribbonColor: Color
 )
@@ -113,24 +111,18 @@ private val premiumTiers = listOf(
     PremiumPromoTier(
         months = 3,
         title = "3 месяца",
-        priceStars = 1000L,
-        discountLabel = null,
         gradientColors = listOf(Color(0xFF1D243B), Color(0xFF141828)),
         ribbonColor = Color(0xFF6366F1)
     ),
     PremiumPromoTier(
         months = 6,
         title = "6 месяцев",
-        priceStars = 1500L,
-        discountLabel = "-33%",
         gradientColors = listOf(Color(0xFF331B4B), Color(0xFF1D132B)),
         ribbonColor = Color(0xFFA855F7)
     ),
     PremiumPromoTier(
         months = 12,
         title = "12 месяцев",
-        priceStars = 2500L,
-        discountLabel = "-39%",
         gradientColors = listOf(Color(0xFF471C3A), Color(0xFF221226)),
         ribbonColor = Color(0xFFEC4899)
     )
@@ -139,7 +131,7 @@ private val premiumTiers = listOf(
 /**
  * GiftMarketplaceScreen
  *
- * Telegram-styled Gift Marketplace with animated hero header, "Подарить Premium"
+ * Telegram-styled Gift Marketplace with animated hero header, "Подарить VIP"
  * 3/6/12 month tiers, "Отправить подарок" grid with "Все" / "Коллекционные" tabs,
  * Lottie-animated catalog gifts, green-ribbon "маркет" collection cards linking to
  * separate CollectibleCollectionScreen windows, and full sender identity resolution.
@@ -179,20 +171,11 @@ fun GiftMarketplaceScreen(
         ?: activeAccount?.displayName?.takeIf { effectiveRecipientId == resolvedActiveUserId }
         ?: "Себе в профиль"
 
-    val recipientAvatarUrl = remember(effectiveRecipientId, activeAccount, chats) {
-        SenderIdentityResolver.resolveSenderAvatar(
-            rawSenderId = effectiveRecipientId,
-            storedAvatarUrl = if (effectiveRecipientId == resolvedActiveUserId) activeAccount?.profilePicUrl.orEmpty() else "",
-            isAnonymous = false,
-            context = context,
-            chats = chats,
-            activeAccount = activeAccount
-        ) ?: AvatarStorageManager.getUserAvatarList(
-            context = context,
-            userId = effectiveRecipientId,
-            currentAvatar = if (effectiveRecipientId == resolvedActiveUserId) activeAccount?.profilePicUrl else null
-        ).firstOrNull()
-    }
+    val recipientAvatarUrl = com.example.ui.rememberAccountPhotos(
+        effectiveRecipientId,
+        activeAccount?.profilePicUrl?.takeIf { effectiveRecipientId == resolvedActiveUserId },
+        thumbnail = true
+    ).firstOrNull()
 
     val senderDisplayName = remember(activeAccount, currentUser, resolvedActiveUserId) {
         SenderIdentityResolver.resolveSenderName(
@@ -203,16 +186,8 @@ fun GiftMarketplaceScreen(
             activeAccount = activeAccount
         )
     }
-    val senderAvatarUrl = remember(activeAccount, resolvedActiveUserId) {
-        SenderIdentityResolver.resolveSenderAvatar(
-            rawSenderId = resolvedActiveUserId,
-            storedAvatarUrl = activeAccount?.profilePicUrl.orEmpty(),
-            isAnonymous = false,
-            context = context,
-            chats = chats,
-            activeAccount = activeAccount
-        ).orEmpty()
-    }
+    // A gift must not expose a private album URL or a local file to another user.
+    val senderAvatarUrl = ""
 
     var selectedFilterTab by remember { mutableIntStateOf(0) } // 0: Все, 1: Коллекционные
     var showCurrencyMenu by remember { mutableStateOf(false) }
@@ -223,7 +198,7 @@ fun GiftMarketplaceScreen(
     var selectedCatalogGiftForBuy by remember { mutableStateOf<KuoteXCatalogGiftDoc?>(null) }
     var selectedPremiumTierForBuy by remember { mutableStateOf<PremiumPromoTier?>(null) }
 
-    val userBalance = currentUser?.balance ?: 1000L
+    val userBalance = currentUser?.takeIf { it.userId == activeAccount?.id }?.balance ?: 0L
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -309,6 +284,13 @@ fun GiftMarketplaceScreen(
                                 onDismissRequest = { showCurrencyMenu = false },
                                 modifier = Modifier.background(Color(0xFF1D1B28))
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("★  Купить звёзды", color = Color(0xFFFFD54F)) },
+                                    onClick = {
+                                        showCurrencyMenu = false
+                                        navController.navigate(AppDestinations.BUY_STARS) { launchSingleTop = true }
+                                    }
+                                )
                                 CurrencyType.entries.forEach { currency ->
                                     DropdownMenuItem(
                                         text = {
@@ -410,11 +392,11 @@ fun GiftMarketplaceScreen(
                 }
             }
 
-            // 2. "Подарить Premium" Section Header & 3 Cards
+            // 2. "Подарить VIP" Section Header & 3 Cards
             item(span = { GridItemSpan(3) }) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Подарить Premium",
+                        text = "Подарить VIP",
                         color = Color.White,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -432,7 +414,6 @@ fun GiftMarketplaceScreen(
             items(premiumTiers, key = { "premium_${it.months}" }) { tier ->
                 PremiumPromoCard(
                     tier = tier,
-                    activeCurrency = activeCurrency,
                     onClick = { selectedPremiumTierForBuy = tier }
                 )
             }
@@ -640,8 +621,6 @@ fun GiftMarketplaceScreen(
     selectedPremiumTierForBuy?.let { tier ->
         GiftPremiumBottomSheet(
             tier = tier,
-            activeCurrency = activeCurrency,
-            userBalance = userBalance,
             recipientDisplayName = recipientDisplayName,
             senderDisplayName = senderDisplayName,
             senderAvatarUrl = senderAvatarUrl,
@@ -649,21 +628,14 @@ fun GiftMarketplaceScreen(
             onConfirmPurchase = {
                 selectedPremiumTierForBuy = null
                 scope.launch {
-                    val receiver = targetUserId?.takeIf { it.isNotBlank() && it != "me" } ?: resolvedActiveUserId
-                    val idemKey = "vipp_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-                    val res = ecosystemManager.giftPremiumSubscriptionAtomic(
-                        senderUserId = resolvedActiveUserId,
-                        targetUserId = receiver,
-                        months = tier.months,
-                        priceStars = tier.priceStars,
-                        senderName = senderDisplayName,
-                        senderAvatarUrl = senderAvatarUrl,
-                        idempotencyKey = idemKey
-                    )
-                    if (res.isSuccess) {
-                        snackbarHostState.showSnackbar("KuoteX Premium (${tier.title}) успешно подарен!")
-                    } else {
-                        snackbarHostState.showSnackbar("Ошибка: ${res.exceptionOrNull()?.message}")
+                    try {
+                        val plan = com.example.ui.botapi.vipPlans.first { it.months == tier.months }
+                        viewModel.prepareVipChat(plan, effectiveRecipientId.takeUnless { it == resolvedActiveUserId })
+                        navController.navigate("chat/kuotex_vip_bot")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        snackbarHostState.showSnackbar("Не удалось открыть KuoteX VIP Bot")
                     }
                 }
             }
@@ -674,14 +646,9 @@ fun GiftMarketplaceScreen(
 @Composable
 private fun PremiumPromoCard(
     tier: PremiumPromoTier,
-    activeCurrency: CurrencyType,
     onClick: () -> Unit
 ) {
-    val priceDisplay = if (activeCurrency == CurrencyType.STARS) {
-        "%,d".format(tier.priceStars)
-    } else {
-        activeCurrency.formatPrice(tier.priceStars)
-    }
+    val priceDisplay = "${tier.months * 200} ₽"
 
     Box(
         modifier = Modifier
@@ -693,15 +660,6 @@ private fun PremiumPromoCard(
             .clickable { onClick() }
             .testTag("premium_tier_${tier.months}m")
     ) {
-        if (!tier.discountLabel.isNullOrBlank()) {
-            DiagonalCornerRibbon(
-                text = tier.discountLabel,
-                backgroundColor = tier.ribbonColor,
-                fontSize = 9.sp,
-                modifier = Modifier.align(Alignment.TopEnd)
-            )
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -726,10 +684,7 @@ private fun PremiumPromoCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            SparkleStarPricePill(
-                priceText = priceDisplay,
-                containerColor = Color.Black.copy(alpha = 0.36f)
-            )
+            Text(priceDisplay, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }
@@ -1177,8 +1132,6 @@ private fun PurchaseGiftBottomSheet(
 @Composable
 private fun GiftPremiumBottomSheet(
     tier: PremiumPromoTier,
-    activeCurrency: CurrencyType,
-    userBalance: Long,
     recipientDisplayName: String,
     senderDisplayName: String,
     senderAvatarUrl: String,
@@ -1220,7 +1173,7 @@ private fun GiftPremiumBottomSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Подарить KuoteX Premium",
+                text = "Подарить KuoteX VIP",
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
@@ -1268,7 +1221,7 @@ private fun GiftPremiumBottomSheet(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Стоимость", color = Color(0xFF9CA3AF), fontSize = 13.sp)
                         Text(
-                            activeCurrency.formatPrice(tier.priceStars),
+                            "${tier.months * 200} ₽",
                             color = Color(0xFFFFD54F),
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
@@ -1295,13 +1248,13 @@ private fun GiftPremiumBottomSheet(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "Подарить Premium за ${activeCurrency.formatPrice(tier.priceStars)}",
+                        text = "Далее · ${tier.months * 200} ₽",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "У Вас %,d звёзд".format(userBalance),
+                        text = "Перейти в KuoteX VIP Bot",
                         color = Color.White.copy(alpha = 0.85f),
                         fontSize = 11.sp
                     )

@@ -42,6 +42,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+class FileLimitExceeded(maxBytes: Long) : Exception("Максимальный размер файла — ${maxBytes / 1073741824L} ГБ")
+
 data class FileUploadResult(
     val downloadUrl: String,
     val localUri: String,
@@ -188,9 +190,11 @@ object ChatFileTransferManager {
         sourceUri: Uri,
         fileName: String,
         knownSizeBytes: Long = 0L,
-        knownMimeType: String = ""
+        knownMimeType: String = "",
+        maxBytes: Long = Long.MAX_VALUE
     ): FileUploadResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        if (knownSizeBytes > maxBytes || resolveUriSize(appContext, sourceUri) > maxBytes) throw FileLimitExceeded(maxBytes)
         val resolvedName = resolveFileName(appContext, sourceUri, fileName)
         val resolvedMime = inferMimeType(resolvedName, knownMimeType.ifBlank {
             runCatching { appContext.contentResolver.getType(sourceUri) }.getOrNull()
@@ -207,6 +211,7 @@ object ChatFileTransferManager {
         val localFile = persistedUri.path?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
         val actualSize = (localFile?.length() ?: knownSizeBytes).coerceAtLeast(resolveUriSize(appContext, sourceUri))
 
+        if (actualSize > maxBytes) throw FileLimitExceeded(maxBytes)
         var width = 0
         var height = 0
         var thumbBase64 = ""

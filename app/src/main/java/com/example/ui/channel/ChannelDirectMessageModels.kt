@@ -117,14 +117,6 @@ data class ChannelDmThreadSummary(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-data class StarsBundlePackage(
-    val id: String,
-    val stars: Long,
-    val priceUsd: String,
-    val bonusLabel: String? = null,
-    val isPopular: Boolean = false
-)
-
 data class SuggestedPostDateOption(
     val dayOffset: Int,
     val wheelLabel: String,
@@ -161,15 +153,6 @@ object ChannelDirectMessageManager {
     private val russianMonthsShort = listOf(
         "янв.", "февр.", "мар.", "апр.", "мая", "июн.",
         "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."
-    )
-
-    val defaultStarsPackages = listOf(
-        StarsBundlePackage(id = "stars_50", stars = 50L, priceUsd = "$0.99"),
-        StarsBundlePackage(id = "stars_100", stars = 100L, priceUsd = "$1.89"),
-        StarsBundlePackage(id = "stars_250", stars = 250L, priceUsd = "$4.49", bonusLabel = "Популярно", isPopular = true),
-        StarsBundlePackage(id = "stars_500", stars = 500L, priceUsd = "$8.49", bonusLabel = "+5% выгода"),
-        StarsBundlePackage(id = "stars_1000", stars = 1000L, priceUsd = "$15.99", bonusLabel = "+10% выгода"),
-        StarsBundlePackage(id = "stars_2500", stars = 2500L, priceUsd = "$37.99", bonusLabel = "Максимум")
     )
 
     fun buildThreadId(channelId: String, subscriberId: String): String {

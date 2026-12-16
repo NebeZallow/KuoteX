@@ -572,13 +572,13 @@ object SenderIdentityResolver {
         if (isAnonymous || rawSenderId.equals("anonymous", ignoreCase = true)) {
             return null
         }
-        if (storedAvatarUrl.isNotBlank()) return storedAvatarUrl
+        if (AvatarStorageManager.isProfilePhoto(storedAvatarUrl)) return storedAvatarUrl
 
         val idClean = rawSenderId.trim()
         val authUid = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
 
         if (activeAccount != null && (idClean == activeAccount.id || idClean == authUid || idClean == "me")) {
-            if (activeAccount.profilePicUrl.isNotBlank()) return activeAccount.profilePicUrl
+            if (AvatarStorageManager.isProfilePhoto(activeAccount.profilePicUrl)) return activeAccount.profilePicUrl
             if (context != null) {
                 val localAvatar = AvatarStorageManager.getUserAvatarList(context, activeAccount.id, activeAccount.profilePicUrl).firstOrNull()
                 if (!localAvatar.isNullOrBlank() && !localAvatar.contains("unsplash.com")) return localAvatar

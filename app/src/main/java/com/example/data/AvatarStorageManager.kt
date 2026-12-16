@@ -108,7 +108,7 @@ object AvatarStorageManager {
     /**
      * Retrieves the persistent avatar for an entity.
      * If a local file exists, returns file:// path.
-     * Otherwise returns fallbackUrl or seed url.
+     * Local-only avatars are a fallback for accounts that have no published image.
      */
     fun getAvatar(
         context: Context,
@@ -116,6 +116,8 @@ object AvatarStorageManager {
         entityId: String,
         fallbackUrl: String? = null
     ): String {
+        val current = fallbackUrl?.takeIf(::isProfilePhoto)
+        if (current != null && entityType != EntityType.BOT) return ProfilePhotos.model(context, current)
         try {
             val targetFile = getAvatarFile(context, entityType, entityId)
             if (targetFile.exists() && targetFile.length() > 0) {
@@ -135,11 +137,7 @@ object AvatarStorageManager {
             Log.e(TAG, "Error checking avatar file", e)
         }
 
-        if (!fallbackUrl.isNullOrBlank()) {
-            return fallbackUrl
-        }
-
-        return "https://picsum.photos/seed/${entityType.prefix}_${entityId}/800"
+        return current.orEmpty()
     }
 
     /**
@@ -161,140 +159,34 @@ object AvatarStorageManager {
     }
 
     /**
-     * Retrieves the list of profile avatars for the user to support avatar carousel.
+     * Retain genuine photos from previous releases but discard old generated
+     * entries even if they have already been written into SharedPreferences.
      */
+    fun isProfilePhoto(value: String): Boolean =
+        value.isNotBlank() && !value.startsWith("https://picsum.photos/") &&
+            !value.startsWith("https://i.pravatar.cc/") &&
+            !value.startsWith("https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d") &&
+            !value.startsWith("https://images.unsplash.com/photo-1534528741775-53994a69daeb")
+
     fun getUserAvatarList(context: Context, userId: String, currentAvatar: String? = null): List<String> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString("user_avatars_$userId", null)
+        val cached = runCatching { org.json.JSONArray(raw ?: "[]") }.getOrNull()
+        val primary = currentAvatar?.takeIf(::isProfilePhoto)
+            ?: getAvatar(context, EntityType.ACCOUNT, userId)
+        return buildList {
+            if (isProfilePhoto(primary)) add(primary)
+            if (cached != null) for (i in 0 until cached.length()) {
+                val url = cached.optString(i)
+                if (isProfilePhoto(url)) add(url)
+            }
+        }.distinct()
+    }
+
+    fun cacheAlbum(context: Context, userId: String, urls: List<String>) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val key = "user_avatars_$userId"
-        val raw = prefs.getString(key, null)
-        val list = mutableListOf<String>()
-        if (!raw.isNullOrBlank()) {
-            try {
-                val jsonArray = org.json.JSONArray(raw)
-                for (i in 0 until jsonArray.length()) {
-                    val url = jsonArray.optString(i)
-                    if (url.isNotBlank() && !list.contains(url)) {
-                        list.add(url)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error parsing avatars json", e)
-            }
-        }
-        val persistent = getAvatar(context, EntityType.ACCOUNT, userId, currentAvatar)
-        if (persistent.isNotBlank() && !list.contains(persistent)) {
-            list.add(0, persistent)
-        }
-        if (list.size < 2) {
-            val sample1 = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=800"
-            val sample2 = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=800"
-            if (!list.contains(sample1)) list.add(sample1)
-            if (!list.contains(sample2)) list.add(sample2)
-        }
-        return list
-    }
-
-    /**
-     * Adds an avatar URL to the top of the user's avatar carousel list.
-     */
-    fun addUserAvatar(context: Context, userId: String, avatarUrl: String) {
-        val currentList = getUserAvatarList(context, userId).toMutableList()
-        currentList.remove(avatarUrl)
-        currentList.add(0, avatarUrl)
-        val jsonArray = org.json.JSONArray()
-        currentList.forEach { jsonArray.put(it) }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString("user_avatars_$userId", jsonArray.toString()).apply()
-        _avatarEvents.tryEmit(AvatarUpdateEvent(EntityType.ACCOUNT, userId, avatarUrl))
-    }
-
-    /**
-     * Adds multiple avatar URLs to the user's avatar carousel list.
-     */
-    fun addUserAvatars(context: Context, userId: String, avatarUrls: List<String>) {
-        val currentList = getUserAvatarList(context, userId).toMutableList()
-        avatarUrls.reversed().forEach { url ->
-            currentList.remove(url)
-            currentList.add(0, url)
-        }
-        val jsonArray = org.json.JSONArray()
-        currentList.forEach { jsonArray.put(it) }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString("user_avatars_$userId", jsonArray.toString()).apply()
-        if (avatarUrls.isNotEmpty()) {
-            _avatarEvents.tryEmit(AvatarUpdateEvent(EntityType.ACCOUNT, userId, avatarUrls.first()))
-        }
-    }
-
-    /**
-     * Uploads multiple avatar images to Firebase Storage under users/{userId}/avatars/{filename}.jpg
-     * Saves each image to persistent internal storage first as fallback.
-     * Returns the list of final URLs (Firebase download URLs or local file fallback URIs).
-     */
-    suspend fun uploadAvatarsToFirebase(
-        context: Context,
-        userId: String,
-        sourceUris: List<Uri>,
-        onProgress: (Int, Int) -> Unit = { _, _ -> }
-    ): List<String> = withContext(Dispatchers.IO) {
-        val uploadedUrls = mutableListOf<String>()
-        val storage = try {
-            com.google.firebase.storage.FirebaseStorage.getInstance()
-        } catch (e: Exception) {
-            Log.w(TAG, "FirebaseStorage initialization failed, using local storage fallback", e)
-            null
-        }
-
-        for ((index, uri) in sourceUris.withIndex()) {
-            onProgress(index + 1, sourceUris.size)
-            // Save locally first to guarantee offline availability
-            val localPath = saveAvatarFromUri(context, uri, EntityType.ACCOUNT, userId)
-            var finalUrl = localPath
-
-            if (storage != null) {
-                try {
-                    val timestamp = System.currentTimeMillis()
-                    val fileName = "avatar_${timestamp}_${index}.jpg"
-                    val storageRef = storage.reference.child("users/$userId/avatars/$fileName")
-                    
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    if (inputStream != null) {
-                        val uploadTask = inputStream.use { stream ->
-                            storageRef.putStream(stream)
-                        }
-                        com.google.android.gms.tasks.Tasks.await(uploadTask)
-                        try {
-                            val downloadUri = com.google.android.gms.tasks.Tasks.await(storageRef.downloadUrl)
-                            val urlString = downloadUri.toString()
-                            if (urlString.isNotBlank()) {
-                                finalUrl = urlString
-                                Log.d(TAG, "Uploaded avatar to Firebase Storage: $finalUrl")
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed retrieving download URL, using local path: $localPath", e)
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Firebase Storage upload error for avatar $index, fallback to local: $localPath", e)
-                    finalUrl = localPath
-                }
-            }
-
-            addUserAvatar(context, userId, finalUrl)
-            uploadedUrls.add(finalUrl)
-        }
-        uploadedUrls
-    }
-
-    /**
-     * Deletes an avatar from the user's avatar carousel list.
-     */
-    fun deleteUserAvatar(context: Context, userId: String, avatarUrl: String) {
-        val currentList = getUserAvatarList(context, userId).toMutableList()
-        currentList.remove(avatarUrl)
-        val jsonArray = org.json.JSONArray()
-        currentList.forEach { jsonArray.put(it) }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString("user_avatars_$userId", jsonArray.toString()).apply()
+        val encoded = org.json.JSONArray(urls).toString()
+        if (prefs.getString(key, null) != encoded) prefs.edit().putString(key, encoded).apply()
     }
 }

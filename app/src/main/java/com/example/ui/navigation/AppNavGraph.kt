@@ -410,6 +410,7 @@ fun MainAppNavGraph(
         composable(AppDestinations.CALLS) {
             CallsListScreen(navController = navController)
         }
+        composable("settings/vip") { VipScreen(viewModel, navController) }
         composable(AppDestinations.SETTINGS) {
             SettingsMenuScreen(
                 viewModel = viewModel,
@@ -853,7 +854,7 @@ fun MainAppNavGraph(
         composable(AppDestinations.PROFILE) { backStackEntry ->
             val chatId = backStackEntry.arguments?.getString("chatId")
             if (chatId != null) {
-                val chats = viewModel.chats.value
+                val chats by viewModel.chats.collectAsState()
                 val chat = chats.find { it.id == chatId }
                 val activeAccount = viewModel.activeAccount.collectAsState().value
                 CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {

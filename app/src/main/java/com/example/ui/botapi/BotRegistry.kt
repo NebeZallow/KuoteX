@@ -58,6 +58,7 @@ object BotRegistry {
             try {
                 val botsList = dao.getAllCustomBotsSync().map { it.toCustomBot() }
                 botsList.forEach { bot ->
+                    if (isPaymentBot(bot.id)) return@forEach
                     bots[bot.id] = bot
                     customBots[bot.id] = bot
                 }
@@ -90,6 +91,9 @@ object BotRegistry {
         }
     }
 
+    private fun isPaymentBot(id: String) = id.trim().removePrefix("@").lowercase() in
+        setOf("kuotex_vip_bot", com.example.ui.stars.STARS_BOT_ID)
+
     init {
         registerBot(WeatherBot())
         registerBot(ReminderBot())
@@ -97,14 +101,17 @@ object BotRegistry {
         registerBot(BotFather())
         registerBot(NewsBot())
         registerBot(KuoteXVipBot())
+        registerBot(KuoteXStarsBot())
     }
 
     fun registerBot(bot: Bot) {
+        if (isPaymentBot(bot.id) && bot !is KuoteXVipBot && bot !is KuoteXStarsBot) return
         bots[bot.id] = bot
         bumpVersion()
     }
 
     fun registerCustomBot(bot: Bot) {
+        if (isPaymentBot(bot.id)) return
         bots[bot.id] = bot
         customBots[bot.id] = bot
         bumpVersion()
@@ -112,6 +119,7 @@ object BotRegistry {
     }
 
     fun unregisterCustomBot(id: String) {
+        if (isPaymentBot(id)) return
         val exactKey = findKeyIgnoreCase(bots, id) ?: id
         bots.remove(exactKey)
         val customKey = findKeyIgnoreCase(customBots, id) ?: id

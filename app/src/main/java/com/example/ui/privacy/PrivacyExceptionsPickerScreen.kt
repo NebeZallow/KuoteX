@@ -103,7 +103,7 @@ fun PrivacyExceptionsPickerScreen(
                 id = chat.id,
                 name = chat.title.ifBlank { chat.id },
                 subtitle = subtitle,
-                avatarUrl = "https://picsum.photos/seed/${chat.id}/120",
+                avatarUrl = null,
                 isGroup = chat.isGroup || chat.isChannel,
                 avatarColor = AvatarPalette[idx % AvatarPalette.size]
             )

@@ -76,6 +76,12 @@ interface UserDao {
     @Query("UPDATE accounts SET username = :username, displayName = :displayName, bio = :bio, profilePicUrl = :profilePicUrl, customStatus = :customStatus, dateOfBirth = :dateOfBirth, socialMedia = :socialMedia WHERE id = :accountId")
     suspend fun updateProfile(accountId: String, username: String, displayName: String, bio: String, profilePicUrl: String, customStatus: String, dateOfBirth: String, socialMedia: String)
 
+    @Query("UPDATE accounts SET profilePicUrl = :url WHERE id = :uid AND profilePicUrl != :url")
+    suspend fun syncAvatar(uid: String, url: String)
+
+    @Query("UPDATE accounts SET username = :username, displayName = :displayName, bio = :bio, customStatus = :customStatus, dateOfBirth = :dateOfBirth, socialMedia = :socialMedia WHERE id = :accountId")
+    suspend fun updateProfileFields(accountId: String, username: String, displayName: String, bio: String, customStatus: String, dateOfBirth: String, socialMedia: String)
+
     @Query("UPDATE accounts SET phoneNumber = :phone WHERE id = :uid AND phoneNumber != :phone")
     suspend fun syncAuthPhone(uid: String, phone: String)
 
@@ -701,6 +707,9 @@ class MessengerRepository(
     suspend fun logoutAll() = userDao.logoutAll()
     suspend fun update2FA(accountId: String, isEnabled: Boolean) = userDao.update2FA(accountId, isEnabled)
     suspend fun updateProfile(accountId: String, username: String, displayName: String, bio: String, profilePicUrl: String, customStatus: String, dateOfBirth: String, socialMedia: String) = userDao.updateProfile(accountId, username, displayName, bio, profilePicUrl, customStatus, dateOfBirth, socialMedia)
+    suspend fun syncAvatar(uid: String, url: String) = userDao.syncAvatar(uid, url)
+    suspend fun updateProfileFields(accountId: String, username: String, displayName: String, bio: String, customStatus: String, dateOfBirth: String, socialMedia: String) =
+        userDao.updateProfileFields(accountId, username, displayName, bio, customStatus, dateOfBirth, socialMedia)
     suspend fun syncAuthPhone(uid: String, phone: String) = userDao.syncAuthPhone(uid, phone)
     suspend fun insertChat(chat: Chat) = chatDao.insertChat(chat)
     suspend fun updateBlockedStatus(chatId: String, isBlocked: Boolean) = chatDao.updateBlockedStatus(chatId, isBlocked)

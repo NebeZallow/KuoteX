@@ -94,25 +94,13 @@ fun AccountScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     
     LaunchedEffect(activeAccount) {
-        if (state.isInitialLoading) {
+        if (state.isInitialLoading || activeAccount?.id != viewModel.accountId) {
             viewModel.initialize(activeAccount)
         }
     }
 
     LaunchedEffect(state.isSuccess) {
         if (state.isSuccess) {
-            // Sync with global AppViewModel profile FIRST so it doesn't get cancelled by snackbar suspend
-            if (activeAccount != null) {
-                appViewModel.updateProfile(
-                    id = activeAccount.id,
-                    username = "@" + state.username.removePrefix("@"),
-                    displayName = state.firstName + if (state.lastName.isNotBlank()) " ${state.lastName}" else "",
-                    bio = state.bio,
-                    profilePicUrl = state.avatarUrl ?: activeAccount.profilePicUrl,
-                    dateOfBirth = state.birthDate,
-                    socialMedia = state.socialLinks["telegram"] ?: activeAccount.socialMedia
-                )
-            }
             viewModel.resetSuccessFlag()
             snackbarHostState.showSnackbar("Изменения успешно сохранены")
         }
@@ -205,9 +193,10 @@ fun AccountScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (state.avatarUrl != null) {
-                                AsyncImage(
-                                    model = state.avatarUrl,
+                        val photo = activeAccount?.let { rememberAccountPhotos(it.id, it.profilePicUrl).firstOrNull() }
+                        if (photo != null) {
+                            AsyncImage(
+                                model = photo,
                                     contentDescription = "Avatar",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop
@@ -221,10 +210,10 @@ fun AccountScreen(
                     if (showCropDialog != null) {
                         AlertDialog(
                             onDismissRequest = { showCropDialog = null },
-                            title = { Text("Обрезка фото") },
+                        title = { Text("Фото профиля") },
                             text = { 
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("Настройте область видимости фото профиля.", style = MaterialTheme.typography.bodyMedium)
+                            Text("Опубликовать это фото?", style = MaterialTheme.typography.bodyMedium)
                                     Spacer(Modifier.height(16.dp))
                                     Box(modifier = Modifier.size(200.dp).clip(CircleShape).background(Color.Black)) {
                                         AsyncImage(
@@ -233,14 +222,13 @@ fun AccountScreen(
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop
                                         )
-                                        // Mock crop overlay
-                                        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.2f)))
                                     }
                                 }
                             },
                             confirmButton = {
                                 Button(onClick = {
-                                    viewModel.updateAvatar(showCropDialog.toString())
+                                val uri = showCropDialog
+                                if (uri != null && activeAccount != null) appViewModel.publishPhotos(activeAccount.id, listOf(uri))
                                     showCropDialog = null
                                 }) {
                                     Text("Готово")

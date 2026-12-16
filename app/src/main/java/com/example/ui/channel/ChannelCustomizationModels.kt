@@ -385,7 +385,7 @@ data class ChannelCustomization(
     val discussionJoinRequestsRequired: Boolean = false,
     val slowModeSeconds: Int = 0,
     val subscriberCount: Int = 1,
-    val description: String = "«Контроль над обществом возможен только там, где люди соглашаются его принять. Но разум — он не подчиняется. Он ищет путь.»",
+    val description: String = "",
     val inviteLink: String = "t.me/KuoteXMessenger",
     val restrictedPermissions: Set<String> = emptySet(),
     val directMessagesEnabled: Boolean = true,

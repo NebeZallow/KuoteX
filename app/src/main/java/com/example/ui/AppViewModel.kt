@@ -1,5 +1,10 @@
 package com.example.ui
 import android.content.Context
+import com.example.data.ProfilePhotos
+import com.example.data.AvatarStorageManager
+import com.example.ui.channel.ChannelCustomizationManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.delay
 
 import com.example.auth.FirebaseAuthManager
@@ -21,6 +26,9 @@ import com.example.data.mergeUserSearch
 import com.example.data.folders.ChatFolder
 
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.collectLatest
+import com.example.ui.vip.VipLimits
+import com.example.ui.vip.vipActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.stateIn
@@ -403,7 +411,11 @@ class AppViewModel(
     private val _chatTagsEnabled = MutableStateFlow(repository.getChatTagsEnabled())
     val chatTagsEnabled: StateFlow<Boolean> = _chatTagsEnabled.asStateFlow()
 
-    fun saveChatFolder(folder: ChatFolder) {
+    fun saveChatFolder(folder: ChatFolder): Boolean {
+        val vip = vipActive(activeFirebaseUid.value)
+        val existing = _chatFolders.value.find { it.id == folder.id }
+        if (existing == null && _chatFolders.value.size >= VipLimits.folders.value(vip)) return false
+        if (folder.includedChatIds.size > maxOf(VipLimits.capacity.value(vip), existing?.includedChatIds?.size ?: 0)) return false
         val current = _chatFolders.value.toMutableList()
         val index = current.indexOfFirst { it.id == folder.id }
         if (index >= 0) {
@@ -413,6 +425,7 @@ class AppViewModel(
         }
         _chatFolders.value = current
         repository.saveChatFoldersJson(ChatFolder.listToJson(current))
+        return true
     }
 
     fun deleteChatFolder(folderId: String) {
@@ -855,7 +868,97 @@ class AppViewModel(
     val userRatingsMap: StateFlow<Map<String, com.example.ui.rating.UserRatingEntity>> =
         com.example.ui.rating.UserRatingManager.ratingsMap
 
+    private val photoUploads = MutableStateFlow<Map<String, String>>(emptyMap())
+    val photoProgress = photoUploads.asStateFlow()
+
+    fun publishPhotos(
+        uid: String,
+        sources: List<android.net.Uri>,
+        album: ProfilePhotos.Album = ProfilePhotos.Album.AVATAR,
+        chatId: String? = null
+    ) {
+        if (sources.isEmpty()) return
+        val key = chatId ?: uid
+        if (photoUploads.value.containsKey(key)) return
+        photoUploads.update { it + (key to "Подготовка фото…") }
+        viewModelScope.launch {
+            val context = com.example.di.Injector.get().context.applicationContext
+            try {
+                if (chatId != null) {
+                    val member = repository.getGroupMemberSync(chatId, uid)
+                    check(member != null && (member.role == "creator" ||
+                        ((member.role == "admin" || member.isAdmin) && member.canChangeChannelInfo)))
+                    if (member.role == "creator") {
+                        ProfilePhotos.setEditors(chatId, uid, repository.getGroupMembers(chatId).firstOrNull().orEmpty())
+                    }
+                } else {
+                    ProfilePhotos.requireSyncedPrivacy(context, uid)
+                }
+                val urls = ProfilePhotos.publish(context, uid, sources, album, chatId) { current, count ->
+                    photoUploads.update { it + (key to "Загрузка фото $current из $count…") }
+                }
+                if (chatId != null) {
+                    ChannelCustomizationManager.updateAvatar(chatId, urls.first(), localEdit = true)
+                } else if (album == ProfilePhotos.Album.AVATAR) {
+                    repository.syncAvatar(uid, urls.first())
+                }
+                android.widget.Toast.makeText(context, "Фото опубликовано", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: ProfilePhotos.UnsyncedPhotoPrivacy) {
+                android.widget.Toast.makeText(context,
+                    "Сначала сохраните правило «Фотографии профиля» в настройках конфиденциальности.",
+                    android.widget.Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                android.util.Log.w("ProfilePhotos", "Publication failed: ${e.javaClass.simpleName}")
+                android.widget.Toast.makeText(context, "Не удалось опубликовать фото. Проверьте подключение и права доступа.", android.widget.Toast.LENGTH_LONG).show()
+            } finally {
+                photoUploads.update { it - key }
+            }
+        }
+    }
+
+    private fun syncPhotoEditors(chatId: String, ownerId: String? = activeAccount.value?.id) {
+        if (ownerId == null) return
+        viewModelScope.launch {
+            try {
+                val members = repository.getGroupMembers(chatId).firstOrNull().orEmpty()
+                if (members.any { it.userId == ownerId && it.role == "creator" }) {
+                    ProfilePhotos.setEditors(chatId, ownerId, members)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ProfilePhotos", "Could not sync editors: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun initializeChatPhoto(chatId: String, ownerId: String, photo: String) {
+        // Queue the owner before the discussion metadata, even offline.
+        try {
+            ProfilePhotos.registerChat(chatId, ownerId)
+        } catch (e: Exception) {
+            android.util.Log.w("ProfilePhotos", "Could not register chat: ${e.javaClass.simpleName}")
+        }
+        if (photo.startsWith("content://") || photo.startsWith("file://")) {
+            publishPhotos(ownerId, listOf(android.net.Uri.parse(photo)), chatId = chatId)
+        }
+    }
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            activeFirebaseUid.collectLatest { uid ->
+                if (uid != null) {
+                    ProfilePhotos.observeAlbum(uid, ProfilePhotos.Album.AVATAR).collect { urls ->
+                        if (urls.isNotEmpty()) {
+                            AvatarStorageManager.cacheAlbum(com.example.di.Injector.get().context, uid, urls)
+                            repository.syncAvatar(uid, urls.first())
+                        }
+                    }
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             FirestoreUserDirectory.syncActiveProfile(repository)
         }
@@ -865,6 +968,11 @@ class AppViewModel(
         viewModelScope.launch {
             activeAccount.collect { acc ->
                 com.example.ui.rating.UserRatingManager.setActiveOwnUserId(acc?.id)
+            }
+        }
+        viewModelScope.launch {
+            activeFirebaseUid.collectLatest { uid ->
+                com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.watchVipProfile(uid)
             }
         }
         activeFirebaseUid.onEach { uid ->
@@ -1443,6 +1551,7 @@ class AppViewModel(
     fun updateAdminStatus(chatId: String, userId: String, isAdmin: Boolean) {
         viewModelScope.launch {
             repository.updateAdminStatus(chatId, userId, isAdmin)
+            syncPhotoEditors(chatId)
         }
     }
 
@@ -1716,7 +1825,6 @@ class AppViewModel(
         username: String, 
         displayName: String, 
         bio: String, 
-        profilePicUrl: String, 
         customStatus: String? = null, 
         dateOfBirth: String? = null, 
         socialMedia: String? = null
@@ -1726,7 +1834,7 @@ class AppViewModel(
         val finalDob = dateOfBirth ?: current?.dateOfBirth ?: ""
         val finalSocial = socialMedia ?: current?.socialMedia ?: ""
         viewModelScope.launch {
-            repository.updateProfile(id, username, displayName, bio, profilePicUrl, finalStatus, finalDob, finalSocial)
+            repository.updateProfileFields(id, username, displayName, bio, finalStatus, finalDob, finalSocial)
         }
     }
     
@@ -1829,6 +1937,7 @@ class AppViewModel(
                 canBanUsers = canBanUsers
             )
             repository.insertGroupMember(updated)
+            syncPhotoEditors(chatId)
         }
     }
 
@@ -1842,7 +1951,8 @@ class AppViewModel(
             val currentOwner = repository.getGroupMemberSync(chatId, currentOwnerId)
             val newOwner = repository.getGroupMemberSync(chatId, newOwnerId)
                 ?: GroupMember(chatId = chatId, userId = newOwnerId, userName = newOwnerName)
-            if (currentOwner != null && currentOwner.userId != newOwnerId) {
+            if (currentOwner?.role != "creator" || activeAccount.value?.id != currentOwnerId) return@launch
+            if (currentOwner.userId != newOwnerId) {
                 repository.insertGroupMember(
                     currentOwner.copy(
                         isAdmin = true,
@@ -1872,6 +1982,14 @@ class AppViewModel(
                     canBanUsers = true
                 )
             )
+            val members = repository.getGroupMembers(chatId).firstOrNull().orEmpty()
+            try {
+                ProfilePhotos.setEditors(chatId, currentOwnerId, members)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ProfilePhotos", "Photo ownership transfer failed: ${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -1900,6 +2018,7 @@ class AppViewModel(
                     canBanUsers = false
                 )
             )
+            syncPhotoEditors(chatId)
         }
     }
 
@@ -1916,6 +2035,7 @@ class AppViewModel(
         viewModelScope.launch {
             val member = repository.getGroupMemberSync(chatId, userId)
             repository.removeMember(chatId, userId)
+            syncPhotoEditors(chatId)
             if (member != null) {
                 repository.getChatById(chatId)?.let { chat ->
                     BotService.handleLeaveGroup(userId, chat, repository, member, activeAccount.value)
@@ -2051,11 +2171,12 @@ class AppViewModel(
             val finalLink = com.example.ui.group.generateTelegramStyleInviteUrl(newGroupId)
             com.example.ui.channel.ChannelCustomizationManager.initializeCreatedChannel(
                 chatId = newGroupId,
-                description = "Чат обсуждений канала «${channelChat?.title ?: "Канал"}»",
+                description = "",
                 isPublic = !isPrivate,
                 inviteLink = finalLink,
-                avatarUrl = photo.takeIf { it.isNotBlank() }
+                avatarUrl = null
             )
+            initializeChatPhoto(newGroupId, active.id, photo)
             repository.insertInviteLink(
                 com.example.ui.group.GroupInviteLinkEntity(
                     id = java.util.UUID.randomUUID().toString(),
@@ -2498,7 +2619,9 @@ class AppViewModel(
     ) {
         viewModelScope.launch {
             try {
+                val maxBytes = VipLimits.files.value(vipActive(senderId)) * 1024L * 1024 * 1024
                 val uploadResult = com.example.media.ChatFileTransferManager.prepareAndUploadFile(
+                    maxBytes = maxBytes,
                     context = context,
                     chatId = chatId,
                     sourceUri = fileUri,
@@ -2529,6 +2652,9 @@ class AppViewModel(
                 )
                 kotlinx.coroutines.delay(400)
                 com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: com.example.media.FileLimitExceeded) {
+                com.example.data.FirebaseStorageManager.resetState()
+                _moderationAlertMessage.value = e.message
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Failed to prepare & upload file", e)
                 val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
@@ -2592,7 +2718,8 @@ class AppViewModel(
         replyAuthorName: String? = null,
         replySourceChatId: String? = null,
         replySourceChatTitle: String? = null,
-        replyIsFragmentQuote: Boolean = false
+        replyIsFragmentQuote: Boolean = false,
+        voiceNote: Boolean = false
     ) {
         viewModelScope.launch {
             try {
@@ -2606,6 +2733,10 @@ class AppViewModel(
                     fileName = fileName,
                     mimeType = mimeType
                 )
+                if (voiceNote && !uploadResult.isUploadedToCloud) {
+                    _moderationAlertMessage.value = "Голосовое не отправлено. Проверьте доступ к облаку."
+                    return@launch
+                }
                 val payload = com.example.ui.attachments.SoundAttachmentPayload(
                     id = trackId,
                     title = uploadResult.title,
@@ -2630,7 +2761,7 @@ class AppViewModel(
                     replyToMessageId = replyToMessageId,
                     replyToMessageText = replyToMessageText,
                     mediaPath = uploadResult.downloadUrl,
-                    mediaType = "audio",
+                    mediaType = if (voiceNote) "voice" else "audio",
                     sendAsIdentity = sendAsIdentity,
                     replyAuthorName = replyAuthorName,
                     replySourceChatId = replySourceChatId,
@@ -2639,8 +2770,15 @@ class AppViewModel(
                 )
                 kotlinx.coroutines.delay(400)
                 com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("AppViewModel", "Failed to prepare & upload audio", e)
+                if (voiceNote) {
+                    _moderationAlertMessage.value = "Голосовое не отправлено. Не удалось загрузить запись."
+                    com.example.data.FirebaseStorageManager.resetState()
+                    return@launch
+                }
                 val safeName = fileName.ifBlank { title.ifBlank { "audio_${System.currentTimeMillis()}.mp3" } }
                 val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
                     context = context,
@@ -2681,6 +2819,14 @@ class AppViewModel(
                     replyIsFragmentQuote = replyIsFragmentQuote
                 )
                 com.example.data.FirebaseStorageManager.resetState()
+            } finally {
+                if (voiceNote && audioUri.scheme == "file") {
+                    audioUri.path?.let { path ->
+                        val recording = java.io.File(path)
+                        if (recording.parentFile == context.cacheDir && recording.name.startsWith("kx_voice_"))
+                            recording.delete()
+                    }
+                }
             }
         }
     }
@@ -3137,6 +3283,17 @@ class AppViewModel(
         }
     }
 
+    internal fun reactTo(message: Message, emoji: String) {
+        val uid = activeFirebaseUid.value ?: return
+        val reaction = com.example.ui.vip.toggleVipReaction(message.reaction, emoji, vipActive(uid))
+        viewModelScope.launch {
+            if (message.chatId.startsWith("direct_")) {
+                val result = firestoreChatRepository?.setMessageReaction(message.chatId, message.id, reaction)
+                if (result?.isFailure == true) _moderationAlertMessage.value = "Не удалось сохранить реакцию"
+            } else repository.updateReaction(message.id, reaction.orEmpty())
+        }
+    }
+
     fun addReaction(messageId: String, reaction: String) {
         viewModelScope.launch {
             repository.updateReaction(messageId, reaction)
@@ -3249,14 +3406,14 @@ class AppViewModel(
                 } else {
                     com.example.ui.group.generateTelegramStyleInviteUrl(newChatId)
                 }
-                val defaultDesc = if (isChannel) "Добро пожаловать в канал «$name»." else "Добро пожаловать в группу «$name»."
                 com.example.ui.channel.ChannelCustomizationManager.initializeCreatedChannel(
                     chatId = newChatId,
-                    description = desc.ifBlank { defaultDesc },
+                    description = desc,
                     isPublic = !isPrivate,
                     inviteLink = finalLink,
-                    avatarUrl = photo.takeIf { it.isNotBlank() }
+                    avatarUrl = null
                 )
+                initializeChatPhoto(newChatId, ownerId, photo)
                 if (isGroup && !isChannel) {
                     repository.insertInviteLink(
                         com.example.ui.group.GroupInviteLinkEntity(
@@ -3845,15 +4002,18 @@ class AppViewModel(
         }
     }
     
-    fun togglePinChat(chatId: String, onLimitReached: (() -> Unit)? = null) {
+    fun togglePinChat(chatId: String, onLimitReached: ((Int) -> Unit)? = null) {
         viewModelScope.launch {
             val currentChats = chats.value
             val chat = currentChats.find { it.id == chatId } ?: return@launch
             if (!chat.isPinned) {
                 val currentPinnedCount = currentChats.count { it.isPinned && !it.isArchived && !it.isBlocked }
-                if (currentPinnedCount >= 5) {
+                val profile = com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.currentUserState.value
+                val vip = profile != null && profile.userId == activeFirebaseUid.value && profile.isVipActive()
+                val limit = VipLimits.pins.value(vip)
+                if (currentPinnedCount >= limit) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        onLimitReached?.invoke()
+                        onLimitReached?.invoke(limit)
                     }
                     return@launch
                 }
@@ -4112,14 +4272,14 @@ class AppViewModel(
                     ?: com.example.data.defaultDirectoryHandle(user.uid, user.email)
                 val displayName = user.displayName?.takeIf { it.isNotBlank() }
                     ?: handle.removePrefix("@")
-                val resolvedPhoto = preferredPhotoUri?.takeIf { it.isNotBlank() } ?: user.photoUrl ?: ""
+            val resolvedPhoto = user.photoUrl.orEmpty().takeIf(AvatarStorageManager::isProfilePhoto).orEmpty()
 
                 val allExisting = repository.allAccounts.firstOrNull().orEmpty()
                 val existingByUid = allExisting.find { it.id == user.uid }
                 val activeAccount = existingByUid?.copy(
                     username = customHandle?.let { "@$it" } ?: existingByUid.username,
                     displayName = existingByUid.displayName.ifBlank { displayName },
-                    profilePicUrl = resolvedPhoto.ifBlank { existingByUid.profilePicUrl },
+                profilePicUrl = existingByUid.profilePicUrl.takeIf(AvatarStorageManager::isProfilePhoto) ?: resolvedPhoto,
                     phoneNumber = user.phoneNumber.orEmpty(),
                     isActive = true
                 ) ?: UserAccount(
@@ -4139,6 +4299,11 @@ class AppViewModel(
                 } else if (existingByUid.phoneNumber != activeAccount.phoneNumber) {
                     repository.syncAuthPhone(user.uid, activeAccount.phoneNumber)
                 }
+            if (preferredPhotoUri != null && (preferredPhotoUri.startsWith("content://") || preferredPhotoUri.startsWith("file://"))) {
+                withContext(Dispatchers.Main) {
+                    publishPhotos(user.uid, listOf(android.net.Uri.parse(preferredPhotoUri)))
+                }
+            }
 
                 // Background services can be unavailable during startup. The Room profile is ready.
                 runCatching {
@@ -4447,6 +4612,15 @@ class AppViewModel(
             if (chat == null) onFailure("Профиль KuoteX не найден. Введите имя или @username в поиске.")
             else onReady(chat.id)
         }
+    }
+
+    internal suspend fun prepareVipChat(plan: com.example.ui.botapi.VipPlan, recipient: String? = null) {
+        val bot = com.example.ui.botapi.BotRegistry.getBot("kuotex_vip_bot") as com.example.ui.botapi.KuoteXVipBot
+        if (repository.getChatById(bot.id) == null) {
+            repository.insertChat(Chat(id = bot.id, title = bot.name, isGroup = false, isChannel = false,
+                isBot = true, lastMessage = bot.description))
+        }
+        bot.offer(repository, plan, recipient)
     }
 
     fun openOrCreateBotChat(bot: BotSearchResult) {
@@ -4801,20 +4975,15 @@ class AppViewModel(
         }
     }
 
-    fun purchaseStarsBundle(
-        amount: Long,
-        packageId: String,
-        onResult: (Result<Long>) -> Unit
-    ) {
-        viewModelScope.launch {
-            val userId = activeAccount.value?.id ?: "me"
-            val result = com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.purchaseStarsBundle(
-                userId = userId,
-                amount = amount,
-                packageId = packageId
-            )
-            onResult(result)
-        }
+    internal suspend fun prepareStarsChat(uid: String, request: com.example.ui.stars.StarsRequest) {
+        check(activeAccount.value?.id == uid && com.example.data.safeCurrentFirebaseUser()?.uid == uid)
+        val bot = com.example.ui.botapi.BotRegistry.getBot(com.example.ui.stars.STARS_BOT_ID)
+            as com.example.ui.botapi.KuoteXStarsBot
+        val chat = repository.getChatById(bot.id)
+        if (chat == null) {
+            repository.insertChat(Chat(id = bot.id, title = bot.name, isBot = true, lastMessage = bot.description))
+        } else check(chat.isBot && !chat.isBlocked) { "BOT_BLOCKED" }
+        bot.open(repository, uid, request)
     }
 
     // --- Channel Discussion Link Sync & Post Comments ("Комментарии") ---

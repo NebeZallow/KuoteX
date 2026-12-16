@@ -118,7 +118,10 @@ fun ChatFoldersScreen(
                             colorHex = "#2196F3",
                             isAdded = hasNew,
                             onAdd = {
-                                viewModel.saveChatFolder(ChatFolder.recommendedNew())
+                                if (!viewModel.saveChatFolder(ChatFolder.recommendedNew())) {
+                                    Toast.makeText(context, "Достигнут лимит папок", Toast.LENGTH_SHORT).show()
+                                    return@RecommendedFolderItem
+                                }
                                 Toast.makeText(context, "Папка «Новые» добавлена", Toast.LENGTH_SHORT).show()
                             }
                         )
@@ -136,7 +139,10 @@ fun ChatFoldersScreen(
                             colorHex = "#4CAF50",
                             isAdded = hasPersonal,
                             onAdd = {
-                                viewModel.saveChatFolder(ChatFolder.recommendedPersonal())
+                                if (!viewModel.saveChatFolder(ChatFolder.recommendedPersonal())) {
+                                    Toast.makeText(context, "Достигнут лимит папок", Toast.LENGTH_SHORT).show()
+                                    return@RecommendedFolderItem
+                                }
                                 Toast.makeText(context, "Папка «Личные» добавлена", Toast.LENGTH_SHORT).show()
                             }
                         )
@@ -673,7 +679,10 @@ fun ChatFolderEditScreen(
             excludeArchived = excludeArchived,
             order = existingFolder?.order ?: 0
         )
-        viewModel.saveChatFolder(folder)
+        if (!viewModel.saveChatFolder(folder)) {
+            Toast.makeText(context, "Превышен лимит папок или чатов в папке", Toast.LENGTH_LONG).show()
+            return
+        }
         Toast.makeText(context, "Папка сохранена", Toast.LENGTH_SHORT).show()
         navController.popBackStack()
     }

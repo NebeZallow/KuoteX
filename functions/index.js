@@ -13,6 +13,7 @@ const { createMessagePushHandler } = require("./push");
 
 const app = initializeApp();
 const config = defineJsonSecret("KUOTEX_PHONE");
+const vipConfig = defineJsonSecret("KUOTEX_VIP");
 const database = "ai-studio-android-kuotexne-2602edcf-873f-4150-9c2a-8359a18eeca8";
 
 async function handle(req, res) {
@@ -66,3 +67,8 @@ exports.sendMessagePush = onDocumentCreated({
   region: "europe-west1",
   maxInstances: 10
 }, pushHandler);
+
+exports.vip = onRequest({
+  region: "europe-west1", secrets: [vipConfig], maxInstances: 5,
+  timeoutSeconds: 45, invoker: "public"
+}, require("./vip").handler(getFirestore(app, database), getAuth(app), vipConfig));

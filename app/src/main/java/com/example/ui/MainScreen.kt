@@ -69,6 +69,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.navigation.NavDestination
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.first
 import com.example.data.folders.ChatFolder
 import com.example.data.folders.matches
 import coil.request.ImageRequest
@@ -1119,7 +1120,26 @@ fun ChatListScreen(
         ) + customFolders.map { ChatTabItem.Custom(it) }
     }
 
-    val pagerState = rememberPagerState(initialPage = 0) { tabs.size }
+    val vipPrefs = com.example.ui.vip.rememberVipPreferences()
+    val firstTab = vipPrefs?.get("tab", "all") ?: "all"
+    val pagerState = rememberPagerState(initialPage = tabs.indexOfFirst { it.key == firstTab }.coerceAtLeast(0)) { tabs.size }
+    LaunchedEffect(firstTab, currentUserId) {
+        val index = tabs.indexOfFirst { it.key == firstTab }
+        if (index >= 0 && firstTab != "all") pagerState.scrollToPage(index)
+    }
+    if (vipPrefs != null && vipPrefs.enabled("archive")) {
+        LaunchedEffect(chats, currentUserId) {
+            val since = vipPrefs.get("archiveSince").toLongOrNull() ?: return@LaunchedEffect
+            chats.filter { it.id.startsWith("direct_") && !it.isContact && !it.isArchived && !it.isBlocked &&
+                it.lastMessageTimestamp >= since && it.unreadCount > 0 && !vipPrefs.enabled("archiveChecked.${it.id}")
+            }.forEach { chat ->
+                vipPrefs.save("archiveChecked.${chat.id}", true)
+                if (viewModel.getMessages(chat.id).first().all { it.senderId != currentUserId }) {
+                    viewModel.toggleArchive(chat.id, false)
+                }
+            }
+        }
+    }
 
     var showDeleteFolderDialog by remember { mutableStateOf<ChatFolder?>(null) }
     var showShareFolderDialog by remember { mutableStateOf<ChatFolder?>(null) }
@@ -2585,7 +2605,7 @@ fun ChatListScreen(
                 onDismiss = { selectedChatForAction = null },
                 onTogglePin = {
                     viewModel.togglePinChat(targetChat.id) {
-                        Toast.makeText(context, "Закреплено максимум 5 чатов. Открепите один, чтобы закрепить новый.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Закреплено максимум $it чатов. Открепите один, чтобы закрепить новый.", Toast.LENGTH_LONG).show()
                     }
                     selectedChatForAction = null
                 },
@@ -2630,7 +2650,7 @@ fun SwipeableChatListItem(
                 SwipeToDismissBoxValue.StartToEnd -> {
                     // Left-to-right swipe: Toggle Pin/Unpin
                     viewModel.togglePinChat(chat.id) {
-                        Toast.makeText(context, "Закреплено максимум 5 чатов. Открепите один, чтобы закрепить новый.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Закреплено максимум $it чатов. Открепите один, чтобы закрепить новый.", Toast.LENGTH_LONG).show()
                     }
                     false // Return false so item smoothly snaps back after action
                 }
@@ -2822,10 +2842,7 @@ fun ChatListItem(
                 ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id.equals(chat.id, ignoreCase = true) }
             botObj as? com.example.ui.botapi.CustomBot
         }
-        val avatarUrl = remember(chat.id, customBotForRow?.botPicUri) {
-            customBotForRow?.botPicUri?.takeIf { it.isNotBlank() }
-                ?: if (chat.isBot) null else "https://picsum.photos/seed/${chat.id}/120"
-        }
+        val avatarUrl = customBotForRow?.botPicUri?.takeIf { it.isNotBlank() } ?: rememberChatAvatar(chat)
 
         Box(
             modifier = Modifier
@@ -4473,6 +4490,13 @@ fun CreateChatDialog(
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var photoUri by remember { mutableStateOf("") }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) photoUri = uri.toString() }
+    val pickPhoto = {
+        picker.launch(androidx.activity.result.PickVisualMediaRequest(
+            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
     var isPrivate by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var usernameError by remember { mutableStateOf<String?>(null) }
@@ -4486,7 +4510,7 @@ fun CreateChatDialog(
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
                     if (photoUri.isEmpty()) {
                         IconButton(
-                            onClick = { photoUri = "https://picsum.photos/seed/${java.util.UUID.randomUUID()}/200" },
+                            onClick = { pickPhoto() },
                             modifier = Modifier.size(80.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
                         ) {
                             Icon(Icons.Filled.CameraAlt, contentDescription = "Select Photo", tint = MaterialTheme.colorScheme.onPrimaryContainer)
@@ -4495,7 +4519,7 @@ fun CreateChatDialog(
                         coil.compose.AsyncImage(
                             model = photoUri,
                             contentDescription = "Selected Photo",
-                            modifier = Modifier.size(80.dp).clip(CircleShape).clickable { photoUri = "https://picsum.photos/seed/${java.util.UUID.randomUUID()}/200" },
+                            modifier = Modifier.size(80.dp).clip(CircleShape).clickable { pickPhoto() },
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop
                         )
                     }
@@ -4609,9 +4633,11 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             ) { account ->
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        AsyncImage(
+                        val avatar = account?.let { rememberAccountPhotos(it.id, it.profilePicUrl, thumbnail = true).firstOrNull() }
+                        if (avatar == null) ProfileInitials(account?.displayName.orEmpty(), Modifier.size(64.dp).clip(CircleShape))
+                        else AsyncImage(
                             model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                                .data(account?.profilePicUrl ?: "")
+                                .data(avatar)
                                 .size(192)
                                 .crossfade(120)
                                 .build(),
@@ -4649,8 +4675,11 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
                             NavigationDrawerItem(
                                 label = { 
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        AsyncImage(
-                                            model = account.profilePicUrl,
+                                    val photo = com.example.data.AvatarStorageManager.getAvatar(LocalContext.current,
+                                        com.example.data.EntityType.ACCOUNT, account.id, account.profilePicUrl)
+                                    if (photo.isBlank()) ProfileInitials(account.displayName, Modifier.size(32.dp).clip(CircleShape))
+                                    else AsyncImage(
+                                        model = photo,
                                             contentDescription = null,
                                             modifier = Modifier.size(32.dp).clip(CircleShape).background(androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant),
                                             contentScale = ContentScale.Crop

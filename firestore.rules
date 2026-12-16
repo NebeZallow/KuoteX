@@ -44,6 +44,100 @@ service cloud.firestore {
       return !(field in data) || data[field] is int;
     }
 
+    function vipMember(uid) {
+      let profile = get(/databases/$(database)/documents/users/$(uid)).data;
+      return profile.vip_status && (profile.vip_expiration == 0 || profile.vip_expiration > request.time.toMillis());
+    }
+
+    function vipExpiryMatches(uid) {
+      return vipMember(uid) &&
+        incoming().expires == get(/databases/$(database)/documents/users/$(uid)).data.vip_expiration;
+    }
+
+    function directMember(chatId) {
+      let chat = get(/databases/$(database)/documents/chats/$(chatId)).data;
+      return isSignedIn() && chatId.matches('^direct_.*') && chat.participants.size() == 2 &&
+        request.auth.uid in chat.participants;
+    }
+
+    // The recipient controls the audience. The contact snapshot and exceptions
+    // are never readable by another account.
+    match /users/{uid}/audiences/{kind} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+        (kind in ['presence', 'profile_photos'] || (kind == 'voice' && vipMember(uid))) &&
+        incoming().keys().hasOnly(['open', 'allow', 'deny', 'allowVip', 'denyVip', 'hideRead']) &&
+        incoming().open is bool && incoming().hideRead is bool &&
+        incoming().allowVip is bool && incoming().denyVip is bool &&
+        incoming().allow is list && incoming().deny is list &&
+        incoming().allow.size() <= 5000 && incoming().deny.size() <= 5000;
+    }
+
+    function audienceAllows(rule, visitor) {
+      let premium = (rule.allowVip || rule.denyVip) &&
+        exists(/databases/$(database)/documents/users/$(visitor)) && vipMember(visitor);
+      return !(visitor in rule.deny) && !(premium && rule.denyVip) &&
+        (rule.open || visitor in rule.allow || (premium && rule.allowVip));
+    }
+
+    function visibleTo(uid, kind, visitor, receipt) {
+      let rule = get(/databases/$(database)/documents/users/$(uid)/audiences/$(kind));
+      return rule == null || (receipt && !rule.data.hideRead) ||
+        (kind == 'voice' && !vipMember(uid)) || audienceAllows(rule.data, visitor);
+    }
+
+    function acceptsRecording(chat) {
+      let members = chat.get('participants', []);
+      return chat.get('isGroup', false) || members.size() != 2 ||
+        visibleTo(members[0] == request.auth.uid ? members[1] : members[0], 'voice', request.auth.uid, false);
+    }
+
+    match /vipProfiles/{uid} {
+      allow get: if isSignedIn() && (resource == null || isOwner(uid) ||
+        ((existing().expires == 0 || existing().expires > request.time.toMillis()) && vipMember(uid)));
+      allow delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && vipExpiryMatches(uid) &&
+        incoming().keys().hasOnly(['status', 'color', 'badge', 'motif', 'address', 'hours', 'expires']) &&
+        incoming().badge is bool && incoming().color is int && incoming().color >= 0 && incoming().color < 6 &&
+        isBoundedString(incoming().status, 0, 12) && isBoundedString(incoming().motif, 0, 12) &&
+        isBoundedString(incoming().address, 0, 160) && isBoundedString(incoming().hours, 0, 160);
+    }
+
+    match /vipStories/{storyId} {
+      allow get, list: if isSignedIn() &&
+        (existing().owner == request.auth.uid || existing().until > request.time.toMillis());
+      allow create: if isSignedIn() && vipMember(request.auth.uid) &&
+        incoming().keys().hasOnly(['owner','name','color','text','link','created','until']) &&
+        incoming().owner == request.auth.uid && incoming().created == request.time &&
+        incoming().until is int && incoming().until > request.time.toMillis() &&
+        incoming().until <= request.time.toMillis() + 172860000 &&
+        incoming().color is int && incoming().color >= 0 && incoming().color < 6 &&
+        isBoundedString(incoming().name, 1, 100) && isBoundedString(incoming().text, 1, 2048) &&
+        isBoundedString(incoming().link, 0, 400) &&
+        (incoming().link == '' || incoming().link.matches('^https://.+'));
+      allow delete: if isOwner(existing().owner);
+
+      match /views/{viewer} {
+        function story() { return get(/databases/$(database)/documents/vipStories/$(storyId)).data; }
+        allow get, list: if isSignedIn() && story().owner == request.auth.uid;
+        allow create, update: if isOwner(viewer) && story().until > request.time.toMillis() &&
+          incoming().keys().hasOnly(['name','time']) && isBoundedString(incoming().name, 1, 100) &&
+          incoming().time == request.time;
+      }
+    }
+
+    function paidBoost(delta) {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return delta > 0 && (
+        before.role == 'developer' ||
+        ((before.role == 'admin' || (before.vip_status &&
+          (before.vip_expiration == 0 || before.vip_expiration > request.time.toMillis()))) &&
+          before.available_boost_votes - after.available_boost_votes == delta)
+      );
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -529,6 +623,64 @@ service cloud.firestore {
       allow delete: if canUseDirectory() && isOwner(userId);
     }
 
+    // Keep photo metadata separate from the private user document.
+    function photoUser() {
+      return isSignedIn() &&
+        request.auth.token.get('firebase', {}).get('sign_in_provider', '') != 'anonymous';
+    }
+
+    function validPhotoUrl(url, uid, folder, id) {
+      return isValidId(uid) && isBoundedString(url, 1, 500) &&
+        url.matches('https://firebasestorage[.]googleapis[.]com/v0/b/gen-lang-client-0641115461[.]firebasestorage[.]app/o/users%2F' +
+          uid + '%2F' + folder + '%2F' + id + '[.]jpg[?]alt=media&token=[a-zA-Z0-9_-]+');
+    }
+
+    match /users/{uid}/{album}/{photoId} {
+      function isAlbum() {
+        return album == 'avatars' || album == 'publications';
+      }
+      function canSeePhotos() {
+        return isAlbum() && photoUser() &&
+          (isOwner(uid) || visibleTo(uid, 'profile_photos', request.auth.uid, false));
+      }
+      allow get: if canSeePhotos();
+      allow list: if canSeePhotos() && request.query.limit <= 30;
+      allow create: if isAlbum() && photoUser() && isOwner(uid) &&
+        photoId.matches('[0-9]_[0-9a-f-]{36}') &&
+        incoming().keys().hasOnly(['url', 'createdAt']) &&
+        incoming().createdAt == request.time &&
+        validPhotoUrl(incoming().url, uid, album, photoId);
+    }
+
+    match /chat_photos/{chatId} {
+      function validEditors() {
+        return incoming().keys().hasOnly(['ownerId', 'editors', 'url']) &&
+          isValidId(incoming().ownerId) && incoming().editors is list &&
+          incoming().editors.size() <= 100;
+      }
+
+      function canSeeChatPhoto() {
+        let chat = get(/databases/$(database)/documents/chats/$(chatId));
+        return chat == null || !('participants' in chat.data) || request.auth.uid in chat.data.participants;
+      }
+      allow get: if photoUser() && isValidId(chatId) && canSeeChatPhoto();
+      // Local-only groups have UUIDs. Existing server chats require an
+      // independently verified owner, never a self-asserted participant.
+      allow create: if photoUser() && validEditors() && isOwner(incoming().ownerId) &&
+        !('url' in incoming()) && chatId.matches('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}') &&
+        (!exists(/databases/$(database)/documents/chats/$(chatId)) ||
+          get(/databases/$(database)/documents/chats/$(chatId)).data.get('ownerId', '') == request.auth.uid) &&
+        (!exists(/databases/$(database)/documents/channels/$(chatId)) ||
+          get(/databases/$(database)/documents/channels/$(chatId)).data.get('ownerId', '') == request.auth.uid);
+      allow update: if photoUser() && validEditors() && (
+        (isOwner(existing().ownerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'editors'])) ||
+        ((isOwner(existing().ownerId) || request.auth.uid in existing().editors) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['url']) &&
+          validPhotoUrl(incoming().url, request.auth.uid, 'avatars', '[0-9]_[0-9a-f-]{36}'))
+      );
+    }
+
     // 1. User Ecosystem Accounts (/users/{userId})
     match /users/{userId} {
       allow get, list: if isOwner(userId);
@@ -537,24 +689,35 @@ service cloud.firestore {
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().role == 'user' &&
-                       incoming().balance <= 1000;
+                       incoming().balance == 0 &&
+                       incoming().vip_status == false && incoming().vip_expiration == 0 &&
+                       incoming().available_boost_votes == 0 && incoming().allocated_boosts.size() == 0;
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().role == existing().role &&
+                       // Credits are committed by the payment service through Admin SDK.
+                       incoming().balance <= existing().balance &&
                        incoming().created_at == existing().created_at &&
+                       incoming().available_boost_votes <= existing().available_boost_votes &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'username', 'display_name', 'balance', 'vip_status',
-                         'vip_expiration', 'available_boost_votes', 'allocated_boosts',
+                         'username', 'display_name', 'balance',
+                         'available_boost_votes', 'allocated_boosts',
                          'pinned_gifts_count', 'updated_at'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
+      // A payer can resume an invoice after closing the chat.
+      match /starInvoices/{invoiceId} {
+        allow get, list: if isOwner(userId);
+      }
+
       // Presence Subcollection (/users/{userId}/presence/{statusId})
       match /presence/{statusId} {
-        allow get: if isSignedIn() && isValidId(statusId);
+        allow get: if isSignedIn() && isValidId(statusId) &&
+          (isOwner(userId) || visibleTo(userId, 'presence', request.auth.uid, false));
         allow list: if isOwner(userId);
 
         allow create: if isOwner(userId) &&
@@ -662,6 +825,28 @@ service cloud.firestore {
 
       allow delete: if false;
 
+      match /vip/{setting} {
+        allow get: if directMember(chatId);
+        allow create, update: if directMember(chatId) && vipExpiryMatches(request.auth.uid) &&
+          incoming().keys().hasOnly(['owner','value','expires']) && incoming().owner == request.auth.uid &&
+          incoming().value is int && (
+            (setting == 'wallpaper' && incoming().value >= 0 && incoming().value < 6) ||
+            (setting == 'protection' && incoming().value == 1 &&
+             (resource == null || existing().owner == request.auth.uid ||
+              (existing().expires != 0 && existing().expires <= request.time.toMillis())))
+          );
+        allow delete: if directMember(chatId) && existing().owner == request.auth.uid;
+      }
+
+      match /checklists/{id} {
+        allow get: if directMember(chatId);
+        // The E2E message contains the task labels. Only a 20-bit completion mask is shared.
+        allow create, update: if directMember(chatId) && isValidId(id) &&
+          exists(/databases/$(database)/documents/chats/$(chatId)/messages/$(id)) &&
+          incoming().keys().hasOnly(['mask']) && incoming().mask is int &&
+          incoming().mask >= 0 && incoming().mask <= 1048575;
+      }
+
       // Messages Subcollection (/chats/{chatId}/messages/{messageId})
       match /messages/{messageId} {
         allow get, list: if isSignedIn() &&
@@ -678,6 +863,8 @@ service cloud.firestore {
                          isValidMessage(incoming()) &&
                          incoming().chatId == chatId &&
                          incoming().senderId == request.auth.uid &&
+                         (!(incoming().get('mediaType', '') in ['voice','video_note']) ||
+                           acceptsRecording(getAfter(/databases/$(database)/documents/chats/$(chatId)).data)) &&
                          existsAfter(/databases/$(database)/documents/chats/$(chatId)) && (
                            (('participants' in getAfter(/databases/$(database)/documents/chats/$(chatId)).data) &&
                             request.auth.uid in getAfter(/databases/$(database)/documents/chats/$(chatId)).data.participants) ||
@@ -699,7 +886,8 @@ service cloud.firestore {
                             get(/databases/$(database)/documents/chats/$(chatId)).data.get('isGroup', false) == true)
                          ) && (
                            // Branch A: Any participant marks message read
-                           incoming().diff(existing()).affectedKeys().hasOnly(['isRead']) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['isRead']) &&
+                            (!chatId.matches('^direct_.*') || visibleTo(request.auth.uid, 'presence', existing().senderId, true))) ||
                            // Branch B: Any participant sets/removes reaction
                            incoming().diff(existing()).affectedKeys().hasOnly(['reaction']) ||
                            // Branch C: Original sender updates message text/pin/delivery state
@@ -776,7 +964,8 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(channelId) &&
-                       isValidChannel(incoming());
+                       isValidChannel(incoming()) &&
+                       (incoming().get('current_votes', 0) == 0 || paidBoost(incoming().current_votes));
 
       allow update: if isSignedIn() &&
                        isValidId(channelId) &&
@@ -790,6 +979,7 @@ service cloud.firestore {
                            'updated_at'
                          ]) ||
                          // Branch B: Channel boost vote increment
+                         paidBoost(incoming().get('current_votes', 0) - existing().get('current_votes', 0)) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'title', 'current_votes', 'level', 'next_level_required_votes',
                            'custom_color_unlocked', 'status_emoji_unlocked',
@@ -914,10 +1104,10 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(txId) &&
-                       isValidLedgerTx(incoming()) && (
-                         incoming().from_user_id == request.auth.uid ||
-                         incoming().to_user_id == request.auth.uid
-                       );
+                       !txId.matches('^stars_.*') &&
+                       isValidLedgerTx(incoming()) &&
+                       incoming().from_user_id == request.auth.uid &&
+                       !(incoming().type in ['BALANCE_TOPUP', 'REWARD']);
 
       allow update, delete: if false;
     }

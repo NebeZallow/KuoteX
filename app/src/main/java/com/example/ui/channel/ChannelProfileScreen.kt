@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
-import kotlinx.coroutines.launch
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
@@ -53,8 +52,6 @@ import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.layout.ContentScale
-import com.example.data.AvatarStorageManager
-import com.example.data.EntityType
 import com.example.ui.AppViewModel
 import com.example.ui.components.TelegramEmojiPickerBottomSheet
 import com.example.ui.navigateSafe
@@ -107,6 +104,7 @@ fun ChannelProfileScreen(
     val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
     val currentMember = findCurrentChannelMember(members, activeAccount)
     val isAdmin = isChannelAdminOrCreator(members, activeAccount)
+    val canChangePhoto = isAdmin && (currentMember?.role == "creator" || currentMember?.canChangeChannelInfo == true)
     val adminsCount = members.count {
         it.isAdmin || it.role == "creator" || it.role == "admin"
     }.coerceAtLeast(1)
@@ -126,33 +124,16 @@ fun ChannelProfileScreen(
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var showLeaveConfirmDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val uploads by viewModel.photoProgress.collectAsStateWithLifecycle()
+    val uploading = chatId in uploads
 
-    val channelAvatar = remember(chatId, customization.avatarUrl) {
-        AvatarStorageManager.getAvatar(
-            context,
-            if (chat?.isGroup == true) EntityType.GROUP else EntityType.CHANNEL,
-            chatId,
-            customization.avatarUrl
-        )
-    }
-    val hasCustomChannelAvatar = remember(chatId, channelAvatar) {
-        AvatarStorageManager.hasCustomAvatar(
-            context,
-            if (chat?.isGroup == true) EntityType.GROUP else EntityType.CHANNEL,
-            chatId
-        )
-    }
+    val channelAvatar = com.example.ui.rememberChatPhoto(chatId, isGroup, customization.avatarUrl)
     val channelPhotoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val entityType = if (chat?.isGroup == true) EntityType.GROUP else EntityType.CHANNEL
-                val savedPath = AvatarStorageManager.saveAvatarFromUri(context, uri, entityType, chatId)
-                ChannelCustomizationManager.updateAvatar(chatId, savedPath)
-                Toast.makeText(context, "Фото успешно обновлено и сохранено!", Toast.LENGTH_SHORT).show()
-            }
+        val uid = activeAccount?.id
+        if (uri != null && uid != null && canChangePhoto) {
+            viewModel.publishPhotos(uid, listOf(uri), chatId = chatId)
         }
     }
     var showMuteDurationPicker by remember { mutableStateOf(false) }
@@ -542,7 +523,7 @@ fun ChannelProfileScreen(
                                 }
                             )
                             .then(
-                                if (isAdmin) {
+                            if (canChangePhoto && !uploading) {
                                     Modifier.clickable {
                                         channelPhotoPickerLauncher.launch(
                                             androidx.activity.result.PickVisualMediaRequest(
@@ -560,7 +541,7 @@ fun ChannelProfileScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (hasCustomChannelAvatar || !customization.avatarUrl.isNullOrEmpty()) {
+                        if (channelAvatar != null) {
                             AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .data(channelAvatar)
@@ -578,9 +559,10 @@ fun ChannelProfileScreen(
                                 fontSize = if (expandFraction > 0.5f) 56.sp else 34.sp
                             )
                         }
+                        if (uploading) androidx.compose.material3.CircularProgressIndicator(color = Color.White)
                     }
                 },
-                avatarOverlayBadge = if (isAdmin) {
+                avatarOverlayBadge = if (canChangePhoto && !uploading) {
                     { _, _ ->
                         Box(
                             modifier = Modifier
@@ -959,7 +941,7 @@ fun ChannelProfileScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         // Description
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        if (customization.description.isNotBlank()) Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = customization.description,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -987,9 +969,11 @@ fun ChannelProfileScreen(
                             )
                         }
 
-                        Spacer(Modifier.height(14.dp))
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                        Spacer(Modifier.height(14.dp))
+                        if (customization.description.isNotBlank()) {
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                            Spacer(Modifier.height(14.dp))
+                        }
 
                         // Link & QR Code
                         Row(

@@ -48,7 +48,7 @@ data class KuoteXUserDoc(
     var username: String = "",
     @get:PropertyName("display_name") @set:PropertyName("display_name")
     var displayName: String = "",
-    var balance: Long = 1000L, // Internal currency (KuoteX Stars / Coins)
+    var balance: Long = 0L, // Internal currency (KuoteX Stars / Coins)
     var role: String = "user",
     @get:PropertyName("vip_status") @set:PropertyName("vip_status")
     var vipStatus: Boolean = false,

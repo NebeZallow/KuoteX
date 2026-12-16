@@ -80,13 +80,16 @@ def main():
         raise ValueError("Missing KuoteX project or named database")
     app = firebase_admin.initialize_app(options={"projectId": project})
     db = firestore.client(app=app, database_id=database)
-    migrate = transactional(migrate_profile) if args.apply else migrate_profile
+    migrate = transactional(migrate_profile) if args.apply else None
     counts = Counter()
     for user in auth.list_users(app=app).iterate_all():
         if not eligible(user):
             counts["ineligible"] += 1
             continue
-        outcome = migrate(db.transaction() if args.apply else None, db, user.uid)
+        if migrate is not None:
+            outcome = migrate(db.transaction(), db, user.uid)
+        else:
+            outcome = migrate_profile(None, db, user.uid)
         counts[outcome] += 1
     print("Applied" if args.apply else "Dry run", dict(counts))
 

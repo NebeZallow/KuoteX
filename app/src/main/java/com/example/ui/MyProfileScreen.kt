@@ -60,7 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import android.widget.Toast
-import com.example.data.AvatarStorageManager
+import com.example.data.ProfilePhotos
 import com.example.data.EntityType
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -84,6 +84,7 @@ import com.example.ui.rating.UserRatingLevelStatusRow
 @Composable
 fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val activeAccount = LocalActiveAccount.current ?: return
+    val vipOptions = com.example.ui.vip.rememberVipPreferences()
     val phone = currentAccountPhone(activeAccount.id)
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val isQrSnowflakesEnabled by viewModel.isQrSnowflakesEnabled.collectAsState()
@@ -94,12 +95,8 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val headerState = rememberSpringProfileHeaderState(listState = listState)
     val scope = rememberCoroutineScope()
 
-    var userAvatarsList by remember(activeAccount.id, activeAccount.profilePicUrl) {
-        mutableStateOf(
-            AvatarStorageManager.getUserAvatarList(context, activeAccount.id, activeAccount.profilePicUrl)
-        )
-    }
-
+    val userAvatarsList = rememberAccountPhotos(activeAccount.id, activeAccount.profilePicUrl)
+    val publications = rememberAccountPhotos(activeAccount.id, album = ProfilePhotos.Album.PUBLICATION)
     val actualAvatarCount = userAvatarsList.size.coerceAtLeast(1)
     val avatarPagerState = rememberPagerState(
         initialPage = 0,
@@ -107,66 +104,20 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     )
     val currentAvatarIndex = avatarPagerState.currentPage.coerceIn(0, actualAvatarCount - 1)
 
-    var isUploadingAvatars by remember { mutableStateOf(false) }
-    var uploadStatusText by remember { mutableStateOf("") }
+    val progress by viewModel.photoProgress.collectAsStateWithLifecycle()
+    val uploadStatusText = progress[activeAccount.id].orEmpty()
+    val isUploadingAvatars = uploadStatusText.isNotEmpty()
+    LaunchedEffect(userAvatarsList.firstOrNull()) { avatarPagerState.scrollToPage(0) }
 
     val photoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            scope.launch {
-                isUploadingAvatars = true
-                uploadStatusText = "Загрузка фото в Firebase Storage..."
-                try {
-                    val uploadedUrls = AvatarStorageManager.uploadAvatarsToFirebase(
-                        context = context,
-                        userId = activeAccount.id,
-                        sourceUris = uris,
-                        onProgress = { current, total ->
-                            uploadStatusText = "Загрузка в Firebase Storage: $current/$total"
-                        }
-                    )
-                    val updatedList = AvatarStorageManager.getUserAvatarList(
-                        context = context, 
-                        userId = activeAccount.id, 
-                        currentAvatar = uploadedUrls.firstOrNull()
-                    )
-                    userAvatarsList = updatedList
-                    val primaryAvatar = uploadedUrls.firstOrNull() ?: activeAccount.profilePicUrl
-                    viewModel.updateProfile(
-                        id = activeAccount.id,
-                        username = activeAccount.username,
-                        displayName = activeAccount.displayName,
-                        bio = activeAccount.bio,
-                        profilePicUrl = primaryAvatar,
-                        customStatus = activeAccount.customStatus,
-                        dateOfBirth = activeAccount.dateOfBirth,
-                        socialMedia = activeAccount.socialMedia
-                    )
-                    if (updatedList.isNotEmpty()) {
-                        avatarPagerState.animateScrollToPage(0)
-                    }
-                    Toast.makeText(
-                        context,
-                        if (uris.size == 1) "Фото успешно загружено в Firebase Storage!"
-                        else "Загружено ${uris.size} фото в Firebase Storage!",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Ошибка сохранения: ${e.message}", Toast.LENGTH_SHORT).show()
-                } finally {
-                    isUploadingAvatars = false
-                    uploadStatusText = ""
-                }
-            }
-        }
-    }
-    
-    var showEditDateDialog by remember { mutableStateOf(false) }
-    var showEditBioDialog by remember { mutableStateOf(false) }
+    ) { uris -> viewModel.publishPhotos(activeAccount.id, uris) }
+
+    var showEditDateDialog by remember(activeAccount.id) { mutableStateOf(false) }
+    var showEditBioDialog by remember(activeAccount.id) { mutableStateOf(false) }
     var showAvatarViewer by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
-    var showAddPublicationSheet by remember { mutableStateOf(false) }
+    var showAddPublicationSheet by androidx.compose.runtime.saveable.rememberSaveable(activeAccount.id) { mutableStateOf(false) }
     var showRatingSheet by remember { mutableStateOf(false) }
 
     val ownRatingState by remember(activeAccount.id) {
@@ -178,51 +129,27 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val pinnedGiftsMap by com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.pinnedGiftsMap.collectAsState()
     val catalogGifts by com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.catalogGifts.collectAsState()
 
-    // Initialize gifts for current account if not already in ecosystem state and observe Firestore
     LaunchedEffect(activeAccount.id) {
-        if (!pinnedGiftsMap.containsKey(activeAccount.id)) {
-            val sampleDocs = com.example.ui.gifts.PinnedGift.samplePinnedGifts().map { it.toUserGiftDoc(activeAccount.id) }
-            com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.initializeUserGiftsIfEmpty(activeAccount.id, sampleDocs)
-        }
         com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.observePinnedGifts(activeAccount.id).collect {}
     }
 
     val userPinnedDocs = pinnedGiftsMap[activeAccount.id] ?: emptyList()
     val displayedPinnedGifts = remember(userPinnedDocs, catalogGifts) {
-        if (userPinnedDocs.isNotEmpty()) {
-            userPinnedDocs
-                .filter { it.isPinnedToHeader }
-                .map { doc ->
-                    val catalog = catalogGifts.find { it.catalogGiftId == doc.catalogGiftId }
-                    com.example.ui.gifts.PinnedGift.fromUserGift(doc, catalog)
-                }
-        } else {
-            emptyList()
+        userPinnedDocs.filter { it.isPinnedToHeader }.sortedBy { it.pinOrderIndex }.map { doc ->
+            val catalog = catalogGifts.find { it.catalogGiftId == doc.catalogGiftId }
+            com.example.ui.gifts.PinnedGift.fromUserGift(doc, catalog)
         }
     }
-    var selectedGiftForDetail by remember { mutableStateOf<com.example.ui.gifts.PinnedGift?>(null) }
+    var selectedGiftForDetail by remember(activeAccount.id) { mutableStateOf<com.example.ui.gifts.PinnedGift?>(null) }
     
     var selectedTab by remember { mutableStateOf(0) }
 
-    if (showAvatarViewer) {
+    if (showAvatarViewer && userAvatarsList.isNotEmpty()) {
         AvatarViewerDialog(
             avatars = userAvatarsList,
             initialPage = currentAvatarIndex,
             onDismiss = { showAvatarViewer = false }
         )
-    }
-
-    val imageLoader = remember {
-        coil.ImageLoader.Builder(context)
-            .allowHardware(false)
-            .components {
-                if (android.os.Build.VERSION.SDK_INT >= 28) {
-                    add(coil.decode.ImageDecoderDecoder.Factory())
-                } else {
-                    add(coil.decode.GifDecoder.Factory())
-                }
-            }
-            .build()
     }
 
     Box(
@@ -248,7 +175,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         modifier = Modifier.fillMaxSize(),
                         userScrollEnabled = actualAvatarCount > 1
                     ) { page ->
-                        val actualPage = page.coerceIn(0, userAvatarsList.lastIndex)
+                        val photo = userAvatarsList.getOrNull(page)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -256,16 +183,20 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) {
-                                    showAvatarViewer = true
+                                    if (photo != null) showAvatarViewer = true
                                 }
                         ) {
-                            AsyncImage(
+                            val video = vipOptions?.get("avatar").orEmpty()
+                            if (page == 0 && video.isNotBlank()) {
+                                com.example.ui.vip.VipVideo(video, Modifier.fillMaxSize())
+                            } else if (photo == null) {
+                                ProfileInitials(activeAccount.displayName, Modifier.fillMaxSize(), large = true)
+                            } else AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .allowHardware(false)
-                                    .data(userAvatarsList[actualPage])
+                                    .data(photo)
                                     .crossfade(true)
                                     .build(),
-                                imageLoader = imageLoader,
                                 contentDescription = "Аватар профиля",
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
@@ -296,7 +227,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = uploadStatusText.ifBlank { "Загрузка в Firebase Storage..." },
+                                        text = uploadStatusText,
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
@@ -376,8 +307,9 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         horizontalAlignment = if (expandFraction > 0.5f) Alignment.Start else Alignment.CenterHorizontally
                     ) {
                         LiquidGlassNameBubble(
-                            name = activeAccount.displayName,
-                            accentColor = Color(0xFFB57EDC),
+                            name = listOf(activeAccount.displayName, vipOptions?.badge(), vipOptions?.get("motif"))
+                                .filterNot { it.isNullOrBlank() }.joinToString(" "),
+                            accentColor = vipOptions?.let { Color(com.example.ui.vip.vipColors[it.color()]) } ?: Color(0xFFB57EDC),
                             isCompact = isCompactTopBar,
                             testTag = "my_profile_name_bubble"
                         )
@@ -499,6 +431,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         InfoItem(
                             title = phone.ifBlank { "Добавить номер" },
                             subtitle = "Телефон",
+                            onClick = { navController.navigateSafe(AppDestinations.CHANGE_PHONE) },
                             menuItems = { closeMenu ->
                                 if (phone.isNotBlank()) {
                                     DropdownMenuItem(
@@ -532,7 +465,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = 0.07f))
                         InfoItem(
-                            title = activeAccount.bio.takeIf { it.isNotBlank() } ?: "✨Занимаюсь дизайном карточек товаров и вайбкодингом, это моё хобби✨",
+                            title = activeAccount.bio.ifBlank { "Добавить описание" },
                             subtitle = "О себе",
                             onClick = { showEditBioDialog = true },
                             menuItems = { closeMenu ->
@@ -544,14 +477,14 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         InfoItem(
                             title = if (activeAccount.username.startsWith("@")) activeAccount.username else "@${activeAccount.username}",
                             subtitle = "Имя пользователя",
-                            onClick = { },
+                            onClick = { navController.navigateSafe("settings/profile") },
                             menuItems = { closeMenu ->
                                 DropdownMenuItem(text = { Text("Копировать") }, onClick = { clipboardManager.setText(AnnotatedString(activeAccount.username)); closeMenu() })
                             }
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = 0.07f))
                         InfoItem(
-                            title = formatBirthDateWithAge(activeAccount.dateOfBirth).takeIf { activeAccount.dateOfBirth.isNotBlank() } ?: "Укажите дату рождения",
+                            title = formatBirthDateWithAge(activeAccount.dateOfBirth),
                             subtitle = "День рождения",
                             onClick = { showEditDateDialog = true },
                             menuItems = { closeMenu ->
@@ -580,7 +513,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                                 username = activeAccount.username,
                                                 displayName = activeAccount.displayName,
                                                 bio = activeAccount.bio,
-                                                profilePicUrl = activeAccount.profilePicUrl,
                                                 customStatus = activeAccount.customStatus,
                                                 dateOfBirth = "",
                                                 socialMedia = activeAccount.socialMedia
@@ -633,62 +565,13 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 }
             }
             
-            // Publications Grid (matching Screenshot 4)
-            item {
-                val samplePubs = listOf(
-                    "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=400" to "👁 3",
-                    "https://images.unsplash.com/photo-1550745165-9bc0b252726f?w=400" to "▶ 0:57 👁 1",
-                    "https://images.unsplash.com/photo-1511512578047-dfb367046420?w=400" to "👁 3"
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        samplePubs.forEach { (imgUrl, viewsText) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(0.85f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF1E2026))
-                            ) {
-                                AsyncImage(
-                                    model = imgUrl,
-                                    contentDescription = "Publication",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(4.dp)
-                                ) {
-                                    Text(
-                                        text = viewsText,
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(110.dp))
-                }
-            }
+                item { ProfilePublications(publications, archive = selectedTab == 1) }
         }
         }
 
         // Floating Pill Button "[ 📷 Добавить ]"
         Button(
+            enabled = !isUploadingAvatars,
             onClick = { showAddPublicationSheet = true },
             shape = RoundedCornerShape(24.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB57EDC)),
@@ -761,22 +644,55 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
             )
         }
 
-        if (showAddPublicationSheet) {
-            val pickMedia = androidx.activity.compose.rememberLauncherForActivityResult(
-                contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-            ) { uri ->
-                showAddPublicationSheet = false
-            }
-            val takePicture = androidx.activity.compose.rememberLauncherForActivityResult(
-                contract = androidx.activity.result.contract.ActivityResultContracts.TakePicturePreview()
-            ) { bitmap ->
-                showAddPublicationSheet = false
-            }
+    var pendingPublication by androidx.compose.runtime.saveable.rememberSaveable(activeAccount.id) { mutableStateOf<String?>(null) }
+    if (pendingPublication != null) {
+        AlertDialog(
+            onDismissRequest = { pendingPublication = null },
+            title = { Text("Опубликовать фото в профиле?") },
+            text = {
+                Column {
+                    AsyncImage(model = pendingPublication, contentDescription = "Предпросмотр",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp))
+                    Text("Видимость снимка зависит от настройки «Фотографии профиля».")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingPublication?.let {
+                        viewModel.publishPhotos(activeAccount.id, listOf(android.net.Uri.parse(it)), ProfilePhotos.Album.PUBLICATION)
+                    }
+                    selectedTab = 0
+                    pendingPublication = null
+                }, enabled = !isUploadingAvatars) { Text("Опубликовать") }
+            },
+            dismissButton = { TextButton(onClick = { pendingPublication = null }) { Text("Отмена") } }
+        )
+    }
+    if (showAddPublicationSheet) {
+        val pickMedia = androidx.activity.compose.rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            pendingPublication = uri?.toString()
+            showAddPublicationSheet = false
+        }
+        var cameraUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+        val takePicture = androidx.activity.compose.rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.TakePicture()
+        ) { saved ->
+            if (saved) pendingPublication = cameraUri
+            showAddPublicationSheet = false
+        }
+        fun openCamera() {
+            val file = java.io.File.createTempFile("publication_", ".jpg", context.cacheDir)
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+            cameraUri = uri.toString()
+            takePicture.launch(uri)
+        }
             val cameraPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                 contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
             ) { isGranted ->
                 if (isGranted) {
-                    takePicture.launch(null)
+                    openCamera()
                 } else {
                     // Permission denied
                     showAddPublicationSheet = false
@@ -809,7 +725,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         headlineContent = { Text("Выбрать из галереи") },
                         leadingContent = { Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                         modifier = Modifier.clickable {
-                            pickMedia.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                            pickMedia.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
                     )
                     androidx.compose.material3.ListItem(
@@ -821,17 +737,10 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 android.Manifest.permission.CAMERA
                             )
                             if (permissionCheck == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                takePicture.launch(null)
+                                openCamera()
                             } else {
                                 cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
                             }
-                        }
-                    )
-                    androidx.compose.material3.ListItem(
-                        headlineContent = { Text("Записать видео") },
-                        leadingContent = { Icon(Icons.Filled.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        modifier = Modifier.clickable {
-                            showAddPublicationSheet = false
                         }
                     )
                     androidx.compose.material3.ListItem(
@@ -990,9 +899,9 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    if (activeAccount.profilePicUrl.isNotEmpty()) {
+                            if (userAvatarsList.isNotEmpty()) {
                                         coil.compose.AsyncImage(
-                                            model = activeAccount.profilePicUrl,
+                                    model = userAvatarsList.first(),
                                             contentDescription = null,
                                             modifier = Modifier.size(54.dp).clip(CircleShape).border(2.dp, currentTheme.first, CircleShape),
                                             contentScale = androidx.compose.ui.layout.ContentScale.Crop
@@ -1138,7 +1047,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         username = activeAccount.username,
                         displayName = activeAccount.displayName,
                         bio = activeAccount.bio,
-                        profilePicUrl = activeAccount.profilePicUrl,
                         customStatus = activeAccount.customStatus,
                         dateOfBirth = newDate,
                         socialMedia = activeAccount.socialMedia
@@ -1152,7 +1060,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         username = activeAccount.username,
                         displayName = activeAccount.displayName,
                         bio = activeAccount.bio,
-                        profilePicUrl = activeAccount.profilePicUrl,
                         customStatus = activeAccount.customStatus,
                         dateOfBirth = "",
                         socialMedia = activeAccount.socialMedia
@@ -1164,7 +1071,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
             )
         }
         if (showEditBioDialog) {
-            var bioInput by remember { mutableStateOf(activeAccount.bio) }
+            var bioInput by remember(activeAccount.id) { mutableStateOf(activeAccount.bio) }
             AlertDialog(
                 onDismissRequest = { showEditBioDialog = false },
                 title = { Text("О себе") },
@@ -1184,7 +1091,6 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                             activeAccount.username,
                             activeAccount.displayName,
                             bioInput,
-                            activeAccount.profilePicUrl,
                             activeAccount.customStatus
                         )
                         showEditBioDialog = false

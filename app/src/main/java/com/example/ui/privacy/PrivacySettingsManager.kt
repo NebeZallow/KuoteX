@@ -57,6 +57,12 @@ object PrivacySettingsManager {
         _activeDrafts.value = emptyMap()
     }
 
+    internal fun savedPhotoRule(context: Context, uid: String): PrivacyRuleConfig {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("$KEY_STATE_PREFIX$uid", null)
+        return PrivacyStateJsonCodec.decode(raw).rule(PrivacyRuleKey.PROFILE_PHOTOS)
+    }
+
     private fun persist(newState: PrivacySettingsState) {
         _state.value = newState
         prefs?.edit()?.putString("$KEY_STATE_PREFIX$currentAccountId", PrivacyStateJsonCodec.encode(newState))?.apply()

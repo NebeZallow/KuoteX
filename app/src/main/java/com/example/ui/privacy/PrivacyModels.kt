@@ -91,7 +91,7 @@ enum class PrivacyRuleKey(
         isPremiumStarred = true,
         footerWhenEveryone = "Вы можете запретить входящие сообщения от пользователей, которых нет в Вашем списке контактов и которым Вы не писали сами.",
         footerWhenContacts = "Вы можете запретить входящие сообщения от пользователей, которых нет в Вашем списке контактов и которым Вы не писали сами.",
-        footerWhenNobody = "Незнакомые пользователи смогут написать Вам, только отправив звёзды KuoteX."
+        footerWhenNobody = "Цена используется для демонстрации платных сообщений."
     ),
     BIRTHDAY(
         routeKey = "birthday",
@@ -568,4 +568,37 @@ object PrivacyStateJsonCodec {
         }
         return PrivacyExceptionSet(userIds = users, categories = cats)
     }
+}
+
+internal fun PrivacyRuleConfig.audienceDocument(contacts: List<String>): Map<String, Any> {
+    val allowed = alwaysAllow.userIds + if (audience == PrivacyAudience.CONTACTS) contacts else emptyList()
+    val denied = alwaysDisallow.userIds
+    return mapOf(
+        "open" to (audience == PrivacyAudience.EVERYONE),
+        "allow" to (allowed - denied).toList(),
+        "deny" to denied.toList(),
+        "allowVip" to (PrivacyCategory.PREMIUM_SUBSCRIBERS in alwaysAllow.categories),
+        "denyVip" to (PrivacyCategory.PREMIUM_SUBSCRIBERS in alwaysDisallow.categories),
+        "hideRead" to hideReadTime
+    )
+}
+
+/** Resolve direct chat and group exclusions to account IDs before writing an audience. */
+internal fun PrivacyRuleConfig.photoAudience(
+    uid: String,
+    chats: List<com.example.ui.Chat>,
+    members: List<com.example.ui.GroupMember>
+): PrivacyRuleConfig {
+    val groups = members.groupBy { it.chatId }
+    fun resolve(set: PrivacyExceptionSet): PrivacyExceptionSet {
+        val archived = if (PrivacyCategory.ARCHIVED in set.categories) chats.filter { it.isArchived }.map { it.id }
+            else emptyList()
+        val ids = (set.userIds + archived).flatMap { id ->
+            groups[id]?.map { it.userId } ?: listOf(
+                com.example.data.repository.FirestoreChatRepositoryImpl.resolveOtherUserId(id, uid) ?: id
+            )
+        }.toSet()
+        return set.copy(userIds = ids - uid)
+    }
+    return copy(alwaysAllow = resolve(alwaysAllow), alwaysDisallow = resolve(alwaysDisallow))
 }

@@ -658,7 +658,7 @@ object FirestoreUserRoleManager {
             displayName = displayName.ifBlank { "User ${newId.takeLast(4)}" },
             email = computedEmail,
             phoneNumber = phoneNumber,
-            profilePicUrl = "https://i.pravatar.cc/150?img=${(1..70).random()}",
+            profilePicUrl = "",
             isAdmin = isAdmin,
             isModerator = isModerator,
             customStatus = customStatus,

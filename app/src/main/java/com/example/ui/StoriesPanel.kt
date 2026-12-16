@@ -411,6 +411,7 @@ fun StoriesPanel(
         getEffectiveStories(activeAccount, activeStreams, isSelfStreaming)
     }
 
+    val published = com.example.ui.vip.rememberFeedStories()
     // Horizontal scroll inside stories panel shouldn't toggle the vertical stories panel visibility
     // The panel visibility is governed strictly by the chat list vertical scroll physics and conditions
 
@@ -431,6 +432,7 @@ fun StoriesPanel(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        items(published, key = { "vip_story_" + it.id }) { com.example.ui.vip.StoryTile(it) }
         items(
             items = stories,
             key = { it.id },

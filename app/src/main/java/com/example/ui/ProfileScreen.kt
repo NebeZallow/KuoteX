@@ -124,7 +124,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import com.example.data.AvatarStorageManager
+import com.example.data.ProfilePhotos
 import com.example.data.EntityType
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -170,9 +170,17 @@ fun ProfileScreen(
     ecosystemManager: KuoteXEcosystemFirestoreManager = KuoteXEcosystemFirestoreManager
 ) {
     val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
+    val userId = viewModel.resolvePeerIdForDirectChat(chatId) ?: chatId
+    val isMe = activeAccount?.id == userId
+    var directoryProfile by remember(userId) { mutableStateOf<UserAccount?>(null) }
+    LaunchedEffect(userId, isMe) {
+        if (!isMe) directoryProfile = com.example.data.FirestoreUserDirectory.findByUid(userId)
+    }
+    val profile = if (isMe) activeAccount else directoryProfile
     val chat = chats.find { it.id == chatId } ?: Chat(
         id = chatId,
-        title = if (chatId == "round") "round #TYANKA #CUTIE" else "User $chatId",
+        title = profile?.displayName ?: "Пользователь",
         lastMessage = "",
         isGroup = false,
         isChannel = false,
@@ -180,106 +188,24 @@ fun ProfileScreen(
     )
 
     val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
-    val presence = userPresences[chatId]
+    val presence = userPresences[userId]
 
     val pinnedGiftsMap by ecosystemManager.pinnedGiftsMap.collectAsState()
     val catalogGifts by ecosystemManager.catalogGifts.collectAsState()
     val userPinnedCollectibles by ecosystemManager.userPinnedCollectible.collectAsState()
-    val collectibleMarketplace by ecosystemManager.collectibleMarketplaceGifts.collectAsState()
 
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    // Active pinned collectible gift next to username (e.g. Nail Bracelet #2095)
-    val pinnedCollectible = userPinnedCollectibles[chatId] ?: collectibleMarketplace.find { it.ownerName == chatId || it.ownerName == chat.title }
-
-    // Initialize sample gifts if empty and observe real-time Firestore gifts for this profile
-    LaunchedEffect(chatId) {
-        if (!pinnedGiftsMap.containsKey(chatId) || pinnedGiftsMap[chatId].isNullOrEmpty()) {
-            ecosystemManager.initializeUserGiftsIfEmpty(chatId)
-        }
-        ecosystemManager.observePinnedGifts(chatId).collect {}
+    val pinnedCollectible = userPinnedCollectibles[userId]
+    LaunchedEffect(userId, activeAccount?.id) {
+        ecosystemManager.observePinnedGifts(userId).collect {}
     }
-
-    // User's received gifts
-    val userGifts = remember(pinnedGiftsMap, catalogGifts, chatId) {
-        val rawList = pinnedGiftsMap[chatId] ?: emptyList()
-        if (rawList.isEmpty()) {
-            // Default sample gifts matching Telegram screenshots
-            listOf(
-                PinnedGift(
-                    id = "g_heart_1",
-                    catalogGiftId = "gift_heart_box_008",
-                    title = "Сердце с бантом",
-                    senderName = "alex",
-                    receiverId = chatId,
-                    emojiIcon = "💝",
-                    backdropColorHex = "#2E081E",
-                    accentGlowHex = "#EC4899",
-                    upgradeLevel = 2
-                ),
-                PinnedGift(
-                    id = "g_bear_1",
-                    catalogGiftId = "gift_teddy_bear_007",
-                    title = "Плюшевый Мишка",
-                    senderName = "Сестра.",
-                    receiverId = chatId,
-                    emojiIcon = "🧸",
-                    backdropColorHex = "#261E14",
-                    accentGlowHex = "#D97706",
-                    upgradeLevel = 1
-                ),
-                PinnedGift(
-                    id = "g_bear_2",
-                    catalogGiftId = "gift_teddy_bear_007",
-                    title = "Плюшевый Мишка",
-                    senderName = "round_fan",
-                    receiverId = chatId,
-                    emojiIcon = "🧸",
-                    backdropColorHex = "#261E14",
-                    accentGlowHex = "#D97706",
-                    upgradeLevel = 1
-                ),
-                PinnedGift(
-                    id = "g_bear_3",
-                    catalogGiftId = "gift_teddy_bear_007",
-                    title = "Плюшевый Мишка",
-                    senderName = "Аноним",
-                    receiverId = chatId,
-                    emojiIcon = "🧸",
-                    backdropColorHex = "#261E14",
-                    accentGlowHex = "#D97706",
-                    upgradeLevel = 1
-                ),
-                PinnedGift(
-                    id = "g_gold_1",
-                    catalogGiftId = "gift_golden_present_009",
-                    title = "Золотой Подарок",
-                    senderName = "best_friend",
-                    receiverId = chatId,
-                    emojiIcon = "🎁",
-                    backdropColorHex = "#2D2206",
-                    accentGlowHex = "#F59E0B",
-                    upgradeLevel = 3
-                ),
-                PinnedGift(
-                    id = "g_dragon_1",
-                    catalogGiftId = "gift_cyber_dragon_001",
-                    title = "Cyber Dragon 2026",
-                    senderName = "durov",
-                    receiverId = chatId,
-                    emojiIcon = "🐉",
-                    backdropColorHex = "#1E1B4B",
-                    accentGlowHex = "#8B5CF6",
-                    upgradeLevel = 4
-                )
-            )
-        } else {
-            rawList.map { doc ->
-                val catalog = catalogGifts.find { it.catalogGiftId == doc.catalogGiftId }
-                PinnedGift.fromUserGift(doc, catalog)
-            }
+    val userGifts = remember(pinnedGiftsMap, catalogGifts, userId, isMe) {
+        pinnedGiftsMap[userId].orEmpty().filter { isMe || it.isPinnedToHeader }.map { doc ->
+            val catalog = catalogGifts.find { it.catalogGiftId == doc.catalogGiftId }
+            PinnedGift.fromUserGift(doc, catalog)
         }
     }
 
@@ -293,38 +219,16 @@ fun ProfileScreen(
 
     // Tab state (0: Подарки, 1: Медиа, 2: Ссылки)
     var selectedTab by remember { mutableIntStateOf(0) }
-    var selectedGiftFilter by remember { mutableStateOf("Все подарки") }
+    var selectedGiftFilter by remember(userId, userGifts) { mutableStateOf("Все подарки") }
 
-    val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
-    val isMe = activeAccount?.id == chatId
-    val profileRatingState by remember(chatId, isMe) {
-        viewModel.observeUserRating(userId = chatId, isOwnProfile = isMe)
+    val profileRatingState by remember(userId, isMe) {
+        viewModel.observeUserRating(userId = userId, isOwnProfile = isMe)
     }.collectAsStateWithLifecycle(
-        initialValue = viewModel.getUserRatingState(userId = chatId, isOwnProfile = isMe)
+        initialValue = viewModel.getUserRatingState(userId = userId, isOwnProfile = isMe)
     )
 
-    // Hero Avatar URLs with persistent avatar storage & Firebase uploads
-    var userAvatarsList by remember(chatId) {
-        mutableStateOf(
-            AvatarStorageManager.getUserAvatarList(
-                context = context,
-                userId = chatId,
-                currentAvatar = if (isMe) activeAccount?.profilePicUrl else null
-            )
-        )
-    }
-
-    LaunchedEffect(chatId) {
-        AvatarStorageManager.avatarEvents.collect { event ->
-            if (event.entityId == chatId) {
-                userAvatarsList = AvatarStorageManager.getUserAvatarList(
-                    context = context,
-                    userId = chatId
-                )
-            }
-        }
-    }
-
+    val userAvatarsList = rememberAccountPhotos(userId, profile?.profilePicUrl)
+    val publications = rememberAccountPhotos(userId, album = ProfilePhotos.Album.PUBLICATION)
     val actualAvatarCount = userAvatarsList.size.coerceAtLeast(1)
     val profilePagerState = rememberPagerState(
         initialPage = 0,
@@ -332,68 +236,19 @@ fun ProfileScreen(
     )
     val currentAvatarIndex = profilePagerState.currentPage.coerceIn(0, actualAvatarCount - 1)
 
-    var isUploadingAvatars by remember { mutableStateOf(false) }
-    var uploadStatusText by remember { mutableStateOf("") }
-    var showAvatarViewer by remember { mutableStateOf(false) }
-
+    val progress by viewModel.photoProgress.collectAsStateWithLifecycle()
+    val uploadStatusText = progress[userId].orEmpty()
+    val isUploadingAvatars = uploadStatusText.isNotEmpty()
+    var showAvatarViewer by remember(userId) { mutableStateOf(false) }
+    LaunchedEffect(userAvatarsList.firstOrNull()) { profilePagerState.scrollToPage(0) }
     val photoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            scope.launch {
-                isUploadingAvatars = true
-                uploadStatusText = "Загрузка фото в Firebase Storage..."
-                try {
-                    val uploadedUrls = AvatarStorageManager.uploadAvatarsToFirebase(
-                        context = context,
-                        userId = chatId,
-                        sourceUris = uris,
-                        onProgress = { current, total ->
-                            uploadStatusText = "Загрузка в Firebase Storage: $current/$total"
-                        }
-                    )
-                    val updatedList = AvatarStorageManager.getUserAvatarList(
-                        context = context,
-                        userId = chatId,
-                        currentAvatar = uploadedUrls.firstOrNull()
-                    )
-                    userAvatarsList = updatedList
-                    if (isMe && activeAccount != null) {
-                        val primaryAvatar = uploadedUrls.firstOrNull() ?: activeAccount!!.profilePicUrl
-                        viewModel.updateProfile(
-                            id = activeAccount!!.id,
-                            username = activeAccount!!.username,
-                            displayName = activeAccount!!.displayName,
-                            bio = activeAccount!!.bio,
-                            profilePicUrl = primaryAvatar,
-                            customStatus = activeAccount!!.customStatus,
-                            dateOfBirth = activeAccount!!.dateOfBirth,
-                            socialMedia = activeAccount!!.socialMedia
-                        )
-                    }
-                    if (updatedList.isNotEmpty()) {
-                        profilePagerState.animateScrollToPage(0)
-                    }
-                    android.widget.Toast.makeText(
-                        context,
-                        if (uris.size == 1) "Фото успешно загружено в Firebase Storage!"
-                        else "Загружено ${uris.size} фото в Firebase Storage!",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                } catch (e: Exception) {
-                    android.widget.Toast.makeText(context, "Ошибка сохранения: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
-                } finally {
-                    isUploadingAvatars = false
-                    uploadStatusText = ""
-                }
-            }
-        }
-    }
+    ) { uris -> if (isMe) viewModel.publishPhotos(userId, uris) }
 
     val listState = rememberLazyListState()
     val headerState = rememberSpringProfileHeaderState(listState = listState)
 
-    if (showAvatarViewer) {
+    if (showAvatarViewer && userAvatarsList.isNotEmpty()) {
         AvatarViewerDialog(
             avatars = userAvatarsList,
             initialPage = currentAvatarIndex,
@@ -420,7 +275,7 @@ fun ProfileScreen(
                 ) {
                     Button(
                         onClick = {
-                            navController.navigate(AppDestinations.giftsMarketplace(chatId, chat.title))
+                            navController.navigate(AppDestinations.giftsMarketplace(userId, chat.title))
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -461,7 +316,7 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxSize(),
                         userScrollEnabled = actualAvatarCount > 1
                     ) { page ->
-                        val actualPage = page.coerceIn(0, userAvatarsList.lastIndex)
+                        val photo = userAvatarsList.getOrNull(page)
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -469,13 +324,15 @@ fun ProfileScreen(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
                                 ) {
-                                    showAvatarViewer = true
+                                    if (photo != null) showAvatarViewer = true
                                 }
                         ) {
-                            AsyncImage(
+                            if (photo == null) {
+                                ProfileInitials(chat.title, Modifier.fillMaxSize(), large = true)
+                            } else AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .allowHardware(false)
-                                    .data(userAvatarsList[actualPage])
+                                    .data(photo)
                                     .crossfade(true)
                                     .build(),
                                 contentDescription = "Аватар пользователя ${chat.title}",
@@ -508,7 +365,7 @@ fun ProfileScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = uploadStatusText.ifBlank { "Загрузка в Firebase Storage..." },
+                                    text = uploadStatusText,
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -556,8 +413,8 @@ fun ProfileScreen(
                             onDismissRequest = { showOptionsMenu = false },
                             modifier = Modifier.background(Color(0xFF282538))
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Прикрепить фото (Firebase)", color = Color.White) },
+                            if (isMe) DropdownMenuItem(
+                                text = { Text("Выбрать фото", color = Color.White) },
                                 leadingIcon = { Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = Color.LightGray) },
                                 onClick = {
                                     showOptionsMenu = false
@@ -593,7 +450,7 @@ fun ProfileScreen(
                                     showOptionsMenu = false
                                     scope.launch {
                                         kotlinx.coroutines.delay(30)
-                                        navController.navigate(AppDestinations.giftsMarketplace(chatId, chat.title))
+                                        navController.navigate(AppDestinations.giftsMarketplace(userId, chat.title))
                                     }
                                 }
                             )
@@ -724,7 +581,7 @@ fun ProfileScreen(
                                     profileCallManager.startOutgoingCall(
                                         chatId = chatId,
                                         peerName = chat?.title ?: chatId,
-                                        peerAvatarUrl = "https://picsum.photos/seed/$chatId/400",
+                                        peerAvatarUrl = userAvatarsList.firstOrNull().orEmpty(),
                                         isVideo = false
                                     )
                                 }
@@ -739,7 +596,7 @@ fun ProfileScreen(
                                     profileCallManager.startOutgoingCall(
                                         chatId = chatId,
                                         peerName = chat?.title ?: chatId,
-                                        peerAvatarUrl = "https://picsum.photos/seed/$chatId/400",
+                                        peerAvatarUrl = userAvatarsList.firstOrNull().orEmpty(),
                                         isVideo = true
                                     )
                                 }
@@ -751,7 +608,7 @@ fun ProfileScreen(
                                     .weight(1f)
                                     .testTag("profile_action_gift"),
                                 onClick = {
-                                    navController.navigate(AppDestinations.giftsMarketplace(chatId, chat.title))
+                                    navController.navigate(AppDestinations.giftsMarketplace(userId, chat.title))
                                 }
                             )
                         }
@@ -770,95 +627,26 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-            // 2. USER DETAILS CARD (О себе, Имя пользователя, День рождения) - Opaque, Solid Card
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1D23)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Bio / О себе
-                        Column {
-                            Text(
-                                text = "I love programming; I’m also an animator.",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = Color.White,
-                                fontWeight = FontWeight.Normal
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "О себе",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
-                            )
-                        }
-
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-
-                        // Username / Имя пользователя
-                        val username = if (chat.title.startsWith("@")) chat.title else "@roundPrisma3d"
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
+                val username = profile?.username?.takeIf { it.isNotBlank() }
+                    ?: chat.title.takeIf { it.startsWith("@") }
+                if (username != null) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1D23))
+                        ) {
+                            InfoItem(
+                                title = username,
+                                subtitle = "Имя пользователя",
+                                onClick = {
                                     clipboardManager.setText(AnnotatedString(username))
                                     android.widget.Toast.makeText(context, "Имя пользователя скопировано", android.widget.Toast.LENGTH_SHORT).show()
-                                },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text(
-                                    text = username,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "Имя пользователя",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.Gray
-                                )
-                            }
-                            Icon(
-                                Icons.Filled.QrCode,
-                                contentDescription = "QR-код",
-                                tint = Color.LightGray,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-
-                        // Birthday / День рождения
-                        Column {
-                            Text(
-                                text = "25 сент.",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = Color.White,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "День рождения",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
+                                }
                             )
                         }
                     }
                 }
-            }
 
             // 3. "ДОБАВИТЬ В КОНТАКТЫ" Button
             if (!isMe) {
@@ -931,7 +719,7 @@ fun ProfileScreen(
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Медиа", color = if (selectedTab == 1) Color.White else Color.Gray) }
+                        text = { Text("Публикации", color = if (selectedTab == 1) Color.White else Color.Gray) }
                     )
                     Tab(
                         selected = selectedTab == 2,
@@ -942,7 +730,12 @@ fun ProfileScreen(
             }
 
             // Sub-filter pills: "Все подарки" + resolved non-anonymous senders
-            if (selectedTab == 0) {
+                if (selectedTab == 0 && userGifts.isEmpty()) {
+                    item {
+                        Text("Подарков пока нет", Modifier.fillMaxWidth().padding(32.dp),
+                            color = Color.Gray, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                } else if (selectedTab == 0) {
                 item {
                     val senderFilterOptions = remember(userGifts, chats, activeAccount) {
                         val senders = userGifts
@@ -1036,8 +829,9 @@ fun ProfileScreen(
                         }
                     }
                 }
-            } else {
-                // Media / Links placeholder
+                } else if (selectedTab == 1) {
+                    item { ProfilePublications(publications) }
+                } else {
                 item {
                     Box(
                         modifier = Modifier
@@ -1046,7 +840,7 @@ fun ProfileScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (selectedTab == 1) "Нет общих медиафайлов" else "Нет общих ссылок",
+                                text = "Нет общих ссылок",
                             color = Color.Gray,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -1105,7 +899,7 @@ fun ProfileScreen(
     selectedCollectibleDetail?.let { col ->
         CollectibleGiftDetailBottomSheet(
             gift = col,
-            isOwner = true,
+            isOwner = isMe,
             isPinned = pinnedCollectible?.id == col.id,
             onPinToggle = { c ->
                 val activeUser = com.example.data.safeCurrentFirebaseUser()?.uid
@@ -1280,7 +1074,8 @@ private fun UserGiftProfileItem(
             // Sender avatar / anonymous badge in top-left corner
             SenderAvatarBadge(
                 senderName = resolvedSenderName,
-                avatarUrl = resolvedSenderAvatar,
+                avatarUrl = if (gift.isAnonymous || gift.senderId.isBlank()) resolvedSenderAvatar
+                        else rememberAccountPhotos(gift.senderId, thumbnail = true).firstOrNull() ?: resolvedSenderAvatar,
                 isAnonymous = gift.isAnonymous,
                 size = 22.dp,
                 borderColor = Color.Black,

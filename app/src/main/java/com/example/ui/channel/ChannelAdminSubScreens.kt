@@ -116,8 +116,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.data.AvatarStorageManager
-import com.example.data.EntityType
 import com.example.ui.AppViewModel
 import com.example.ui.Chat
 import com.example.ui.GroupMember
@@ -723,16 +721,7 @@ fun LinkedGroupAvatar(
     onClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val hasCustomLocal = remember(groupId) {
-        AvatarStorageManager.hasCustomAvatar(context, EntityType.GROUP, groupId)
-    }
-    val resolvedUrl = remember(groupId, avatarUrl, hasCustomLocal) {
-        if (hasCustomLocal) {
-            AvatarStorageManager.getAvatar(context, EntityType.GROUP, groupId, avatarUrl)
-        } else {
-            avatarUrl?.takeIf { it.isNotBlank() }
-        }
-    }
+    val resolvedUrl = com.example.ui.rememberChatPhoto(groupId, isGroup = true, current = avatarUrl)
 
     val touchModifier = if (onClick != null) {
         Modifier

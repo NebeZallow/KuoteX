@@ -1,5 +1,6 @@
 cryptography>=42.0.0
 google-cloud-firestore>=2.20.0
+firebase-admin>=6.6.0
 
 # Опционально: ускоряет asyncio в 2-4 раза. На слабом VPS заметно.
 uvloop>=0.19.0; sys_platform != "win32"

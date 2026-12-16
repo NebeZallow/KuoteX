@@ -444,6 +444,12 @@ class FirestoreChatRepositoryImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is com.google.firebase.firestore.FirebaseFirestoreException &&
+                e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                mediaType in listOf("voice", "video_note")) {
+                messageDao.deleteMessage(messageId)
+                return@withContext Result.failure(IllegalStateException("Нет разрешения отправлять голосовые или видеосообщения в этот чат"))
+            }
             handleFirestoreError(e, OperationType.WRITE, msgPath)
             queuedMessageDao.insertQueuedMessage(outgoing.copy(status = "FAILED"))
             Result.success(localMessage)
@@ -630,6 +636,16 @@ class FirestoreChatRepositoryImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // A private read receipt must not prevent clearing our own unread counter.
+            if (e is com.google.firebase.firestore.FirebaseFirestoreException &&
+                e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                try {
+                    db.collection(CHATS_COLLECTION).document(chatId)
+                        .update(FieldPath.of("unreadCounts", currentUserId), 0).await()
+                    return@withContext Result.success(Unit)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (counterError: Exception) { return@withContext Result.failure(counterError) }
+            }
             handleFirestoreError(e, OperationType.UPDATE, messagesPath)
             Result.failure(e)
         }

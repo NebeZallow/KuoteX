@@ -137,7 +137,8 @@ fun extractChannelSharedMedia(
         if (isVideo || isImage) {
             val lightboxItem = extractLightboxMediaItem(msg, sender, false)
             val url = lightboxItem?.imageUrl?.takeIf { it.isNotBlank() }
-                ?: if (isVideo) "https://picsum.photos/seed/video_${msg.id}/600/600" else "https://picsum.photos/seed/photo_${msg.id}/600/600"
+                ?: msg.mediaPath?.takeIf { it.isNotBlank() }
+                ?: if (!lightboxItem?.storagePath.isNullOrBlank() || !lightboxItem?.thumbBase64.isNullOrBlank()) "" else continue
             
             val monthYear = try {
                 monthFormat.format(Date(msg.timestamp)).replaceFirstChar { it.uppercase() }
@@ -164,82 +165,6 @@ fun extractChannelSharedMedia(
                 )
             )
         }
-    }
-
-    // If channel has few or no media messages, supply authentic sample media items for the channel
-    if (result.isEmpty()) {
-        val now = System.currentTimeMillis()
-        val sampleItems = listOf(
-            ChannelSharedMediaItem(
-                id = "${chatId}_sample_1",
-                messageId = "${chatId}_msg_1",
-                url = "https://picsum.photos/seed/${chatId}_tech_1/800/800",
-                isVideo = false,
-                caption = "Презентация нового обновления и архитектуры",
-                timestamp = now - 3600000L * 2,
-                senderName = channelTitle,
-                fileName = "update_preview.jpg",
-                monthYear = "Сентябрь 2026"
-            ),
-            ChannelSharedMediaItem(
-                id = "${chatId}_sample_2",
-                messageId = "${chatId}_msg_2",
-                url = "https://picsum.photos/seed/${chatId}_video_2/800/800",
-                isVideo = true,
-                videoDuration = "1:24",
-                caption = "Видеообзор ключевых возможностей и изменений интерфейса",
-                timestamp = now - 3600000L * 5,
-                senderName = channelTitle,
-                fileName = "feature_review.mp4",
-                monthYear = "Сентябрь 2026"
-            ),
-            ChannelSharedMediaItem(
-                id = "${chatId}_sample_3",
-                messageId = "${chatId}_msg_3",
-                url = "https://picsum.photos/seed/${chatId}_art_3/800/800",
-                isVideo = false,
-                caption = "Концепт-арт и графический дизайн",
-                timestamp = now - 3600000L * 28,
-                senderName = channelTitle,
-                fileName = "concept_banner.png",
-                monthYear = "Сентябрь 2026"
-            ),
-            ChannelSharedMediaItem(
-                id = "${chatId}_sample_4",
-                messageId = "${chatId}_msg_4",
-                url = "https://picsum.photos/seed/${chatId}_video_4/800/800",
-                isVideo = true,
-                videoDuration = "0:38",
-                caption = "Фрагмент прямой трансляции и ответы на вопросы подписчиков",
-                timestamp = now - 86400000L * 4,
-                senderName = channelTitle,
-                fileName = "livestream_highlight.mp4",
-                monthYear = "Август 2026"
-            ),
-            ChannelSharedMediaItem(
-                id = "${chatId}_sample_5",
-                messageId = "${chatId}_msg_5",
-                url = "https://picsum.photos/seed/${chatId}_photo_5/800/800",
-                isVideo = false,
-                caption = "Инфографика активности сообщества",
-                timestamp = now - 86400000L * 6,
-                senderName = channelTitle,
-                fileName = "stats_august.jpg",
-                monthYear = "Август 2026"
-            ),
-            ChannelSharedMediaItem(
-                id = "${chatId}_sample_6",
-                messageId = "${chatId}_msg_6",
-                url = "https://picsum.photos/seed/${chatId}_photo_6/800/800",
-                isVideo = false,
-                caption = "Официальные обои для экрана блокировки",
-                timestamp = now - 86400000L * 10,
-                senderName = channelTitle,
-                fileName = "wallpapers_4k.webp",
-                monthYear = "Август 2026"
-            )
-        )
-        result.addAll(sampleItems)
     }
 
     return result.sortedByDescending { it.timestamp }
@@ -276,40 +201,6 @@ fun extractChannelDocuments(
             } catch (_: Exception) {}
         }
     }
-    if (result.isEmpty()) {
-        val now = System.currentTimeMillis()
-        result.addAll(
-            listOf(
-                ChannelSharedDocument(
-                    id = "${chatId}_doc_1",
-                    name = "Канал_Правила_и_Регламент_2026.pdf",
-                    size = "2.4 МБ",
-                    extension = "PDF",
-                    timestamp = now - 3600000L * 12,
-                    senderName = channelTitle,
-                    uri = ""
-                ),
-                ChannelSharedDocument(
-                    id = "${chatId}_doc_2",
-                    name = "Архив_материалов_выпуска_v4.zip",
-                    size = "14.8 МБ",
-                    extension = "ZIP",
-                    timestamp = now - 86400000L * 3,
-                    senderName = channelTitle,
-                    uri = ""
-                ),
-                ChannelSharedDocument(
-                    id = "${chatId}_doc_3",
-                    name = "Таблица_статистики_канала.xlsx",
-                    size = "410 КБ",
-                    extension = "XLSX",
-                    timestamp = now - 86400000L * 7,
-                    senderName = channelTitle,
-                    uri = ""
-                )
-            )
-        )
-    }
     return result
 }
 
@@ -340,37 +231,6 @@ fun extractChannelLinks(
             )
         }
     }
-    if (result.isEmpty()) {
-        val now = System.currentTimeMillis()
-        result.addAll(
-            listOf(
-                ChannelSharedLink(
-                    id = "${chatId}_link_1",
-                    url = "https://t.me/telegram",
-                    title = "Официальный блог Telegram",
-                    description = "Все новости платформы, обновления каналов и ботов.",
-                    timestamp = now - 3600000L * 8,
-                    senderName = channelTitle
-                ),
-                ChannelSharedLink(
-                    id = "${chatId}_link_2",
-                    url = "https://developer.android.com/jetpack/compose",
-                    title = "Jetpack Compose Documentation",
-                    description = "Руководство по современному созданию UI для Android.",
-                    timestamp = now - 86400000L * 2,
-                    senderName = channelTitle
-                ),
-                ChannelSharedLink(
-                    id = "${chatId}_link_3",
-                    url = "https://t.me/durov",
-                    title = "Durov's Channel",
-                    description = "Мысли Павла Дурова о приватности, свободе и развитии мессенджера.",
-                    timestamp = now - 86400000L * 5,
-                    senderName = channelTitle
-                )
-            )
-        )
-    }
     return result
 }
 
@@ -395,27 +255,6 @@ fun extractChannelAudios(
                 )
             )
         }
-    }
-    if (result.isEmpty()) {
-        val now = System.currentTimeMillis()
-        result.addAll(
-            listOf(
-                ChannelSharedAudio(
-                    id = "${chatId}_audio_1",
-                    durationText = "1:12",
-                    timestamp = now - 3600000L * 4,
-                    senderName = channelTitle,
-                    audioPath = null
-                ),
-                ChannelSharedAudio(
-                    id = "${chatId}_audio_2",
-                    durationText = "0:48",
-                    timestamp = now - 86400000L * 2,
-                    senderName = channelTitle,
-                    audioPath = null
-                )
-            )
-        )
     }
     return result
 }

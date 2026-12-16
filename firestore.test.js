@@ -28,7 +28,7 @@ function validUserPayload(overrides = {}) {
   return {
     username: "alice",
     display_name: "Alice KuoteX",
-    balance: 1000,
+    balance: 0,
     role: "user",
     vip_status: false,
     vip_expiration: 0,
@@ -151,8 +151,12 @@ test("Users collection: owner create, partial updates, privilege guard & cross-u
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload()));
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
 
-  // Partial updates matching KuoteXEcosystemFirestoreManager
-  await assertSucceeds(
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ vip_status: true }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ vip_expiration: Date.now() }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ available_boost_votes: 4 }));
+  await assertFails(aliceDb.collection("vipOrders").doc("fake").set({ status: "paid" }));
+  await assertFails(bobDb.collection("users").doc(BOB_UID).set({ ...validUserPayload(), vip_status: true }));
+  await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       balance: 700,
       vip_status: true,
@@ -161,6 +165,11 @@ test("Users collection: owner create, partial updates, privilege guard & cross-u
       updated_at: Date.now(),
     })
   );
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().collection("users").doc(ALICE_UID).update({
+      vip_status: true, vip_expiration: Date.now() + 2592000000, available_boost_votes: 4
+    });
+  });
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       allocated_boosts: [{ channel_id: "chan_1", votes_count: 1, boosted_at: Date.now() }],
@@ -177,7 +186,7 @@ test("Users collection: owner create, partial updates, privilege guard & cross-u
     })
   );
 
-  // Reject creating initial account with role != 'user' or balance > 1000
+  // Reject creating initial account with role != 'user' or a client-funded balance
   await assertFails(
     bobDb.collection("users").doc(BOB_UID).set(validUserPayload({ role: "developer" }))
   );
@@ -609,8 +618,8 @@ test("Channels, Posts & Comments: discussion sync, comments query, boost update 
     )
   );
 
-  // 2. Mirrors Channel Boost update in KuoteXEcosystemFirestoreManager (numeric updated_at)
-  await assertSucceeds(
+  // A raw vote increment without a matching debit is forbidden.
+  await assertFails(
     aliceDb.collection("channels").doc(channelId).set(
       {
         title: "Neon Updates",
@@ -626,6 +635,16 @@ test("Channels, Posts & Comments: discussion sync, comments query, boost update 
       { merge: true }
     )
   );
+
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().collection("users").doc(ALICE_UID).set({
+      ...validUserPayload(), vip_status: true, vip_expiration: Date.now() + 86400000, available_boost_votes: 4
+    });
+  });
+  const boost = aliceDb.batch();
+  boost.update(aliceDb.collection("users").doc(ALICE_UID), { available_boost_votes: 3 });
+  boost.update(aliceDb.collection("channels").doc(channelId), { current_votes: 1, updated_at: Date.now() });
+  await assertSucceeds(boost.commit());
 
   // Unfiltered channel list denied
   await assertFails(aliceDb.collection("channels").get());
@@ -924,8 +943,10 @@ test("Atomic gift purchase transaction parity: self-gift and cross-user gift suc
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const now = Date.now() - 1000;
 
-  // Seed Alice profile and limited gift catalog item
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload()));
+  // Seed the existing balance as the server does after a confirmed purchase.
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().collection("users").doc(ALICE_UID).set(validUserPayload({ balance: 1000 }));
+  });
   await assertSucceeds(
     aliceDb.collection("gifts_catalog").doc("gift_cyber_dragon_001").set({
       title: "Cyber Dragon 2026",
@@ -1509,3 +1530,243 @@ test("FCM tokens: owner CRUD allowed, cross-user access & invalid schemas denied
 
 
 
+
+test("VIP profile, protection, wallpaper and shared tasks respect membership and expiry", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const other = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const expires = Date.now() + 86400000;
+  const chat = directChatId(ALICE_UID, BOB_UID);
+  const protection = 'chats/' + chat + '/vip/protection';
+  const wallpaper = 'chats/' + chat + '/vip/wallpaper';
+  const tasks = 'chats/' + chat + '/checklists/msg_1';
+  const profile = 'vipProfiles/' + ALICE_UID;
+  const value = { owner: ALICE_UID, value: 1, expires };
+  const look = { color: 2, status: '⭐', badge: true, address: '', hours: '', motif: '', expires };
+  await assertSucceeds(alice.doc('chats/' + chat).set(validChatPayload()));
+  await assertSucceeds(alice.doc('users/' + ALICE_UID).set(validUserPayload()));
+  await assertFails(alice.doc(protection).set(value));
+  await assertFails(alice.doc(profile).set(look));
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc('users/' + ALICE_UID).update({ vip_status: true, vip_expiration: expires });
+  });
+  await assertFails(alice.doc(profile).set({ ...look, expires: 0 }));
+  await assertSucceeds(alice.doc(profile).set(look));
+  await assertSucceeds(bob.doc(profile).get());
+  await assertFails(bob.collection('vipProfiles').get());
+  await assertSucceeds(alice.doc(protection).set(value));
+  await assertSucceeds(alice.doc(wallpaper).set(value));
+  await assertFails(alice.doc(wallpaper).set({ ...value, value: 6 }));
+  await assertSucceeds(bob.doc(protection).get());
+  await assertFails(bob.doc(protection).delete());
+  await assertFails(other.doc(wallpaper).get());
+  await assertFails(alice.doc(tasks).set({ mask: 1 }));
+  await assertSucceeds(alice.doc('chats/' + chat + '/messages/msg_1').set(validMessagePayload(chat, ALICE_UID)));
+  await assertSucceeds(bob.doc(tasks).set({ mask: 3 }));
+  await assertSucceeds(alice.doc(tasks).get());
+  await assertFails(other.doc(tasks).get());
+  await assertFails(other.doc(tasks).set({ mask: 0 }));
+  await assertFails(bob.doc(tasks).set({ mask: 1048576 }));
+  await assertFails(bob.doc(tasks).set({ mask: 1, text: "no plaintext" }));
+  await assertSucceeds(alice.doc(protection).delete());
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc('users/' + ALICE_UID).update({ vip_expiration: 1 });
+  });
+  await assertFails(alice.doc(wallpaper).set(value));
+  await assertFails(bob.doc(profile).get({ source: 'server' }));
+});
+
+test("VIP stories expire, stay accessible to the author and keep the viewer list private", async () => {
+  const { serverTimestamp } = require('firebase/firestore');
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const path = "vipStories/one";
+  const payload = { owner: ALICE_UID, name: "Alice", text: "Привет", color: 1, link: "",
+    created: serverTimestamp(), until: Date.now() + 3600000 };
+  await assertFails(alice.doc(path).set(payload));
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc('users/' + ALICE_UID).set(validUserPayload({ vip_status: true, vip_expiration: 0 }));
+  });
+  await assertFails(alice.doc(path).set({ ...payload, until: Date.now() + 200000000 }));
+  await assertFails(alice.doc(path).set({ ...payload, link: "file:///private" }));
+  await assertSucceeds(alice.doc(path).set(payload));
+  await assertSucceeds(bob.collection("vipStories").where("until", ">", Date.now() + 10000).orderBy("until","desc").limit(60).get());
+  await assertSucceeds(bob.doc(path + "/views/" + BOB_UID).set({ name: "Bob", time: serverTimestamp() }));
+  await assertFails(bob.doc(path + "/views/" + CHARLIE_UID).set({ name: "Bob", time: serverTimestamp() }));
+  await assertFails(bob.collection(path + "/views").get());
+  await assertSucceeds(alice.collection(path + "/views").get());
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc(path).update({ until: Date.now() - 1000 });
+  });
+  await assertFails(bob.doc(path).get());
+  await assertSucceeds(alice.collection("vipStories").where("owner","==",ALICE_UID).get());
+  await assertFails(bob.doc(path).delete());
+  await assertSucceeds(alice.doc(path).delete());
+});
+
+test("VIP audiences hide presence, read receipts and refuse new recordings without exposing contact IDs", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const root = 'users/' + ALICE_UID;
+  const presence = root + '/presence/status';
+  const voice = root + '/audiences/voice';
+  const policy = root + '/audiences/presence';
+  const closed = { open: false, allow: [], deny: [], allowVip: false, denyVip: false, hideRead: true };
+  const id = directChatId(ALICE_UID, BOB_UID);
+  const message = 'chats/' + id + '/messages/msg_1';
+  const recording = validMessagePayload(id, BOB_UID, { receiverId: ALICE_UID, mediaType: 'voice' });
+  await alice.doc('chats/' + id).set(validChatPayload());
+  await alice.doc(root).set(validUserPayload());
+  await assertFails(alice.doc(voice).set(closed));
+  await assertSucceeds(alice.doc(policy).set(closed));
+  await assertFails(bob.doc(policy).get());
+  await assertFails(bob.doc(policy).delete());
+  await assertFails(bob.doc(presence).get());
+  await assertSucceeds(alice.doc(presence).get());
+  await testEnv.withSecurityRulesDisabled(async ctx => {
+    await ctx.firestore().doc(root).update({ vip_status: true, vip_expiration: 0 });
+  });
+  await assertSucceeds(alice.doc(voice).set(closed));
+  await assertFails(bob.doc(message).set(recording));
+  await assertFails(bob.doc(message).set({ ...recording, mediaType: 'video_note' }));
+  await assertSucceeds(alice.doc(voice).set({ ...closed, allow: [BOB_UID] }));
+  await assertFails(bob.doc(voice).get());
+  await assertSucceeds(bob.doc(message).set(recording));
+  await assertFails(alice.doc(message).update({ isRead: true }));
+  await assertSucceeds(alice.doc(policy).set({ ...closed, allow: [BOB_UID] }));
+  await assertSucceeds(bob.doc(presence).get({ source: 'server' }));
+  await assertSucceeds(alice.doc(message).update({ isRead: true }));
+  await assertSucceeds(alice.doc(policy).set({ ...closed, open: true, deny: [BOB_UID] }));
+  await assertFails(bob.doc(presence).get({ source: 'server' }));
+});
+
+test("Stars wallet permits only server credits, private invoices and owner ledger queries", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const uid = 'users/' + ALICE_UID;
+  const invoice = uid + '/starInvoices/abc';
+  const record = 'ledger_transactions/stars_abc';
+  const entry = {
+    type: 'BALANCE_TOPUP', from_user_id: 'system_kuotex_stars', to_user_id: ALICE_UID,
+    amount: 500, fee: 0, idempotency_key: 'abc', status: 'COMMITTED', created_at: Date.now()
+  };
+  await assertFails(alice.doc(uid).set(validUserPayload({balance: 1})));
+  await assertSucceeds(alice.doc(uid).set(validUserPayload()));
+  await assertFails(alice.doc(uid).update({balance: 1}));
+  await assertFails(alice.doc(invoice).set({stars: 500}));
+  await assertFails(alice.doc(record).set(entry));
+  await assertFails(alice.doc('ledger_transactions/credit').set({ ...entry, from_user_id: ALICE_UID }));
+  await assertFails(alice.doc('ledger_transactions/credit').set({ ...entry, type: 'REWARD', from_user_id: ALICE_UID }));
+  await assertFails(alice.doc(record).set({ ...entry, type: 'GIFT_PURCHASE', from_user_id: ALICE_UID }));
+  await assertFails(bob.doc('ledger_transactions/other').set({ ...entry, type: 'GIFT_PURCHASE', from_user_id: ALICE_UID, to_user_id: BOB_UID }));
+  await testEnv.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    await db.doc(uid).update({balance: 500});
+    await db.doc(invoice).set({stars: 500, createdAt: Date.now()});
+    await db.doc(record).set(entry);
+  });
+  await assertSucceeds(alice.collection(uid + "/starInvoices").orderBy("createdAt", "desc").limit(5).get());
+  await assertFails(bob.doc(invoice).get());
+  await assertFails(alice.doc(invoice).delete());
+  await assertFails(bob.doc(record).get());
+  await assertFails(alice.doc(record).update({amount: 1000}));
+  await assertFails(alice.doc(uid).update({balance: 501}));
+  for (const field of ["from_user_id","to_user_id"]) {
+    const query = db => db.collection("ledger_transactions").where(field, "==", ALICE_UID).orderBy("created_at", "desc").limit(50);
+    await assertSucceeds(query(alice).get());
+    await assertFails(query(bob).get());
+  }
+});
+// Profile images use Storage download URLs. Only their metadata belongs in Firestore.
+const photoChatId = "12345678-1234-1234-1234-1234567890ab";
+const photoId = "9_" + photoChatId;
+const photoUrl = (uid, album = "avatars", id = photoId) =>
+  "https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0641115461.firebasestorage.app/o/" +
+  `users%2F${uid}%2F${album}%2F${id}.jpg?alt=media&token=12345678-1234-1234-1234-1234567890ab`;
+
+test("Profile photos: own uploads, ordered live gallery and bounded reads", async () => {
+  const { serverTimestamp } = require("firebase/firestore");
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const guest = testEnv.unauthenticatedContext().firestore();
+  const path = "users/" + ALICE_UID + "/avatars";
+  const query = bob.collection(path).orderBy("createdAt", "desc").limit(30);
+  const events = new EventEmitter();
+  const stop = query.onSnapshot(snapshot => {
+    if (snapshot.size === 2) events.emit("photos", snapshot.docs.map(doc => doc.data().url));
+  }, e => events.emit("error", e));
+  try {
+    const result = once(events, "photos", { signal: AbortSignal.timeout(20000) });
+    const batch = alice.batch();
+    const second = "8_" + photoChatId;
+    for (const id of [photoId, second]) {
+      batch.set(alice.doc(path + "/" + id), { url: photoUrl(ALICE_UID, "avatars", id), createdAt: serverTimestamp() });
+    }
+    await assertSucceeds(batch.commit());
+    assert.deepEqual((await result)[0], [photoUrl(ALICE_UID), photoUrl(ALICE_UID, "avatars", second)]);
+    await assertFails(guest.doc(path + "/" + photoId).get());
+    await assertFails(bob.collection(path).limit(31).get());
+    await assertFails(bob.doc("users/" + ALICE_UID).get());
+    await assertFails(bob.doc(path + "/" + photoId).delete());
+    const publication = "users/" + ALICE_UID + "/publications/" + photoId;
+    const data = { url: photoUrl(ALICE_UID, "publications"), createdAt: serverTimestamp() };
+    await assertFails(bob.doc(publication).set(data));
+    await assertFails(alice.doc(publication).set({ ...data, url: "file:///data/avatar.jpg" }));
+    await assertFails(alice.doc(publication).set({ ...data, url: photoUrl(BOB_UID, "publications") }));
+    await assertFails(alice.doc(publication).set({ ...data, phoneNumber: "private" }));
+    await assertSucceeds(alice.doc(publication).set(data));
+    await assertSucceeds(bob.doc(publication).get());
+    const audience = alice.doc("users/" + ALICE_UID + "/audiences/profile_photos");
+    await assertSucceeds(audience.set({
+      open: false, allow: [], deny: [], allowVip: false, denyVip: false, hideRead: true
+    }));
+    await assertFails(bob.doc(publication).get({ source: "server" }));
+    await assertFails(bob.collection(path).limit(1).get({ source: "server" }));
+    await assertSucceeds(alice.doc(publication).get({ source: "server" }));
+    await assertSucceeds(audience.update({ allow: [BOB_UID] }));
+    await assertSucceeds(bob.doc(publication).get({ source: "server" }));
+  } finally {
+    stop();
+  }
+});
+
+test("Profile photos: channel and group editors cannot grant rights or replace ownership", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const viewer = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const path = "chat_photos/" + photoChatId;
+  const owner = { ownerId: ALICE_UID, editors: [] };
+  await assertFails(bob.doc(path).set(owner));
+  await assertSucceeds(alice.doc(path).set(owner, { merge: true }));
+  await assertFails(bob.doc(path).update({ url: photoUrl(BOB_UID) }));
+  await assertSucceeds(alice.doc(path).update({ url: photoUrl(ALICE_UID) }));
+  await assertSucceeds(alice.doc(path).set({ ...owner, editors: [BOB_UID] }, { merge: true }));
+  await assertFails(bob.doc(path).update({ ownerId: BOB_UID }));
+  await assertFails(bob.doc(path).update({ editors: [CHARLIE_UID] }));
+  await assertFails(bob.doc(path).update({ url: "content://photos/1" }));
+  await assertSucceeds(bob.doc(path).update({ url: photoUrl(BOB_UID) }));
+  assert.equal((await viewer.doc(path).get()).data().url, photoUrl(BOB_UID));
+  await assertFails(viewer.doc(path).update({ url: photoUrl(CHARLIE_UID) }));
+  await assertFails(viewer.collection("chat_photos").get());
+  await assertSucceeds(alice.doc(path).set(owner, { merge: true }));
+  await assertFails(bob.doc(path).update({ url: photoUrl(BOB_UID) }));
+  await assertSucceeds(alice.doc(path).update({ ownerId: BOB_UID }));
+  await assertFails(alice.doc(path).update({ url: photoUrl(ALICE_UID) }));
+  await assertSucceeds(bob.doc(path).update({ url: photoUrl(BOB_UID) }));
+});
+
+test("Profile photos: a legacy chat needs verified ownership and private chats keep their audience", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const path = "chat_photos/" + photoChatId;
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().doc("chats/" + photoChatId).set({ participants: [ALICE_UID], isGroup: true });
+  });
+  await assertFails(bob.doc(path).set({ ownerId: BOB_UID, editors: [] }));
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().doc(path).set({ ownerId: ALICE_UID, editors: [] });
+  });
+  await assertSucceeds(alice.doc(path).update({ url: photoUrl(ALICE_UID) }));
+  await assertSucceeds(alice.doc(path).get());
+  await assertFails(bob.doc(path).get());
+});

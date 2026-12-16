@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
-import java.util.Calendar
 
 val RussianMonthsList = listOf(
     "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -77,8 +76,11 @@ fun formatBirthDateWithAge(dateString: String?): String {
     val (day, monthFull, year) = parsed
     val shortMonth = resolveMonthToShort(monthFull)
     
-    val currentYear = 2026 // Based on system metadata
-    val age = (currentYear - year).coerceAtLeast(0)
+    val today = java.time.LocalDate.now()
+    val age = runCatching {
+        val birthday = java.time.LocalDate.of(year, RussianMonthsList.indexOf(monthFull) + 1, day)
+        java.time.Period.between(birthday, today).years.coerceAtLeast(0)
+    }.getOrElse { return dateString }
     
     val ageWord = when {
         age % 100 in 11..14 -> "лет"
@@ -105,40 +107,17 @@ fun parseDateComponents(rawDate: String): Triple<Int, String, Int>? {
     if (rawDate.isBlank() || rawDate.contains("Укажите", ignoreCase = true)) return null
     val clean = rawDate.replace(Regex("\\(.*\\)"), "").trim()
     
-    // Check dot-separated: "21.06.2005"
-    val dotParts = clean.split(".")
-    if (dotParts.size == 3) {
-        val d = dotParts[0].trim().toIntOrNull()
-        val m = dotParts[1].trim().toIntOrNull()
-        val y = dotParts[2].trim().toIntOrNull()
-        if (d != null && m != null && y != null && m in 1..12) {
-            return Triple(d, RussianMonthsList[m - 1], y)
-        }
-    }
-    
-    // Check space or dash separated: "21 июн. 2005" or "2005-06-21"
     val parts = clean.split(Regex("[\\s.,-]+")).filter { it.isNotBlank() }
-    if (parts.size >= 3) {
-        if (parts[0].length == 4 && parts[0].toIntOrNull() != null) {
-            val year = parts[0].toInt()
-            val m = parts[1].toIntOrNull() ?: 6
-            val month = if (m in 1..12) RussianMonthsList[m - 1] else resolveMonthToFull(parts[1])
-            val day = parts[2].toIntOrNull() ?: 21
-            return Triple(day, month, year)
-        }
-        val day = parts[0].toIntOrNull() ?: 21
-        val month = resolveMonthToFull(parts[1])
-        val year = parts[2].toIntOrNull() ?: 2005
-        return Triple(day, month, year)
-    } else {
-        val digits = Regex("\\d+").findAll(clean).map { it.value.toInt() }.toList()
-        if (digits.size >= 2) {
-            val day = digits[0]
-            val year = digits.lastOrNull() ?: 2005
-            return Triple(day, "Июнь", year)
-        }
-    }
-    return null
+    if (parts.size != 3) return null
+    val iso = parts.first().length == 4
+    val year = parts[if (iso) 0 else 2].toIntOrNull() ?: return null
+    val day = parts[if (iso) 2 else 0].toIntOrNull() ?: return null
+    if (year !in 1..9999) return null
+    val token = parts[1].lowercase()
+    if (token.toIntOrNull()?.let { it in 1..12 } != true &&
+        RussianMonthsList.none { it.startsWith(token, ignoreCase = true) }) return null
+    val month = resolveMonthToFull(token)
+    return Triple(day, month, year).takeIf { day in 1..getDaysInMonth(month, year) }
 }
 
 fun getDaysInMonth(monthName: String, year: Int): Int {
@@ -157,14 +136,15 @@ fun WheelDatePicker(
     initialDate: String,
     onDateSelected: (String) -> Unit
 ) {
+    val today = remember { java.time.LocalDate.now() }
     val parsed = remember(initialDate) {
-        parseDateComponents(initialDate) ?: Triple(21, "Июнь", 2005)
+        parseDateComponents(initialDate) ?: Triple(today.dayOfMonth, RussianMonthsList[today.monthValue - 1], today.year)
     }
     var selectedDay by remember(parsed) { mutableStateOf(parsed.first.toString()) }
     var selectedMonth by remember(parsed) { mutableStateOf(parsed.second) }
     var selectedYear by remember(parsed) { mutableStateOf(parsed.third.toString()) }
 
-    val currentYearInt = selectedYear.toIntOrNull() ?: 2005
+    val currentYearInt = selectedYear.toIntOrNull() ?: today.year
     val maxDays = remember(selectedMonth, currentYearInt) {
         getDaysInMonth(selectedMonth, currentYearInt)
     }
@@ -178,7 +158,7 @@ fun WheelDatePicker(
 
     val days = remember(maxDays) { (1..maxDays).map { it.toString() } }
     val months = RussianMonthsList
-    val years = remember { (1920..2026).map { it.toString() } }
+    val years = remember { (1920..today.year).map { it.toString() } }
 
     LaunchedEffect(selectedDay, selectedMonth, selectedYear) {
         val shortMonth = resolveMonthToShort(selectedMonth)
@@ -326,7 +306,7 @@ fun BirthdayPickerDialog(
 ) {
     var currentDateSelection by remember(initialDate) { 
         mutableStateOf(
-            if (initialDate.isNotBlank()) formatBirthDateShort(initialDate) else "21 июн. 2005"
+            formatBirthDateShort(initialDate)
         ) 
     }
 
@@ -367,13 +347,17 @@ fun BirthdayPickerDialog(
                     )
 
                     WheelDatePicker(
-                        initialDate = currentDateSelection,
+                    initialDate = initialDate,
                         onDateSelected = { currentDateSelection = it }
                     )
 
                     Spacer(modifier = Modifier.height(24.dp))
 
                     Button(
+                    enabled = parseDateComponents(currentDateSelection)?.let { (day, month, year) ->
+                        val date = java.time.LocalDate.of(year, RussianMonthsList.indexOf(month) + 1, day)
+                        !date.isAfter(java.time.LocalDate.now())
+                    } == true,
                         onClick = {
                             onDateSaved(currentDateSelection)
                             onDismiss()

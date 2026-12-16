@@ -452,7 +452,7 @@ fun extractLightboxMediaItem(
         url = if (textTrimmed.startsWith("http://") || textTrimmed.startsWith("https://")) {
             textTrimmed
         } else {
-            "https://picsum.photos/seed/${message.id}/800"
+            message.mediaPath.orEmpty()
         }
     }
 

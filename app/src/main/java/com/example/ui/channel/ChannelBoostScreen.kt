@@ -69,9 +69,9 @@ fun ChannelBoostScreen(
     val progress = (currentBoosts.toFloat() / nextLevelTarget.coerceAtLeast(1)).coerceIn(0f, 1f)
 
     val coroutineScope = rememberCoroutineScope()
-    val ecosystemUser by com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.currentUserState.collectAsState()
-    val hasPrivilege = ecosystemUser?.hasBoostPrivilege() ?: true
-    val availableVotes = ecosystemUser?.availableBoostVotes ?: 4
+    val ecosystemUser = com.example.ui.vipUser()
+    val hasPrivilege = ecosystemUser?.hasBoostPrivilege() == true
+    val availableVotes = ecosystemUser?.availableBoostVotes ?: 0
 
     val infiniteTransition = rememberInfiniteTransition(label = "boost_glow")
     val glowAlpha by infiniteTransition.animateFloat(
@@ -248,33 +248,33 @@ fun ChannelBoostScreen(
                             )
                         }
 
-                        // Boost Button
+                        var voting by remember { mutableStateOf(false) }
                         Button(
+                            enabled = !voting && !customization.hasVotedBoost,
                             onClick = {
                                 if (!hasPrivilege) {
-                                    Toast.makeText(
-                                        context,
-                                        "Буст доступен только пользователям с KuoteX VIP или Администраторам",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    navController.navigate("settings/vip")
                                     return@Button
                                 }
-                                val voted = ChannelCustomizationManager.toggleBoost(chatId)
-                                if (voted) {
-                                    coroutineScope.launch {
-                                        val userId = ecosystemUser?.userId ?: "me"
-                                        com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.applyChannelBoostAtomic(
-                                            userId = userId,
+                                voting = true
+                                coroutineScope.launch {
+                                    try {
+                                        val result = com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.applyChannelBoostAtomic(
+                                            userId = ecosystemUser?.userId ?: return@launch,
                                             channelId = chatId,
                                             votesToApply = 1
                                         )
+                                        if (result.isSuccess) ChannelCustomizationManager.toggleBoost(chatId)
+                                        val message = when {
+                                            result.isSuccess -> "Голос засчитан"
+                                            availableVotes == 0 -> "Нет доступных голосов"
+                                            else -> "Не удалось подтвердить голос"
+                                        }
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        voting = false
                                     }
                                 }
-                                Toast.makeText(
-                                    context,
-                                    if (voted) "Вы отдали голос за канал! ⭐" else "Голос отозван",
-                                    Toast.LENGTH_SHORT
-                                ).show()
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -291,7 +291,7 @@ fun ChannelBoostScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (!hasPrivilege) "Нужен KuoteX VIP для буста" else if (customization.hasVotedBoost) "Вы проголосовали (Отозвать)" else "Проголосовать за канал",
+                                text = if (!hasPrivilege) "Нужен KuoteX VIP для буста" else if (customization.hasVotedBoost) "Вы проголосовали" else "Проголосовать за канал",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = Color.White

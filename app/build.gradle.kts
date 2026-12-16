@@ -16,6 +16,8 @@ googleServices {
 
 android {
   namespace = "com.example"
+  // The Android preview and the payment service ship the same public price table.
+  sourceSets.getByName("main").assets.srcDir(rootProject.file("functions/catalog"))
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
