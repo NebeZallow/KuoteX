@@ -1,6 +1,6 @@
 package com.example
 
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -38,19 +38,24 @@ class StartupLaunchTest {
 
     @Test
     fun coldStart_rendersSplashAndAuthWithoutCrash(): Unit {
+        // Wait for the signed-out UI so a still-running splash cannot pass the startup checks.
         composeRule.waitForIdle()
-        composeRule.mainClock.advanceTimeBy(1500L)
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            composeRule.mainClock.advanceTimeBy(500L)
+            composeRule.waitForIdle()
+            composeRule.onAllNodesWithTag("google_sign_in_button").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.waitForIdle()
-        Thread.sleep(600L)
-        composeRule.mainClock.advanceTimeBy(1000L)
-        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("send_sms_code_button").assertExists()
+        composeRule.onNodeWithTag("google_sign_in_button").assertExists()
+        composeRule.onNodeWithText("CRASH:", substring = true).assertDoesNotExist()
 
         val activity = composeRule.activity
         assertFalse("MainActivity should not be finishing after cold start", activity.isFinishing)
         assertFalse("MainActivity should not be destroyed after cold start", activity.isDestroyed)
         assertNull("No uncaught crash should be recorded on startup", CrashReporter.getLastCrash(activity))
 
-        // Verify Room database (v31) + Koin/Injector initialization succeeds cleanly
+        // Verify Room and dependency injection initialization.
         val db = SecureDatabaseHelper.getInstance(activity).database
         runBlocking(kotlinx.coroutines.Dispatchers.IO) {
             db.botDao().getAllCustomBotsSync()
@@ -66,22 +71,5 @@ class StartupLaunchTest {
             "Firestore database ID should be configured",
             com.example.data.FirestoreClientProvider.getDatabaseId(activity).isNullOrBlank()
         )
-
-        // Verify either splash or auth screen rendered cleanly without falling into CRASH fallback
-        val hasCrashFallback = runCatching {
-            composeRule.onNodeWithText("CRASH:", substring = true).assertIsDisplayed()
-            true
-        }.getOrDefault(false)
-        assertFalse("Startup UI must not render CRASH fallback screen", hasCrashFallback)
-
-        // Wait for silent CredentialManager auto-sign-in check to resolve to interactive login controls
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            runCatching {
-                composeRule.onNodeWithTag("google_sign_in_button").fetchSemanticsNode()
-                true
-            }.getOrDefault(false)
-        }
-        composeRule.onNodeWithTag("send_sms_code_button").assertExists()
-        composeRule.onNodeWithTag("google_sign_in_button").assertExists()
     }
 }

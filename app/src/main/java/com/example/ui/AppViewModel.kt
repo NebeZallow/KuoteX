@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import com.example.data.repository.FirestoreChatRepositoryImpl.Companion.resolveOtherUserId
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -846,6 +848,10 @@ class AppViewModel(
             initialValue = null
         )
 
+    private val activeFirebaseUid = combine(com.example.data.safeAuthStateFlow(), activeAccount) { user, account ->
+        user?.takeIf { !it.isAnonymous && it.uid == account?.id }?.uid
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val userRatingsMap: StateFlow<Map<String, com.example.ui.rating.UserRatingEntity>> =
         com.example.ui.rating.UserRatingManager.ratingsMap
 
@@ -861,17 +867,15 @@ class AppViewModel(
                 com.example.ui.rating.UserRatingManager.setActiveOwnUserId(acc?.id)
             }
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            activeFirebaseUid.collect { uid ->
-                if (!uid.isNullOrBlank()) {
-                    runCatching { com.example.di.Injector.get().context.applicationContext }
-                        .getOrNull()
-                        ?.let { appCtx ->
-                            com.example.notifications.FcmTokenManager.fetchAndSyncToken(appCtx)
-                        }
-                }
+        activeFirebaseUid.onEach { uid ->
+            if (!uid.isNullOrBlank()) {
+                runCatching { com.example.di.Injector.get().context.applicationContext }
+                    .getOrNull()
+                    ?.let { appCtx ->
+                        com.example.notifications.FcmTokenManager.fetchAndSyncToken(appCtx)
+                    }
             }
-        }
+        }.launchIn(viewModelScope)
         viewModelScope.launch(Dispatchers.IO) {
             reconcilePersistentDiscussionLinks()
         }
@@ -946,10 +950,6 @@ class AppViewModel(
         val targetId = userId?.takeIf { it.isNotBlank() } ?: "me"
         com.example.ui.rating.UserRatingManager.recordBoostActivity(targetId)
     }
-
-    private val activeFirebaseUid = combine(com.example.data.safeAuthStateFlow(), activeAccount) { user, account ->
-        user?.takeIf { !it.isAnonymous && it.uid == account?.id }?.uid
-    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val chats: StateFlow<List<Chat>> = activeFirebaseUid.flatMapLatest { uid ->
