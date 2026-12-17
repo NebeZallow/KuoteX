@@ -1,0 +1,10 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+watchPatterns = ["/functions/**", "/Dockerfile", "/.dockerignore", "/railway.toml"]
+
+[deploy]
+healthcheckPath = "/healthz"
+healthcheckTimeout = 90
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3

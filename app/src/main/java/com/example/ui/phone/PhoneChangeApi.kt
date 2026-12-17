@@ -61,7 +61,7 @@ internal class PhoneChangeApi(private val uid: String) : PhoneGateway {
         val token = user.getIdToken(false).await().token ?: throw PhoneError("AUTH_REQUIRED")
         val project = FirebaseApp.getInstance().options.projectId ?: throw PhoneError("NOT_CONFIGURED")
         val request = Request.Builder()
-            .url("https://europe-west1-" + project + ".cloudfunctions.net/phoneChange")
+            .url(com.example.data.apiBaseUrl(project) + "/phoneChange")
             .header("Authorization", "Bearer $token")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()

@@ -1,3 +1,4 @@
+import java.util.Properties
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
 plugins {
@@ -5,13 +6,23 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.roborazzi)
-  alias(libs.plugins.secrets)
   id("com.google.gms.google-services")
 }
 
 googleServices {
   // Firebase configuration can be supplied independently for each build variant.
   missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN
+}
+
+// Only public Android settings belong in BuildConfig.
+val clientSettings = Properties().apply {
+  providers.fileContents(rootProject.layout.projectDirectory.file(".env")).asText.orNull
+    ?.reader()?.use { load(it) }
+}
+fun clientSetting(name: String): String {
+  val value = providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+    ?: clientSettings.getProperty(name, "")
+  return value.trim().removeSurrounding("\"").removeSurrounding("'")
 }
 
 android {
@@ -28,6 +39,11 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        for (name in listOf("GIPHY_API_KEY", "TENOR_API_KEY", "KUOTEX_API_BASE_URL", "KUOTEX_AI_BASE_URL")) {
+      val value = clientSetting(name)
+      require(value.none { it.isISOControl() || it == '"' || it == '\\' }) { "Invalid Android setting: $name" }
+      buildConfigField("String", name, "\"$value\"")
+    }
   }
 
   signingConfigs {
@@ -92,12 +108,6 @@ android {
   }
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
@@ -144,6 +154,7 @@ dependencies {
   implementation(libs.androidx.core.splashscreen)
   implementation(libs.androidx.webkit)
   implementation(libs.androidx.datastore.preferences)
+  implementation("androidx.lifecycle:lifecycle-process:${libs.versions.lifecycleRuntimeKtx.get()}")
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)

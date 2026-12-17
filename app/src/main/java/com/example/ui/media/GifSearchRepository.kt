@@ -7,6 +7,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Response
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -25,6 +33,8 @@ data class GifItem(
     val accentColorHex: Long = 0xFF2AABEE,
     val isFromNetwork: Boolean = false
 )
+
+internal data class GifPage(val items: List<GifItem>, val label: String)
 
 object GifSearchRepository {
 
@@ -260,7 +270,16 @@ object GifSearchRepository {
         }
     }
 
-    suspend fun searchGifs(query: String, moodEmoji: String? = null): List<GifItem> {
+    suspend fun searchGifs(query: String, moodEmoji: String? = null): List<GifItem> =
+        loadPage(query, moodEmoji).items
+
+    internal suspend fun loadPage(
+        query: String,
+        moodEmoji: String? = null,
+        giphyKey: String = BuildConfig.GIPHY_API_KEY,
+        tenorKey: String = BuildConfig.TENOR_API_KEY,
+        endpoint: HttpUrl = "https://api.giphy.com/v1/gifs/".toHttpUrl()
+    ): GifPage {
         val local = filterLocalCatalog(query, moodEmoji)
         val combinedQuery = buildString {
             if (query.isNotBlank()) append(query.trim())
@@ -272,11 +291,14 @@ object GifSearchRepository {
                 }
             }
         }
-        if (combinedQuery.isBlank()) return local
-
-        val networkResults = fetchOnlineGifsIfConfigured(combinedQuery)
-        if (networkResults.isEmpty()) return local
-        return (networkResults + local).distinctBy { it.gifUrl }
+        if (isValidApiKey(giphyKey)) {
+            return fetchFromGiphy(combinedQuery, giphyKey.trim(), endpoint, local)
+        }
+        if (isValidApiKey(tenorKey) && combinedQuery.isNotBlank()) {
+            val results = withContext(Dispatchers.IO) { fetchFromTenor(combinedQuery, tenorKey.trim()) }
+            if (results.isNotEmpty()) return GifPage(results, "Tenor")
+        }
+        return GifPage(local, "Локальная подборка · GIPHY не настроен")
     }
 
     private fun isValidApiKey(value: String): Boolean {
@@ -285,21 +307,6 @@ object GifSearchRepository {
             !trimmed.startsWith("your_", ignoreCase = true) &&
             !trimmed.endsWith("_DEFAULT_VALUE", ignoreCase = true) &&
             !trimmed.equals("null", ignoreCase = true)
-    }
-
-    private suspend fun fetchOnlineGifsIfConfigured(query: String): List<GifItem> = withContext(Dispatchers.IO) {
-        val tenorKey = runCatching { BuildConfig.TENOR_API_KEY }.getOrDefault("")
-        val giphyKey = runCatching { BuildConfig.GIPHY_API_KEY }.getOrDefault("")
-
-        if (isValidApiKey(tenorKey)) {
-            val res = fetchFromTenor(query, tenorKey)
-            if (res.isNotEmpty()) return@withContext res
-        }
-        if (isValidApiKey(giphyKey)) {
-            val res = fetchFromGiphy(query, giphyKey)
-            if (res.isNotEmpty()) return@withContext res
-        }
-        emptyList()
     }
 
     private fun fetchFromTenor(query: String, apiKey: String): List<GifItem> {
@@ -342,44 +349,70 @@ object GifSearchRepository {
         }
     }
 
-    private fun fetchFromGiphy(query: String, apiKey: String): List<GifItem> {
-        return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-            val url = "https://api.giphy.com/v1/gifs/search?api_key=$apiKey&q=$encoded&limit=16&rating=pg-13"
-            val req = Request.Builder().url(url).get().build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                val body = resp.body?.string() ?: return emptyList()
-                val root = JSONObject(body)
-                val arr = root.optJSONArray("data") ?: return emptyList()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val images = obj.optJSONObject("images") ?: continue
-                        val fixedWidth = images.optJSONObject("fixed_width") ?: images.optJSONObject("downsized")
-                        val gifUrl = fixedWidth?.optString("url")?.takeIf { it.isNotBlank() } ?: continue
-                        val w = fixedWidth.optString("width").toFloatOrNull() ?: 200f
-                        val h = fixedWidth.optString("height").toFloatOrNull() ?: 150f
-                        val ratio = (w / h.coerceAtLeast(1f)).coerceIn(0.8f, 1.8f)
-                        add(
-                            GifItem(
-                                id = "giphy_${obj.optString("id", i.toString())}",
-                                title = obj.optString("title", query).ifBlank { query },
-                                previewEmoji = "🎞️",
-                                gifUrl = gifUrl,
-                                tags = listOf(query.lowercase()),
-                                moodEmoji = "",
-                                aspectRatio = ratio,
-                                accentColorHex = 0xFF8B5CF6,
-                                isFromNetwork = true
-                            )
-                        )
+    private suspend fun fetchFromGiphy(
+        query: String, apiKey: String, endpoint: HttpUrl, local: List<GifItem>
+    ): GifPage = suspendCancellableCoroutine { continuation ->
+        val url = endpoint.newBuilder()
+            .addPathSegment(if (query.isBlank()) "trending" else "search")
+            .addQueryParameter("api_key", apiKey)
+            .addQueryParameter("limit", "24")
+            .addQueryParameter("rating", "pg-13")
+            .apply {
+                if (query.isNotBlank()) {
+                    addQueryParameter("q", query)
+                    addQueryParameter("lang", "ru")
+                }
+            }.build()
+        val call = httpClient.newCall(Request.Builder().url(url).build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resume(GifPage(local, "Нет связи с GIPHY · локальная подборка"))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = response.use { resp ->
+                    when (resp.code) {
+                        401, 403 -> GifPage(local, "GIPHY отклонил ключ · локальная подборка")
+                        429 -> GifPage(local, "Лимит GIPHY исчерпан · повторите позже")
+                        200 -> try {
+                            GifPage(parseGiphy(resp.body?.string().orEmpty(), query), "Powered by GIPHY")
+                        } catch (_: Exception) {
+                            GifPage(local, "Не удалось загрузить GIF · локальная подборка")
+                        }
+                        else -> GifPage(local, "GIPHY недоступен · локальная подборка")
                     }
                 }
+                continuation.resume(result)
             }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        })
+    }
+
+    private fun parseGiphy(body: String, query: String): List<GifItem> {
+        val data = JSONObject(body).getJSONArray("data")
+        val renditions = listOf("fixed_width", "downsized", "fixed_height", "original")
+        return buildList {
+            for (index in 0 until data.length()) {
+                val item = data.optJSONObject(index) ?: continue
+                val images = item.optJSONObject("images") ?: continue
+                val image = renditions.firstNotNullOfOrNull { name ->
+                    images.optJSONObject(name)?.takeIf { it.optString("url").startsWith("https://") }
+                } ?: continue
+                val width = image.optInt("width", 200)
+                val height = image.optInt("height", 150).coerceAtLeast(1)
+                add(GifItem(
+                    id = "giphy_${item.optString("id", index.toString())}",
+                    title = item.optString("title").ifBlank { query.ifBlank { "GIF" } },
+                    previewEmoji = "🎞️",
+                    gifUrl = image.getString("url"),
+                    tags = listOf(query.lowercase()),
+                    moodEmoji = "",
+                    aspectRatio = (width.toFloat() / height).coerceIn(0.8f, 1.8f),
+                    accentColorHex = 0xFF8B5CF6,
+                    isFromNetwork = true
+                ))
+            }
+        }.distinctBy { it.gifUrl }
     }
 
     fun buildGifDocumentData(gif: GifItem): String {

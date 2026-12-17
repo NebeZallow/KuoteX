@@ -655,6 +655,7 @@ object FirebaseAuthManager {
      */
     suspend fun signOut(context: Context?) {
         withContext(NonCancellable + Dispatchers.IO) {
+            com.example.ui.PresenceManager.beforeSignOut()
             credentialMutex.withLock {
                 try {
                     if (context != null) {

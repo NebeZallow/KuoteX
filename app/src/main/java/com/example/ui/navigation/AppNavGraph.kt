@@ -3,19 +3,12 @@ package com.example.ui.navigation
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -305,9 +298,6 @@ fun AuthNavGraph(
  * Centralized Authenticated Application Navigation Graph.
  * Ensures each screen retrieves its required ViewModel using the koinViewModel delegate.
  */
-private val NavForwardEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
-private val NavBackEasing = CubicBezierEasing(0.20f, 0.0f, 0.0f, 1.0f)
-
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MainAppNavGraph(
@@ -330,44 +320,12 @@ fun MainAppNavGraph(
         navController = navController,
         startDestination = AppDestinations.CHAT_LIST,
         modifier = modifier,
-        enterTransition = {
-            slideInHorizontally(
-                animationSpec = tween(durationMillis = 250, easing = NavForwardEasing)
-            ) { fullWidth -> (fullWidth * 0.90f).toInt() } +
-                fadeIn(animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing))
-        },
-        exitTransition = {
-            slideOutHorizontally(
-                animationSpec = tween(durationMillis = 250, easing = NavForwardEasing)
-            ) { fullWidth -> -(fullWidth * 0.20f).toInt() } +
-                scaleOut(
-                    targetScale = 0.96f,
-                    animationSpec = tween(durationMillis = 250, easing = NavForwardEasing)
-                ) +
-                fadeOut(animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing))
-        },
-        popEnterTransition = {
-            slideInHorizontally(
-                animationSpec = tween(durationMillis = 250, easing = NavBackEasing)
-            ) { fullWidth -> -(fullWidth * 0.20f).toInt() } +
-                scaleIn(
-                    initialScale = 0.96f,
-                    animationSpec = tween(durationMillis = 250, easing = NavBackEasing)
-                ) +
-                fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing))
-        },
-        popExitTransition = {
-            slideOutHorizontally(
-                animationSpec = tween(durationMillis = 240, easing = NavBackEasing)
-            ) { fullWidth -> fullWidth } +
-                fadeOut(
-                    animationSpec = tween(
-                        durationMillis = 180,
-                        delayMillis = 45,
-                        easing = FastOutLinearInEasing
-                    )
-                )
-        }
+        // Destinations share a transparent wallpaper. Cross-fading them exposes both
+        // toolbars and both sets of click targets for the duration of the transition.
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { ExitTransition.None }
     ) {
         composable(AppDestinations.CHAT_LIST) {
             ChatListScreen(
@@ -658,7 +616,7 @@ fun MainAppNavGraph(
         }
         composable(AppDestinations.CHAT) { backStackEntry ->
             val chatId = backStackEntry.arguments?.getString("chatId")
-            if (chatId != null) {
+            if (chatId != null) androidx.compose.runtime.key(chatId) {
                 CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
                     ChatScreen(
                         viewModel = viewModel,

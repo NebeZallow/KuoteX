@@ -19,6 +19,9 @@ app/google-services.json
 app/src/*/google-services.json
 app/google-services.json.enc
 .env
+/.env.gemini
+/.env.railway
+/.railway/node_modules/
 /functions/node_modules/
 /functions/.env*
 /functions/.secret*

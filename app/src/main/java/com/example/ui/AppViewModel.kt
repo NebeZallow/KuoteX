@@ -17,7 +17,6 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.InboundEvent
 import androidx.compose.ui.graphics.Color
 import com.example.data.MessengerRepository
 import com.example.data.FirestoreUserDirectory
@@ -1289,20 +1288,7 @@ class AppViewModel(
         )
     }
 
-    private val _userPresences = MutableStateFlow<Map<String, UserPresence>>(emptyMap())
-    val userPresences: StateFlow<Map<String, UserPresence>> = _userPresences.asStateFlow()
-
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.webSocketManager.events.collect { event ->
-                if (event is InboundEvent.PresenceUpdate) {
-                    _userPresences.update { current ->
-                        current + (event.userId to UserPresence(event.userId, event.isOnline, event.lastSeen))
-                    }
-                }
-            }
-        }
-
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 repository.deleteSystemSyncMessages()
@@ -3471,7 +3457,6 @@ class AppViewModel(
                         displayName = contact.name,
                         username = acc?.username ?: "",
                         avatarUrl = acc?.profilePicUrl?.takeIf { it.isNotBlank() },
-                        statusText = "был(а) недавно",
                         isContact = true
                     )
                 }
@@ -3483,7 +3468,6 @@ class AppViewModel(
                         displayName = acc.displayName.ifBlank { acc.username },
                         username = acc.username,
                         avatarUrl = acc.profilePicUrl.takeIf { it.isNotBlank() },
-                        statusText = "был(а) недавно",
                         isContact = false
                     )
                 }
@@ -4185,9 +4169,6 @@ class AppViewModel(
                         displayName = activeAccount.displayName
                     )
                 }.onFailure { android.util.Log.w("Auth", "Profile sync unavailable: ${it.javaClass.simpleName}") }
-                runCatching {
-                    PresenceManager.updatePresence(context.applicationContext, user.uid, true)
-                }.onFailure { android.util.Log.w("Auth", "Presence update unavailable: ${it.javaClass.simpleName}") }
                 true
         }
     }

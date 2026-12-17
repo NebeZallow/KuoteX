@@ -161,7 +161,7 @@ class AccountViewModel : ViewModel() {
     fun deleteAccount(onSuccess: () -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true)
-            FirebaseAuthManager.signOut()
+            FirebaseAuthManager.signOut(null)
             activeAccountId?.let { id ->
                 repository?.deleteAccount(id)
             }

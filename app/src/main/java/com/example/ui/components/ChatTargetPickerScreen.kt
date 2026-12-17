@@ -57,7 +57,8 @@ import com.example.ui.AppViewModel
 import com.example.ui.Chat
 import com.example.ui.ForwardDraft
 import com.example.ui.LocalActiveAccount
-import com.example.ui.UserPresence
+import com.example.ui.PresenceLabel
+import com.example.ui.rememberPresence
 import com.example.ui.botapi.BotRegistry
 import com.example.ui.botapi.CustomBot
 import java.text.SimpleDateFormat
@@ -90,7 +91,6 @@ fun ChatTargetPickerScreen(
     val session by viewModel.targetChatPickerSession.collectAsStateWithLifecycle()
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val chatFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
-    val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
     val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val activeAccount = LocalActiveAccount.current
 
@@ -364,8 +364,7 @@ fun ChatTargetPickerScreen(
                     )
                 }
                 item(key = "section_author_row") {
-                    val presence = userPresences[replyAuthorId]
-                    val statusSubtitle = formatPickerPresence(presence)
+                    val presence = rememberPresence(replyAuthorId)
                     val matchingExistingChat = chats.find {
                         it.id.startsWith("direct_") && viewModel.resolvePeerIdForDirectChat(it.id) == replyAuthorId
                     }
@@ -403,10 +402,10 @@ fun ChatTargetPickerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = statusSubtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (presence?.isOnline == true) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant
+                            PresenceLabel(
+                                text = presence?.label.orEmpty(),
+                                online = presence?.online == true,
+                                style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
@@ -733,19 +732,6 @@ private fun PickerCircleAvatar(
                 .fillMaxSize()
                 .clip(CircleShape)
         )
-    }
-}
-
-private fun formatPickerPresence(presence: UserPresence?): String {
-    if (presence?.isOnline == true) return "в сети"
-    val lastSeen = presence?.lastSeen ?: 0L
-    if (lastSeen <= 0L) return "был(а) недавно"
-    val diff = System.currentTimeMillis() - lastSeen
-    return when {
-        diff < 60_000L -> "был(а) только что"
-        diff < 3600_000L -> "был(а) ${diff / 60_000L} мин. назад"
-        diff < 86_400_000L -> "был(а) ${diff / 3600_000L} ч. назад"
-        else -> "был(а) недавно"
     }
 }
 

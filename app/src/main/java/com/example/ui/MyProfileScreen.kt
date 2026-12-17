@@ -300,7 +300,8 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 titleContent = { expandFraction, avatarCollapseFraction ->
                     val isLive = viewModel.isUserStreaming(activeAccount.id)
                     val activeStream = viewModel.getActiveStream(activeAccount.id)
-                    val statusLabel = if (activeAccount.customStatus.isNotBlank()) activeAccount.customStatus else "в сети"
+                    val presence = rememberPresence(activeAccount.id)
+                    val statusLabel = activeAccount.customStatus.ifBlank { presence?.label.orEmpty() }
                     val isCompactTopBar = avatarCollapseFraction > 0.55f
 
                     Column(
@@ -342,6 +343,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         UserRatingLevelStatusRow(
                             level = ownRatingState.level,
                             statusText = statusLabel,
+                            isOnline = presence?.online == true && activeAccount.customStatus.isBlank(),
                             isSolidShield = true,
                             statusColor = Color.White.copy(alpha = 0.78f),
                             onClick = { showRatingSheet = true },

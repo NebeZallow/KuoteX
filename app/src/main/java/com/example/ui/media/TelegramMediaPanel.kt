@@ -58,6 +58,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -96,7 +98,8 @@ fun TelegramMediaPanel(
         MediaExpressionManager.init(context)
     }
 
-    var activeTab by remember { mutableStateOf(initialTab) }
+    var activeTab by rememberSaveable { mutableStateOf(initialTab) }
+    val tabState = rememberSaveableStateHolder()
     val collapsedHeightPx = with(density) { 336.dp.toPx() }
     val expandedHeightPx = with(density) { 500.dp.toPx() }
     val minHeightPx = with(density) { 270.dp.toPx() }
@@ -349,43 +352,45 @@ fun TelegramMediaPanel(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    when (activeTab) {
-                        MediaPanelTab.EMOJI -> {
-                            InlineEmojiTabContent(
-                                recentEmojis = recentEmojis,
-                                onEmojiClick = { item ->
-                                    MediaExpressionManager.recordUsedEmoji(item)
-                                    onEmojiSelected(item)
-                                },
-                                onOpenSettings = onOpenSettings
-                            )
-                        }
+                    tabState.SaveableStateProvider(activeTab.name) {
+                        when (activeTab) {
+                            MediaPanelTab.EMOJI -> {
+                                InlineEmojiTabContent(
+                                    recentEmojis = recentEmojis,
+                                    onEmojiClick = { item ->
+                                        MediaExpressionManager.recordUsedEmoji(item)
+                                        onEmojiSelected(item)
+                                    },
+                                    onOpenSettings = onOpenSettings
+                                )
+                            }
 
-                        MediaPanelTab.GIF -> {
-                            InlineGifTabContent(
-                                onGifClick = { gif ->
-                                    GifSearchRepository.recordUsedGif(gif)
-                                    onGifSelected(gif)
-                                }
-                            )
-                        }
+                            MediaPanelTab.GIF -> {
+                                InlineGifTabContent(
+                                    onGifClick = { gif ->
+                                        GifSearchRepository.recordUsedGif(gif)
+                                        onGifSelected(gif)
+                                    }
+                                )
+                            }
 
-                        MediaPanelTab.STICKERS -> {
-                            InlineStickersTabContent(
-                                allPacks = stickerPacks,
-                                trendingDismissed = trendingDismissed,
-                                onDismissTrending = { MediaExpressionManager.dismissTrendingBanner(true) },
-                                onOpenTrending = { showTrendingSheet = true },
-                                onOpenCreateSticker = { showCreateStickerDialog = true },
-                                onStickerClick = { pack, sticker ->
-                                    MediaExpressionManager.recordUsedSticker(pack.id, sticker)
-                                    onStickerSelected(pack, sticker)
-                                },
-                                onStickerLongPress = { pack, sticker ->
-                                    previewSticker = pack to sticker
-                                },
-                                onOpenSettings = onOpenSettings
-                            )
+                            MediaPanelTab.STICKERS -> {
+                                InlineStickersTabContent(
+                                    allPacks = stickerPacks,
+                                    trendingDismissed = trendingDismissed,
+                                    onDismissTrending = { MediaExpressionManager.dismissTrendingBanner(true) },
+                                    onOpenTrending = { showTrendingSheet = true },
+                                    onOpenCreateSticker = { showCreateStickerDialog = true },
+                                    onStickerClick = { pack, sticker ->
+                                        MediaExpressionManager.recordUsedSticker(pack.id, sticker)
+                                        onStickerSelected(pack, sticker)
+                                    },
+                                    onStickerLongPress = { pack, sticker ->
+                                        previewSticker = pack to sticker
+                                    },
+                                    onOpenSettings = onOpenSettings
+                                )
+                            }
                         }
                     }
                 }
@@ -866,24 +871,21 @@ private fun InlineEmojiRow(
 private fun InlineGifTabContent(
     onGifClick: (GifItem) -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedMood by remember { mutableStateOf<String?>(null) }
-    var gifResults by remember {
-        mutableStateOf(GifSearchRepository.curatedCatalog)
-    }
-    var isLoading by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedMood by rememberSaveable { mutableStateOf<String?>(null) }
+    var page by remember { mutableStateOf(GifPage(emptyList(), "")) }
+    val gifResults = page.items
+    var isLoading by remember { mutableStateOf(true) }
     val recentGifs by GifSearchRepository.recentGifs.collectAsStateWithLifecycle()
+    val grid = androidx.compose.foundation.lazy.rememberLazyListState()
 
     LaunchedEffect(searchQuery, selectedMood) {
-        if (searchQuery.isBlank() && selectedMood == null) {
-            gifResults = GifSearchRepository.curatedCatalog
-            isLoading = false
-        } else {
-            isLoading = true
-            delay(180L)
-            gifResults = GifSearchRepository.searchGifs(searchQuery, selectedMood)
-            isLoading = false
-        }
+        isLoading = true
+        val query = searchQuery.trim()
+        if (query.isNotEmpty()) delay(300L)
+        page = GifSearchRepository.loadPage(query, selectedMood)
+        isLoading = false
+        grid.scrollToItem(0)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -892,7 +894,7 @@ private fun InlineGifTabContent(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
             placeholder = "Поиск GIF",
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.testTag("gif_search").padding(horizontal = 10.dp, vertical = 4.dp)
         )
 
         // Mood emoji quick-filter ribbon
@@ -929,6 +931,10 @@ private fun InlineGifTabContent(
             )
         }
 
+        if (!isLoading) {
+            Text(page.label, color = Color.LightGray, fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 12.dp).testTag("gif_source"))
+        }
         if (gifResults.isEmpty() && !isLoading) {
             Box(
                 modifier = Modifier
@@ -944,6 +950,7 @@ private fun InlineGifTabContent(
             }
         } else {
             LazyColumn(
+                state = grid,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),

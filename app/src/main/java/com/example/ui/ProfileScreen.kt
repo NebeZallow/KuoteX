@@ -187,8 +187,8 @@ fun ProfileScreen(
         isBot = false
     )
 
-    val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
-    val presence = userPresences[userId]
+    val presence = if (chat.isBot || chat.isBlocked || chat.isGroup || chat.isChannel) null
+        else rememberPresence(userId, activeAccount?.id)
 
     val pinnedGiftsMap by ecosystemManager.pinnedGiftsMap.collectAsState()
     val catalogGifts by ecosystemManager.catalogGifts.collectAsState()
@@ -504,7 +504,8 @@ fun ProfileScreen(
 
                         UserRatingLevelStatusRow(
                             level = profileRatingState.level,
-                            statusText = if (presence?.isOnline == true) "в сети" else "был(а) недавно",
+                                statusText = if (chat.isBot) "бот" else presence?.label.orEmpty(),
+                                isOnline = presence?.online == true,
                             isSolidShield = isMe,
                             statusColor = Color.White.copy(alpha = 0.78f),
                             onClick = { showRatingSheet = true },

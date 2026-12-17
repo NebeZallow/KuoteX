@@ -1224,11 +1224,7 @@ fun ChannelProfileScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = if (member.role == "creator" || member.isAdmin || member.role == "admin") "в сети" else "был(а) недавно",
-                                            color = if (member.role == "creator" || member.isAdmin || member.role == "admin") Color(0xFF2AABEE) else Color.White.copy(alpha = 0.5f),
-                                            fontSize = 12.sp
-                                        )
+                                        com.example.ui.MemberPresence(member.userId, Color.White.copy(alpha = 0.65f), 12.sp)
                                     }
                                     val roleLabel = when {
                                         member.customTitle.isNotBlank() -> member.customTitle

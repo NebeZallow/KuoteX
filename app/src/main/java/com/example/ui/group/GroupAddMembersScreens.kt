@@ -346,11 +346,7 @@ fun GroupAddMembersScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = user.statusText,
-                                        color = AddMembersCaption,
-                                        fontSize = 13.sp
-                                    )
+            com.example.ui.MemberPresence(user.userId, AddMembersCaption, 13.sp)
                                 }
                                 Icon(
                                     imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,

@@ -145,7 +145,7 @@ internal fun VipChatPanel(
                 }
             }
             VipFeature.Translate -> {
-                Text("Для перевода последние 12 текстовых сообщений и новые сообщения этого чата передаются в Google Gemini, пока открыт чат. Участники видят оригинал.")
+                Text("Для перевода последние 12 текстовых сообщений и новые сообщения этого чата передаются в ${GeminiApi.destination}, пока открыт чат. Участники видят оригинал.")
                 listOf("Русский", "English", "Español", "Deutsch", "Français").forEach { lang ->
                     VipChoice(lang, state.translations.language == lang) { state.translations.reset(lang); state.dismiss() }
                 }
@@ -156,10 +156,10 @@ internal fun VipChatPanel(
                 var result by remember { mutableStateOf("") }
                 OutlinedTextField(body, { body = it.take(4096); result = "" }, Modifier.fillMaxWidth(),
                     label = { Text("Черновик") }, enabled = !busy, maxLines = 6)
-                Text("При выборе стиля только этот текст отправится в Google Gemini.")
+                Text("При выборе стиля только этот текст отправится в ${GeminiApi.destination}.")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Кратко", "Деловой", "Дружелюбный", "Исправить ошибки").forEach { style ->
-                        AssistChip(onClick = { runAction("Не удалось обработать текст. Проверьте подключение к Firebase AI.") {
+                        AssistChip(onClick = { runAction("Не удалось обработать текст. Проверьте подключение и повторите попытку.") {
                             result = VipIntelligence.rewrite(body, style)
                         } }, label = { Text(style) }, enabled = !busy && body.isNotBlank())
                     }

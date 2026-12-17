@@ -46,6 +46,7 @@ class KuoteXApplication : Application(), ImageLoaderFactory {
         // 2. Lightweight FirebaseApp & container registration
         initFirebase()
         com.example.data.FirestoreClientProvider.init(this)
+        com.example.ui.PresenceManager.install()
         com.example.notifications.InAppNotificationManager.init(this)
         try {
             com.example.di.Injector.init(com.example.di.DefaultAppContainer(this))

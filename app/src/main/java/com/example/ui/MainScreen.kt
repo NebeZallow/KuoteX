@@ -12,7 +12,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -424,12 +424,14 @@ fun MainAppNavigation(
                 val mainNavController = rememberNavController()
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 androidx.compose.runtime.DisposableEffect(mainNavController) {
-                    val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, _, _ ->
+                    val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, destination, args ->
+                            viewModel.setActiveChat(if (destination.route == AppDestinations.CHAT) args?.getString("chatId") else null)
                         focusManager.clearFocus()
                     }
                     mainNavController.addOnDestinationChangedListener(listener)
                     onDispose {
                         mainNavController.removeOnDestinationChangedListener(listener)
+                            viewModel.setActiveChat(null)
                     }
                 }
                 val currentBackStackEntry by mainNavController.currentBackStackEntryAsState()
@@ -570,7 +572,7 @@ fun MainAppNavigation(
                 LaunchedEffect(pendingOpenChatId) {
                     pendingOpenChatId?.let { chatId ->
                         viewModel.setPendingOpenChatId(null)
-                        mainNavController.navigate("chat/$chatId")
+                        mainNavController.navigateSafe("chat/$chatId")
                     }
                 }
 
@@ -773,7 +775,7 @@ fun MainAppNavigation(
                 // Telegram-style Floating Bubble Notification Overlay
                 com.example.ui.components.TelegramBubbleNotificationOverlay(
                     onNavigateToChat = { chatId ->
-                        mainNavController.navigate("chat/$chatId")
+                        mainNavController.navigateSafe("chat/$chatId")
                     }
                 )
 
@@ -1094,11 +1096,9 @@ fun ChatListScreen(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
-    val tabListStates = remember { mutableStateMapOf<Int, LazyListState>() }
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val typingChats by viewModel.typingChats.collectAsState()
-    val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
     val customFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
     val chatTagsEnabled by viewModel.chatTagsEnabled.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
@@ -1108,7 +1108,7 @@ fun ChatListScreen(
     val activeAccount = LocalActiveAccount.current
     val currentUserId = activeAccount?.id ?: "1"
 
-    val tabSearchQueries = remember { mutableStateMapOf<Int, String>() }
+    var tabSearchQueries by rememberSaveable(currentUserId) { mutableStateOf(mapOf<String, String>()) }
 
     val tabs: List<ChatTabItem> = remember(customFolders) {
         listOf(
@@ -1123,9 +1123,9 @@ fun ChatListScreen(
     val vipPrefs = com.example.ui.vip.rememberVipPreferences()
     val firstTab = vipPrefs?.get("tab", "all") ?: "all"
     val pagerState = rememberPagerState(initialPage = tabs.indexOfFirst { it.key == firstTab }.coerceAtLeast(0)) { tabs.size }
-    LaunchedEffect(firstTab, currentUserId) {
-        val index = tabs.indexOfFirst { it.key == firstTab }
-        if (index >= 0 && firstTab != "all") pagerState.scrollToPage(index)
+    // Persist scroll positions by folder identity, even when tabs are reordered.
+    val tabListStates = tabs.map { tab ->
+        key(tab.key) { androidx.compose.foundation.lazy.rememberLazyListState() }
     }
     if (vipPrefs != null && vipPrefs.enabled("archive")) {
         LaunchedEffect(chats, currentUserId) {
@@ -1150,7 +1150,7 @@ fun ChatListScreen(
 
     val safeTabIndex = pagerState.currentPage.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
     val currentTab = tabs.getOrElse(safeTabIndex) { ChatTabItem.All }
-    val currentQuery = tabSearchQueries[safeTabIndex] ?: ""
+    val currentQuery = tabSearchQueries[currentTab.key] ?: ""
 
     val density = LocalDensity.current
     val storiesHeightDp = 104.dp
@@ -1214,7 +1214,6 @@ fun ChatListScreen(
     // Automatic opening of stories and streams panel when reaching top edge of chat list
     val currentListState = tabListStates[safeTabIndex]
     LaunchedEffect(currentListState) {
-        if (currentListState == null) return@LaunchedEffect
         var prevIndex = currentListState.firstVisibleItemIndex
         var prevOffset = currentListState.firstVisibleItemScrollOffset
 
@@ -1243,7 +1242,7 @@ fun ChatListScreen(
 
     // Telegram "Pull-to-Reveal" Stories Panel Mechanics with sequential unfolding:
     // Updates headerOffsetPxState synchronously without launching per-frame coroutines.
-    val nestedScrollConnection = remember(maxHeaderHeightPx, storiesHeightPx, safeTabIndex) {
+    val nestedScrollConnection = remember(maxHeaderHeightPx, storiesHeightPx, safeTabIndex, tabListStates) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 val delta = available.y
@@ -1265,7 +1264,7 @@ fun ChatListScreen(
                 // 2. If chat list is scrolled past top items, collapse search bar
                 if (delta < 0f && currentOffset > -maxHeaderHeightPx && currentOffset <= -storiesHeightPx) {
                     val currentList = tabListStates[safeTabIndex]
-                    val isScrolledPastTop = (currentList?.firstVisibleItemIndex ?: 0) > 0
+                    val isScrolledPastTop = currentList.firstVisibleItemIndex > 0
                     if (isScrolledPastTop) {
                         val newOffset = (currentOffset + delta).coerceIn(-maxHeaderHeightPx, -storiesHeightPx)
                         val consumedY = newOffset - currentOffset
@@ -1286,8 +1285,8 @@ fun ChatListScreen(
                 }
 
                 val currentList = tabListStates[safeTabIndex]
-                val isAtVeryTop = (currentList?.firstVisibleItemIndex ?: 0) == 0 &&
-                        (currentList?.firstVisibleItemScrollOffset ?: 0) == 0
+                val isAtVeryTop = currentList.firstVisibleItemIndex == 0 &&
+                        currentList.firstVisibleItemScrollOffset == 0
 
                 // 1. If search bar is collapsed, reveal search bar first
                 if (delta > 0f && currentOffset < -storiesHeightPx) {
@@ -1313,8 +1312,8 @@ fun ChatListScreen(
             override suspend fun onPreFling(available: Velocity): Velocity {
                 val currentOffset = headerOffsetPxState.floatValue
                 val currentList = tabListStates[safeTabIndex]
-                val isAtVeryTop = (currentList?.firstVisibleItemIndex ?: 0) == 0 &&
-                        (currentList?.firstVisibleItemScrollOffset ?: 0) == 0
+                val isAtVeryTop = currentList.firstVisibleItemIndex == 0 &&
+                        currentList.firstVisibleItemScrollOffset == 0
 
                 if (currentOffset > -storiesHeightPx && currentOffset < 0f) {
                     if (available.y < -120f) {
@@ -1339,8 +1338,8 @@ fun ChatListScreen(
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (available.y > 100f) {
                     val currentList = tabListStates[safeTabIndex]
-                    val isAtVeryTop = (currentList?.firstVisibleItemIndex ?: 0) == 0 &&
-                            (currentList?.firstVisibleItemScrollOffset ?: 0) == 0
+                    val isAtVeryTop = currentList.firstVisibleItemIndex == 0 &&
+                            currentList.firstVisibleItemScrollOffset == 0
                     if (isAtVeryTop && headerOffsetPxState.floatValue < 0f) {
                         animateHeaderTo(0f) { onStoryExpandedChange(true) }
                     }
@@ -1370,7 +1369,7 @@ fun ChatListScreen(
     LaunchedEffect(requestSearchFocus) {
         if (requestSearchFocus) {
             coroutineScope.launch {
-                tabListStates[safeTabIndex]?.animateScrollToItem(0)
+                tabListStates[safeTabIndex].animateScrollToItem(0)
                 animateHeaderTo(-storiesHeightPx)
                 kotlinx.coroutines.delay(100)
                 try {
@@ -1526,7 +1525,7 @@ fun ChatListScreen(
                             onClick = {
                                 onSearchCollapsedChange(false)
                                 coroutineScope.launch {
-                                    tabListStates[safeTabIndex]?.animateScrollToItem(0)
+                                    tabListStates[safeTabIndex].animateScrollToItem(0)
                                     animateHeaderTo(-storiesHeightPx)
                                     kotlinx.coroutines.delay(100)
                                     try {
@@ -1711,7 +1710,7 @@ fun ChatListScreen(
                 ) {
                 OutlinedTextField(
                     value = currentQuery,
-                    onValueChange = { tabSearchQueries[safeTabIndex] = it },
+                    onValueChange = { tabSearchQueries = tabSearchQueries + (currentTab.key to it) },
                     placeholder = { 
                         Text(
                             text = searchPlaceholder, 
@@ -1725,7 +1724,7 @@ fun ChatListScreen(
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
                         if (currentQuery.isNotEmpty()) {
-                            IconButton(onClick = { tabSearchQueries[safeTabIndex] = "" }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { tabSearchQueries = tabSearchQueries - currentTab.key }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Filled.Close, contentDescription = "Очистить поиск", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -1942,12 +1941,13 @@ fun ChatListScreen(
 
         HorizontalPager(
             state = pagerState,
+            key = { tabs[it].key },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) { page ->
             val pageTab = tabs.getOrElse(page) { ChatTabItem.All }
-            val pageQuery = tabSearchQueries[page] ?: ""
+            val pageQuery = tabSearchQueries[pageTab.key] ?: ""
 
             val pageFilteredChats = remember(chats, pageTab, pageQuery) {
                 chats.filter { chat ->
@@ -1995,9 +1995,7 @@ fun ChatListScreen(
                 )
             }
 
-            val pageListState = remember(page) {
-                tabListStates.getOrPut(page) { LazyListState() }
-            }
+            val pageListState = tabListStates[page]
 
             val archivedCount = remember(chats) { chats.count { it.isArchived && !it.isBlocked } }
 
@@ -2121,7 +2119,6 @@ fun ChatListScreen(
                             isTyping = typingChats.contains(chat.id),
                             draftText = drafts[chat.id],
                             viewModel = viewModel,
-                            presence = userPresences[chat.id],
                             folderTags = chatFolderTags,
                             onClick = { 
                                 focusManager.clearFocus()
@@ -2637,7 +2634,6 @@ fun SwipeableChatListItem(
     isTyping: Boolean = false, 
     draftText: String? = null,
     viewModel: AppViewModel, 
-    presence: com.example.ui.UserPresence? = null, 
     folderTags: List<FolderTagInfo> = emptyList(),
     onClick: () -> Unit, 
     onAvatarClick: () -> Unit = {},
@@ -2716,7 +2712,6 @@ fun SwipeableChatListItem(
                 chat = chat, 
                 isTyping = isTyping, 
                 draftText = draftText,
-                presence = presence,
                 folderTags = folderTags,
                 onClick = onClick, 
                 onAvatarClick = onAvatarClick,
@@ -2732,7 +2727,6 @@ fun ChatListItem(
     chat: Chat, 
     isTyping: Boolean = false, 
     draftText: String? = null,
-    presence: com.example.ui.UserPresence? = null,
     folderTags: List<FolderTagInfo> = emptyList(),
     onClick: () -> Unit, 
     onAvatarClick: () -> Unit = {},
@@ -2746,32 +2740,9 @@ fun ChatListItem(
         chat.isBot -> "Бот"
         else -> "Личный чат"
     }
-    val presenceStrings = remember(chat.isGroup, chat.isChannel, chat.isBot, presence) {
-        if (chat.isGroup || chat.isChannel || chat.isBot) {
-            null to null
-        } else if (presence?.isOnline == true) {
-            "В сети" to "Online"
-        } else if (presence != null && presence.lastSeen > 0) {
-            val diff = (System.currentTimeMillis() - presence.lastSeen).coerceAtLeast(0L)
-            val ruStr = when {
-                diff < 60_000 -> "только что"
-                diff < 3600_000 -> "${diff / 60_000} мин. назад"
-                diff < 86400_000 -> "${diff / 3600_000} ч. назад"
-                else -> "${diff / 86400_000} дн. назад"
-            }
-            val enStr = when {
-                diff < 60_000 -> "just now"
-                diff < 3600_000 -> "${diff / 60_000}m ago"
-                diff < 86400_000 -> "${diff / 3600_000}h ago"
-                else -> "${diff / 86400_000}d ago"
-            }
-            "был(а) $ruStr" to "Last active $enStr"
-        } else {
-            null to null
-        }
-    }
-    val presenceLabel = presenceStrings.first
-    val presenceDisplayLabel = presenceStrings.second
+    val presence = if (chat.isGroup || chat.isChannel || chat.isBot || chat.isBlocked) null
+        else rememberPresence(chat.id)
+    val presenceLabel = presence?.label
 
     val messageStatusLabel = when {
         isTyping -> "Печатает..."
@@ -2950,11 +2921,12 @@ fun ChatListItem(
                     }
                 }
             }
-            if (presenceDisplayLabel != null) {
-                Text(
-                    text = presenceDisplayLabel,
+            if (presence != null && !isTyping) {
+                PresenceLabel(
+                    text = presence.label,
+                    online = presence.online,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (presence?.isOnline == true) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )
             }
             if (isTyping) {
@@ -4129,7 +4101,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
     val showContactError: (String) -> Unit = { message ->
         android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
     }
-    val openChat: (String) -> Unit = { id -> navController.navigate("chat/$id") }
+    val openChat: (String) -> Unit = { id -> navController.navigateSafe("chat/$id") }
     val openContact: (Contact) -> Unit = { contact ->
         if (contact.isRegistered) viewModel.openChatByUid(contact.id, showContactError, openChat)
         else showContactError("Это контакт телефона. Найдите его профиль KuoteX по имени или @username.")
@@ -5017,7 +4989,6 @@ fun AdminPanelStarsButton(
 fun ArchivedChatsScreen(viewModel: AppViewModel, navController: NavController) {
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val typingChats by viewModel.typingChats.collectAsState()
-    val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
     val archivedChats = chats.filter { it.isArchived && !it.isBlocked }
 
     var showMenu by remember { mutableStateOf(false) }
@@ -5091,8 +5062,7 @@ fun ArchivedChatsScreen(viewModel: AppViewModel, navController: NavController) {
                     chat = chat, 
                     isTyping = typingChats.contains(chat.id),
                     viewModel = viewModel,
-                    presence = userPresences[chat.id],
-                    onClick = { navController.navigate("chat/${chat.id}") },
+                    onClick = { navController.navigateSafe("chat/${chat.id}") },
                     onAvatarClick = { navController.navigate("profile/${chat.id}") }
                 )
             }

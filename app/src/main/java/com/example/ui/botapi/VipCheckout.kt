@@ -64,7 +64,7 @@ internal object PaymentApi {
         val token = user.getIdToken(false).await().token ?: throw VipFailure("AUTH_REQUIRED")
         val project = FirebaseApp.getInstance().options.projectId ?: throw VipFailure("NOT_CONFIGURED")
         val request = Request.Builder()
-            .url("https://europe-west1-$project.cloudfunctions.net/vip/$action")
+            .url(com.example.data.apiBaseUrl(project) + "/vip/$action")
             .header("Authorization", "Bearer $token")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(request).execute().use { response ->

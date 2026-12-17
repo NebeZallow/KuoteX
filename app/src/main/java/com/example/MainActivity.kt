@@ -281,13 +281,6 @@ class MainActivity : ComponentActivity() {
                     cacheCleanupRequest
                 )
 
-                if (com.google.firebase.FirebaseApp.getApps(appCtx).isNotEmpty()) {
-                    com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { uid ->
-                            com.example.ui.PresenceManager.updatePresence(appCtx, uid, true)
-                        }
-                }
             } catch (e: Exception) {
                 Log.w("MainActivity", "Async DB/WorkManager init notice: ${e.message}")
             }

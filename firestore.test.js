@@ -320,6 +320,44 @@ test("Directory: a live search reflects registration and atomic username changes
   }
 });
 
+test("Presence listener receives foreground and background transactions until the owner hides status", async () => {
+  const { serverTimestamp } = require("firebase/firestore");
+  const owner = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const viewer = testEnv.authenticatedContext(BOB_UID).firestore();
+  const path = "users/" + ALICE_UID + "/presence/status";
+  const doc = owner.doc(path);
+  const changes = new EventEmitter();
+  const publish = online => owner.runTransaction(async tx => {
+    const prior = await tx.get(doc);
+    if (!online) assert.equal(prior.get("isOnline"), true);
+    tx.set(doc, { isOnline: online, lastActive: Date.now(), updatedAt: serverTimestamp() });
+  });
+  const stop = viewer.doc(path).onSnapshot({ includeMetadataChanges: true }, snapshot => {
+    if (snapshot.exists && !snapshot.metadata.fromCache) {
+      changes.emit(snapshot.get("isOnline") ? "online" : "offline", snapshot);
+    }
+  }, err => changes.emit("hidden", err.code));
+  const wait = event => once(changes, event, { signal: AbortSignal.timeout(45000) });
+  try {
+    const online = wait("online");
+    await publish(true);
+    const [first] = await online;
+    assert.ok(first.get("updatedAt").toMillis() > 0);
+    const offline = wait("offline");
+    await publish(false);
+    const [last] = await offline;
+    assert.ok(last.get("updatedAt").toMillis() >= first.get("updatedAt").toMillis());
+    const denied = wait("hidden");
+    await owner.doc("users/" + ALICE_UID + "/audiences/presence").set({
+      open: false, allow: [], deny: [], allowVip: false, denyVip: false, hideRead: true
+    });
+    await publish(true);
+    assert.deepEqual(await denied, ["permission-denied"]);
+  } finally {
+    stop();
+  }
+});
+
 test("Presence subcollection: owner write, peer get, list denial, and future timestamp rejection", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
@@ -330,7 +368,7 @@ test("Presence subcollection: owner write, peer get, list denial, and future tim
     .collection("presence")
     .doc("status");
 
-  // Mirrors PresenceWorker statusMap
+  // Mirrors the presence document written by PresenceManager
   await assertSucceeds(
     alicePresenceRef.set({
       isOnline: true,

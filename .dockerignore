@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!functions/
+functions/**
+!functions/package.json
+!functions/package-lock.json
+!functions/railway.js
+!functions/gemini.js
+!functions/delivery.js
+!functions/phone-change.js
+!functions/phone-handler.js
+!functions/vip.js
+!functions/vip-providers.js
+!functions/catalog/
+functions/catalog/**
+!functions/catalog/stars.json

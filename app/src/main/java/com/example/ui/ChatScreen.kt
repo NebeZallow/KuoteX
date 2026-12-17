@@ -64,6 +64,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -196,13 +197,17 @@ fun ChatScreen(
         )
     )
     
-        val loadedMessages by remember(viewModel, chatId) { viewModel.getPagedMessages(chatId) }
-            .collectAsStateWithLifecycle(initialValue = emptyList())
-        val totalMessageCount by remember(viewModel, chatId) { viewModel.getMessageCountForChat(chatId) }
-            .collectAsStateWithLifecycle(initialValue = 0)
-        val isLoadingMoreMap by viewModel.isLoadingMoreMessages.collectAsStateWithLifecycle()
-        val isLoadingMore = isLoadingMoreMap[chatId] == true
-        val hasMoreMessages = totalMessageCount > loadedMessages.size
+    val timeline = androidx.lifecycle.viewmodel.compose.viewModel<ChatTimelineState>(key = "history:$chatId") {
+        ChatTimelineState(viewModel.getPagedMessages(chatId))
+    }
+    val snapshot by timeline.messages.collectAsStateWithLifecycle()
+    val loadedMessages = snapshot.orEmpty()
+    val historyReady = snapshot != null
+    val totalMessageCount by remember(viewModel, chatId) { viewModel.getMessageCountForChat(chatId) }
+        .collectAsStateWithLifecycle(initialValue = 0)
+    val isLoadingMoreMap by viewModel.isLoadingMoreMessages.collectAsStateWithLifecycle()
+    val isLoadingMore = isLoadingMoreMap[chatId] == true
+    val hasMoreMessages = totalMessageCount > loadedMessages.size
     val vipPrefs = rememberVipPreferences()
     val chatOwner = LocalActiveAccount.current?.id
     val vipChat = remember(chatId, chatOwner, vipPrefs) { VipChatState(chatId) }
@@ -240,7 +245,8 @@ fun ChatScreen(
     val privateProtection = protection["value"] == 1L || vipPrefs?.enabled("protect.$chatId") == true
     val vipRestricted = chat.isSecret || privateProtection
     
-    var inputText by remember { mutableStateOf("") }
+    var inputText by remember(chatId) { mutableStateOf("") }
+    var draftReady by remember(chatId) { mutableStateOf(false) }
     var inlineBotResults by remember { mutableStateOf<List<Pair<com.example.ui.botapi.CustomBot, BotInlineResult>>>(emptyList()) }
     var inlineBotResultSource by remember { mutableStateOf<String?>(null) }
     var inlineBotQuery by remember { mutableStateOf("") }
@@ -340,6 +346,7 @@ fun ChatScreen(
         if (!savedDraft.isNullOrBlank() && inputText.isEmpty()) {
             inputText = savedDraft
         }
+        draftReady = true
     }
 
     var typingSent by remember(chatId) { mutableStateOf(false) }
@@ -363,21 +370,20 @@ fun ChatScreen(
         }
     }
     DisposableEffect(chatId) {
-        viewModel.setActiveChat(chatId)
         onDispose {
             if (typingSent) viewModel.setTyping(chatId, false)
-            viewModel.setActiveChat(null)
             // Persist unsent draft locally in Room when navigating away
             if (currentInputText.isNotBlank()) {
                 viewModel.saveDraft(chatId, currentInputText)
-            } else {
+            } else if (draftReady) {
                 viewModel.clearDraft(chatId)
             }
         }
     }
 
     // Auto-save draft changes to Room database with debouncing
-    androidx.compose.runtime.LaunchedEffect(inputText) {
+    LaunchedEffect(chatId, inputText, draftReady) {
+        if (!draftReady) return@LaunchedEffect
         if (inputText.isNotBlank()) {
             kotlinx.coroutines.delay(350L)
             viewModel.saveDraft(chatId, inputText)
@@ -437,8 +443,8 @@ fun ChatScreen(
     val forwardDraftMap by viewModel.forwardDrafts.collectAsStateWithLifecycle()
     val currentForwardDraft = forwardDraftMap[chatId]
     var showForwardDraftOptions by remember { mutableStateOf(false) }
-    var isSearchMode by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var isSearchMode by rememberSaveable(chatId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(chatId) { mutableStateOf("") }
     var searchSender by remember { mutableStateOf("") }
     var searchMediaOnly by remember { mutableStateOf(false) }
     var showSearchFilters by remember { mutableStateOf(false) }
@@ -474,7 +480,7 @@ fun ChatScreen(
     var showReactionDialogFor by remember { mutableStateOf<String?>(null) }
     var messageToReport by remember { mutableStateOf<Message?>(null) }
     
-    var inputMode by remember { mutableStateOf(com.example.ui.components.ChatInputMode.VOICE) }
+    var inputMode by rememberSaveable(chatId) { mutableStateOf(com.example.ui.components.ChatInputMode.VOICE) }
     var isVoiceRecording by remember { mutableStateOf(false) }
     val voiceRecorder = rememberVoiceRecorder(chatId) { isVoiceRecording = false }
     var isVideoRecording by remember { mutableStateOf(false) }
@@ -555,12 +561,8 @@ fun ChatScreen(
     var showSoundPicker by remember { mutableStateOf(false) }
     
     
-    val userPresences by viewModel.userPresences.collectAsStateWithLifecycle()
-    val presence = if (peerId != null) {
-        key(chatOwner, peerId) {
-            remember(peerId) { PresenceManager.observePresence(peerId) }.collectAsStateWithLifecycle(initialValue = null).value
-        }
-    } else userPresences[chatId]
+    val presence = if (chat.isGroup || chat.isChannel || chat.isBot || chat.isBlocked) null
+        else rememberPresence(chatId, chatOwner)
 
     val typingChats by viewModel.typingChats.collectAsState()
     val isTyping = typingChats.contains(chatId)
@@ -896,7 +898,10 @@ fun ChatScreen(
             isNavigatingBack = true
             focusManager.clearFocus()
             keyboardController?.hide()
-            navController.popBackStackSafe()
+            if (!navController.popBackStackSafe()) {
+                isNavigatingBack = false
+                coroutineScope.launch { edgeSwipeOffset.animateTo(0f) }
+            }
         }
     }
 
@@ -1060,9 +1065,6 @@ fun ChatScreen(
                         else -> "$subCount участников"
                     }
 
-                    val isOnline = presence?.isOnline == true
-                    val lastSeen = presence?.lastSeen ?: 0L
-
                     val statusText = if (chatId == "saved_messages") {
                         "сохранённые сообщения"
                     } else if (chat.isBot) {
@@ -1076,17 +1078,7 @@ fun ChatScreen(
                             memberCount = subCount
                         )
                     } else {
-                        when {
-                            isTyping -> "печатает..."
-                            isOnline -> "в сети"
-                            lastSeen > 0 -> {
-                                val diff = System.currentTimeMillis() - lastSeen
-                                if (diff < 60_000) "был(а) только что"
-                                else if (diff < 3600_000) "был(а) ${diff / 60_000} мин. назад"
-                                else "был(а) ${diff / 3600_000} ч. назад"
-                            }
-                            else -> "был(а) недавно"
-                        }
+                        if (isTyping) "печатает..." else presence?.label.orEmpty()
                     }
 
                     Row(
@@ -1213,16 +1205,13 @@ fun ChatScreen(
                                 }
                             }
                         
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = statusText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isTyping) MaterialTheme.colorScheme.primary else if (isOnline && !chat.isBot && !chat.isChannel && !chat.isGroup) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                                )
-                            }
+                            PresenceLabel(
+                                text = statusText,
+                                online = !isTyping && presence?.online == true,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isTyping) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
                         }
                     }
                 },
@@ -1594,14 +1583,11 @@ fun ChatScreen(
                     }
                 } else {
                 val isBotAwaitingStart = (chat.isBot || chatId.equals("botfather", ignoreCase = true)) &&
-                    filteredMessages.isEmpty() && !isSearchMode
+                    historyReady && filteredMessages.isEmpty() && !isSearchMode
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (!showMediaPanel) Modifier.navigationBarsPadding().imePadding()
-                            else Modifier
-                        )
+                        .navigationBarsPadding().imePadding()
                 ) {
                     if (isBotAwaitingStart) {
                         Box(
@@ -4195,16 +4181,17 @@ fun ChatScreen(
 
             val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
             val prevMessageCount = remember { mutableIntStateOf(0) }
+            var positioned by rememberSaveable(chatId) { mutableStateOf(false) }
             
             // Smart scroll handling for initial load, new messages, and prepending paginated history
             LaunchedEffect(messages.size, timelineEntries.size) {
                 if (timelineEntries.isNotEmpty()) {
                     val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
                     val bottomIndex = (timelineEntries.size - 1 + headerOffset).coerceAtLeast(0)
-                    if (prevMessageCount.intValue == 0) {
-                        // Initial load -> scroll to bottom
+                    if (!positioned) {
                         listState.scrollToItem(bottomIndex)
-                    } else if (messages.size > prevMessageCount.intValue) {
+                        positioned = true
+                    } else if (prevMessageCount.intValue > 0 && messages.size > prevMessageCount.intValue) {
                         val addedCount = messages.size - prevMessageCount.intValue
                         if (!listState.canScrollForward) {
                             // User is at the bottom and received a new message -> smooth scroll to bottom
@@ -4219,7 +4206,8 @@ fun ChatScreen(
             }
 
             // Automatic infinite scroll load when scrolling near the top of history
-            LaunchedEffect(listState, hasMoreMessages, isLoadingMore, isSearchMode) {
+            LaunchedEffect(listState, hasMoreMessages, isLoadingMore, isSearchMode, positioned, historyReady) {
+                if (!positioned || !historyReady) return@LaunchedEffect
                 snapshotFlow { listState.firstVisibleItemIndex }
                     .collect { index ->
                         if (index <= 1 && hasMoreMessages && !isLoadingMore && !isSearchMode && messages.isNotEmpty()) {
@@ -4229,7 +4217,7 @@ fun ChatScreen(
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if ((chat.isBot || chatId.equals("botfather", ignoreCase = true)) && filteredMessages.isEmpty() && !isSearchMode) {
+                if ((chat.isBot || chatId.equals("botfather", ignoreCase = true)) && historyReady && filteredMessages.isEmpty() && !isSearchMode) {
                     val isBotFatherChat = chatId.equals("botfather", ignoreCase = true)
                     val description = if (isBotFatherChat) {
                         "BotFather — единый официальный бот для создания и управления ботами, Mini Apps и играми в KuoteX."

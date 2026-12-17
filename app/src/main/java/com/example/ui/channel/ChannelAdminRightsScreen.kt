@@ -347,11 +347,11 @@ fun ChannelAdminRightsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = if (isTargetExistingAdmin) "был(а) недавно" else "новый администратор",
-                                color = TelegramAdminCaptionColor,
-                                fontSize = 13.sp
-                            )
+                            if (isTargetExistingAdmin) {
+                                com.example.ui.MemberPresence(targetUserId, TelegramAdminCaptionColor, 13.sp)
+                            } else {
+                                Text("новый администратор", color = TelegramAdminCaptionColor, fontSize = 13.sp)
+                            }
                         }
                     }
                 }

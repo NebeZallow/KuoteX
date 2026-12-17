@@ -99,7 +99,6 @@ data class InvitableUser(
     val displayName: String,
     val username: String = "",
     val avatarUrl: String? = null,
-    val statusText: String = "был(а) недавно",
     val isContact: Boolean = false
 )
 

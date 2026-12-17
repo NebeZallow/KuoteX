@@ -2065,8 +2065,8 @@ fun ChannelSubscribersScreen(
                             contactOrAdminMembers.forEachIndexed { idx, m ->
                                 SubscriberMemberRow(
                                     member = m,
-                                    subtitle = if (m.role == "creator" || m.role == "admin") "в сети" else "был(а) недавно",
-                                    subtitleColor = if (m.role == "creator" || m.role == "admin") TelegramAdminPurple else TelegramAdminCaptionColor,
+                                    subtitle = null,
+                                    subtitleColor = TelegramAdminCaptionColor,
                                     showMenu = m.role != "creator",
                                     canPromoteToAdmin = canManageAdmins,
                                     onPromote = {
@@ -2184,7 +2184,7 @@ private fun SectionLabel(text: String) {
 @Composable
 private fun SubscriberMemberRow(
     member: GroupMember,
-    subtitle: String,
+    subtitle: String?,
     subtitleColor: Color,
     showMenu: Boolean,
     isBot: Boolean = false,
@@ -2224,13 +2224,11 @@ private fun SubscriberMemberRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = subtitle,
-                color = subtitleColor,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (subtitle == null) {
+                com.example.ui.MemberPresence(member.userId, subtitleColor, 13.sp)
+            } else {
+                Text(subtitle, color = subtitleColor, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
 
         if (showMenu) {

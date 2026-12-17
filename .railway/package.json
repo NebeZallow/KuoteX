@@ -1,0 +1,8 @@
+{
+  "name": "kuotex-railway-config",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "railway": "3.23.1"
+  }
+}

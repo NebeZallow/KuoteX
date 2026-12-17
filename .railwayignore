@@ -1,0 +1,19 @@
+# Only the API belongs in CLI uploads.
+**
+!Dockerfile
+!.dockerignore
+!railway.toml
+!functions/
+functions/**
+!functions/package.json
+!functions/package-lock.json
+!functions/railway.js
+!functions/gemini.js
+!functions/phone-handler.js
+!functions/phone-change.js
+!functions/delivery.js
+!functions/vip.js
+!functions/vip-providers.js
+!functions/catalog/
+functions/catalog/**
+!functions/catalog/stars.json

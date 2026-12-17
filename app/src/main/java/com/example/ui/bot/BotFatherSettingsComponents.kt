@@ -589,11 +589,7 @@ fun BfAllowedUsersBottomSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "был(а) недавно",
-                                    color = BfPalette.TextSecondary,
-                                    fontSize = 12.5.sp
-                                )
+                                com.example.ui.MemberPresence(contact.id, BfPalette.TextSecondary, 12.5.sp)
                             }
                             BfCircularCheckmark(checked = isSelected)
                         }

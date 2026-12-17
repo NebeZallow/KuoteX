@@ -94,7 +94,8 @@ fun UserRatingLevelStatusRow(
     statusColor: Color = Color.White.copy(alpha = 0.78f),
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    testTag: String = "profile_rating_badge"
+    testTag: String = "profile_rating_badge",
+    isOnline: Boolean = false
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -115,13 +116,12 @@ fun UserRatingLevelStatusRow(
             isSolid = isSolidShield
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text(
+        com.example.ui.PresenceLabel(
             text = statusText,
+            online = isOnline,
+            style = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
             color = statusColor,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            onPhoto = true
         )
     }
 }

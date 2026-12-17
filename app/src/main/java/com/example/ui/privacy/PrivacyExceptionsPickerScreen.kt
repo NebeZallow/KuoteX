@@ -42,7 +42,7 @@ import com.example.ui.LocalActiveAccount
 private data class ExceptionCandidate(
     val id: String,
     val name: String,
-    val subtitle: String,
+    val subtitle: String?,
     val avatarUrl: String?,
     val isGroup: Boolean,
     val avatarColor: Color
@@ -97,7 +97,7 @@ fun PrivacyExceptionsPickerScreen(
                 chat.isGroup -> "Частная группа"
                 chat.isChannel -> "Канал"
                 chat.isBot -> "бот"
-                else -> "был(а) недавно"
+                else -> null
             }
             byId[chat.id] = ExceptionCandidate(
                 id = chat.id,
@@ -113,7 +113,7 @@ fun PrivacyExceptionsPickerScreen(
                 byId[contact.id] = ExceptionCandidate(
                     id = contact.id,
                     name = contact.name.ifBlank { contact.phoneNumber ?: contact.id },
-                    subtitle = "был(а) недавно",
+                    subtitle = null,
                     avatarUrl = null,
                     isGroup = false,
                     avatarColor = AvatarPalette[(idx + 2) % AvatarPalette.size]
@@ -543,13 +543,12 @@ private fun CandidateExceptionRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = candidate.subtitle,
-                color = PrivacyColors.TextSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (candidate.subtitle == null) {
+                com.example.ui.MemberPresence(candidate.id, PrivacyColors.TextSecondary, 13.sp)
+            } else {
+                Text(candidate.subtitle, color = PrivacyColors.TextSecondary, fontSize = 13.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
