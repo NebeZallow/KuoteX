@@ -21,6 +21,7 @@ app/google-services.json.enc
 .env
 /.env.gemini
 /.env.railway
+*-firebase-adminsdk-*.json
 /.railway/node_modules/
 /functions/node_modules/
 /functions/.env*
