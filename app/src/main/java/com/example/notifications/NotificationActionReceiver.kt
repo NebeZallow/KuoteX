@@ -42,6 +42,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                     }
 
+                    NotificationHelper.ACTION_ADD_CONTACT -> {
+                        val added = InAppNotificationManager.addContactFromNotification(
+                            chatId, intent.getStringExtra(NotificationHelper.EXTRA_SENDER_ID).orEmpty(),
+                            intent.getStringExtra(NotificationHelper.EXTRA_SENDER_NAME).orEmpty()
+                        )
+                        if (added && notificationId != -1) NotificationHelper.cancelNotification(appContext, notificationId)
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(appContext, if (added) "Контакт добавлен"
+                                else "Откройте профиль собеседника, чтобы проверить контакт",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
                     NotificationHelper.ACTION_MARK_AS_READ -> {
                         InAppNotificationManager.handleMarkAsRead(appContext, chatId)
                         if (notificationId != -1) {

@@ -215,7 +215,15 @@ fun ProfileScreen(
     var showRatingSheet by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     val isMuted = chat.isMuted
-    var isContactAdded by remember { mutableStateOf(false) }
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+    val isContactAdded = contacts.any { it.isRegistered && it.id == userId }
+    val canManageContact = !isMe && !chat.isBot && !chat.isGroup && !chat.isChannel &&
+        userId != "saved_messages" && (profile != null || (chatId.startsWith("direct_") && userId != chatId))
+    fun toggleContact() {
+        viewModel.setPeerContact(userId, profile?.displayName ?: chat.title, !isContactAdded) { result ->
+            android.widget.Toast.makeText(context, result, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Tab state (0: Подарки, 1: Медиа, 2: Ссылки)
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -435,11 +443,11 @@ fun ProfileScreen(
                                 leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, tint = Color.LightGray) },
                                 onClick = { showOptionsMenu = false }
                             )
-                            DropdownMenuItem(
+                        if (canManageContact) DropdownMenuItem(
                                 text = { Text(if (isContactAdded) "Удалить контакт" else "Добавить контакт", color = Color.White) },
                                 leadingIcon = { Icon(if (isContactAdded) Icons.Filled.PersonRemove else Icons.Filled.PersonAdd, contentDescription = null, tint = Color.LightGray) },
                                 onClick = {
-                                    isContactAdded = !isContactAdded
+                                toggleContact()
                                     showOptionsMenu = false
                                 }
                             )
@@ -649,14 +657,14 @@ fun ProfileScreen(
                 }
 
             // 3. "ДОБАВИТЬ В КОНТАКТЫ" Button
-            if (!isMe) {
+                    if (canManageContact) {
                 item {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable { isContactAdded = !isContactAdded },
+                                    .clickable { toggleContact() },
                         color = Color(0xFF1B1D23),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))

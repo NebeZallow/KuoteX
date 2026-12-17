@@ -237,4 +237,76 @@ class OfflineMessageCacheTest {
         assertEquals(0L, userPrefs.lastMessageCacheSyncTime.first())
         assertTrue(userPrefs.chatSyncTimestamps.first().isEmpty())
     }
+
+    private fun chatRepo() = FirestoreChatRepositoryImpl(
+        database.chatDao(), database.messageDao(), database.queuedMessageDao(), database.draftDao(),
+        firestoreProvider = { null }, userPreferencesRepository = userPrefs
+    )
+
+    @Test
+    fun contactIsUniquePerAccountAndOpensByUid() = runBlocking {
+        val owner = "alice_123"
+        val peer = "bob_456"
+        val chat = FirestoreChatRepositoryImpl.getDirectChatId(owner, peer)
+        repository.insertChat(Chat(chat, "Bob", lastMessage = "Hi"))
+        repeat(2) { repository.setPeerContact(owner, peer, "Bob", true) }
+        val saved = repository.allContacts.first()
+        assertEquals(com.example.ui.Contact(peer, "Bob", null, true), contactsForAccount(saved, owner).single())
+        assertTrue(contactsForAccount(saved, "alice").isEmpty())
+        assertTrue(repository.getChatById(chat)!!.isContact)
+        repository.setPeerContact(owner, peer, "Bob", false)
+        assertTrue(repository.allContacts.first().isEmpty())
+        assertFalse(repository.getChatById(chat)!!.isContact)
+        assertTrue(repository.getChatById(chat)!!.isActionMenuDismissed)
+    }
+
+    @Test
+    fun incomingDeletionSurvivesReopeningAndBackgroundSync() = runBlocking {
+        val chat = "direct_alice_bob"
+        val incoming = Message("remote", chat, "bob", "secret", timestamp = 44L, isDelivered = true)
+        val first = chatRepo()
+        first.cacheMessages(chat, listOf(incoming), 10)
+        first.deleteMessage(chat, incoming.id, forEveryone = false).getOrThrow()
+        val reopened = chatRepo()
+        reopened.cacheMessages(chat, listOf(incoming), 10)
+        assertNull(database.messageDao().getMessageById(incoming.id))
+        assertTrue(reopened.observeMessagesRealtime(chat).first().isEmpty())
+        userPrefs.saveOfflineMessageCacheEnabled(false)
+        assertTrue(chatRepo().observeMessagesRealtime(chat).first().isEmpty())
+    }
+
+    @Test
+    fun fullSnapshotRemovesOnlyStaleDeliveredMessagesAndCanCancelQueuedSend() = runBlocking {
+        val chat = "direct_alice_bob"
+        val fs = chatRepo()
+        val delivered = Message("old", chat, "alice", "old", timestamp = 1L, isDelivered = true)
+        fs.cacheMessages(chat, listOf(delivered, delivered.copy(id = "keep", timestamp = 2L)), 10)
+        val pending = fs.sendMessage(chat, "alice", "bob", "pending").getOrThrow()
+        fs.reconcileDelivered(chat, setOf("keep"))
+        assertEquals(listOf("keep", pending.id), fs.getLocalMessages(chat).first().map { it.id })
+        fs.deleteMessage(chat, pending.id).getOrThrow()
+        assertNull(database.queuedMessageDao().getQueuedMessageById(pending.id))
+        assertTrue(fs.deleteMessage(chat, "keep").isFailure)
+        assertEquals("keep", fs.getLocalMessages(chat).first().single().id)
+    }
+
+    @Test
+    fun localOnlyMediaNeverEntersRoomOrOfflineQueue() = runBlocking {
+        val chat = "direct_alice_bob"
+        val fs = chatRepo()
+        for (type in listOf("image", "file", "video", "gif", "audio", "voice")) {
+            val result = fs.sendMessage(chat, "alice", "bob", "", mediaType = type, mediaPath = "content://phone/pick")
+            assertTrue(result.isFailure)
+        }
+        assertTrue(fs.getLocalMessages(chat).first().isEmpty())
+        assertTrue(database.queuedMessageDao().getPendingQueueList().isEmpty())
+    }
+
+    @Test
+    fun firstNotificationIsRememberedSeparatelyForEachAccount() = runBlocking {
+        val id = "direct_alice_bob"
+        assertTrue(userPrefs.claimContactPrompt("alice", id))
+        assertFalse(userPrefs.claimContactPrompt("alice", id))
+        assertTrue(userPrefs.claimContactPrompt("bob", id))
+    }
 }

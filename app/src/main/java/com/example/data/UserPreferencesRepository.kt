@@ -12,6 +12,33 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "us
 
 class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
+    internal suspend fun claimContactPrompt(owner: String, chatId: String): Boolean {
+        val key = booleanPreferencesKey("contact_notice:${owner.length}:$owner:$chatId")
+        var first = false
+        dataStore.edit { prefs ->
+            if (prefs[key] != true) {
+                prefs[key] = true
+                first = true
+            }
+        }
+        return first
+    }
+
+    private fun hiddenKey(chatId: String, owner: String) =
+        stringSetPreferencesKey("hidden_messages:${owner.length}:$owner:$chatId")
+
+    internal fun hiddenMessages(chatId: String, owner: String): Flow<Map<String, Long>> =
+        dataStore.data.map { prefs ->
+            prefs[hiddenKey(chatId, owner)].orEmpty().associate {
+                it.substringAfter(':') to it.substringBefore(':').toLong()
+            }
+        }
+
+    internal suspend fun hideMessage(chatId: String, owner: String, id: String, timestamp: Long) {
+        val key = hiddenKey(chatId, owner)
+        dataStore.edit { it[key] = it[key].orEmpty() + "$timestamp:$id" }
+    }
+
     companion object {
         val APP_THEME = stringPreferencesKey("app_theme")
         val IS_DARK_THEME = booleanPreferencesKey("is_dark_theme")

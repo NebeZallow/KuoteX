@@ -261,11 +261,13 @@ fun resolveBestMediaUri(
     val rawPath = mediaPath?.trim().orEmpty()
 
     if (localUri.isNotBlank()) {
-        if (isExistingLocalFileUri(localUri, localExistsCheck) || localUri.startsWith("content://")) {
+        if (isExistingLocalFileUri(localUri, localExistsCheck)) {
             return localUri
         }
     }
 
+    if (rawPath.startsWith("https://") && !isSyntheticUnreachableStorageUrl(rawPath) &&
+        !docUri.startsWith("https://")) return rawPath
     if (docUri.isNotBlank() && !isSyntheticUnreachableStorageUrl(docUri)) {
         val isLocalOnlyUri = docUri.startsWith("file://") || docUri.startsWith("/")
         if (!isLocalOnlyUri || isExistingLocalFileUri(docUri, localExistsCheck)) {
@@ -295,7 +297,6 @@ fun extractMessageGroupId(message: Message): String? {
  */
 fun isImageMessage(message: Message): Boolean {
     if (message.mediaType.equals("sticker", ignoreCase = true) ||
-        message.mediaType.equals("gif", ignoreCase = true) ||
         message.mediaType.equals("video_note", ignoreCase = true) ||
         message.mediaType.equals("voice_note", ignoreCase = true) ||
         message.mediaType.equals("file", ignoreCase = true)
@@ -308,7 +309,7 @@ fun isImageMessage(message: Message): Boolean {
             val json = JSONObject(message.documentData)
             val docType = json.optString("type", "").lowercase()
             if (docType in setOf(
-                    "sticker", "gif", "voice_note", "video_note",
+                    "sticker", "voice_note", "video_note",
                     "telegram_location", "telegram_live_location",
                     "telegram_article", "telegram_poll",
                     "telegram_contact", "telegram_sound",
@@ -340,6 +341,7 @@ fun isImageMessage(message: Message): Boolean {
 
     if (message.mediaType.equals("image", ignoreCase = true) ||
         message.mediaType.equals("photo", ignoreCase = true) ||
+        message.mediaType.equals("gif", ignoreCase = true) ||
         message.mediaType.equals("video", ignoreCase = true)
     ) {
         return true

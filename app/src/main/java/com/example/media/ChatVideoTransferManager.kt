@@ -125,7 +125,6 @@ object ChatVideoTransferManager {
 
     private const val TAG = "ChatVideoTransferMgr"
     private const val MAX_THUMB_BASE64_CHARS = 2200
-    private const val UPLOAD_TIMEOUT_MS = 60_000L
     private const val DOWNLOAD_TIMEOUT_MS = 90_000L
     private const val VIDEO_CACHE_DIR = "video_cache"
 
@@ -343,45 +342,8 @@ object ChatVideoTransferManager {
         val sanitizedFileName = normalizedName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val storagePath = "chats/$chatId/videos/${uniquePrefix}_$sanitizedFileName"
 
-        var remoteDownloadUrl: String? = null
-        var uploadedToCloud = false
-
-        if (localFile != null && localFile.exists()) {
-            val totalBytes = localFile.length().coerceAtLeast(1L)
-            FirebaseStorageManager.setExternalUploadState(
-                UploadProgressState.Uploading(
-                    progress = 0.05f,
-                    bytesUploaded = 0L,
-                    totalBytes = totalBytes
-                )
-            )
-            remoteDownloadUrl = withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
-                runCatching {
-                    val storage = FirebaseStorage.getInstance()
-                    val ref = storage.reference.child(storagePath)
-                    val task = ref.putFile(Uri.fromFile(localFile))
-                    task.addOnProgressListener { snap ->
-                        val total = snap.totalByteCount.coerceAtLeast(totalBytes)
-                        val transferred = snap.bytesTransferred.coerceAtLeast(0L)
-                        val fraction = (transferred.toFloat() / total.toFloat()).coerceIn(0.05f, 0.96f)
-                        FirebaseStorageManager.setExternalUploadState(
-                            UploadProgressState.Uploading(
-                                progress = fraction,
-                                bytesUploaded = transferred,
-                                totalBytes = total
-                            )
-                        )
-                    }
-                    Tasks.await(task)
-                    val downloadUri = Tasks.await(ref.downloadUrl)
-                    downloadUri.toString().takeIf { it.isNotBlank() }
-                }.onFailure { err ->
-                    Log.w(TAG, "Firebase Storage video upload failed, falling back to local URI: ${err.message}")
-                }.getOrNull()
-            }
-            uploadedToCloud = !remoteDownloadUrl.isNullOrBlank()
-        }
-
+        val remoteDownloadUrl = FirebaseStorageManager.uploadAttachment(localFile, storagePath, metadata.mimeType)
+        val uploadedToCloud = !remoteDownloadUrl.isNullOrBlank()
         val finalUrl = remoteDownloadUrl ?: persistedUri.toString()
         if (uploadedToCloud) {
             FirebaseStorageManager.setExternalUploadState(
@@ -536,8 +498,8 @@ object ChatVideoTransferManager {
         updateState(stateKey, VideoDownloadState.Downloading(progress = 0.02f, bytesLoaded = 0L, totalBytes = 0L))
 
         try {
-            // Strategy 1: Firebase Storage SDK direct file download when storagePath is present
-            if (!storagePath.isNullOrBlank()) {
+            // Token URLs work for recipients without direct bucket read access.
+            if (!storagePath.isNullOrBlank() && !videoUrl.orEmpty().startsWith("https://")) {
                 val firebaseOk = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
                     runCatching {
                         val ref = FirebaseStorage.getInstance().reference.child(storagePath)
@@ -637,7 +599,7 @@ object ChatVideoTransferManager {
                     output.flush()
                 }
             }
-            outFile.exists() && outFile.length() > 0L
+            loaded > 0L && (total == 0L || loaded == total) && outFile.length() == loaded
         } catch (t: Throwable) {
             Log.w(TAG, "HTTP video download failed: ${t.message}")
             runCatching { outFile.delete() }

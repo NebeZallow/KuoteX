@@ -399,7 +399,8 @@ fun ChatScreen(
     var replySourceChatTitle by remember { mutableStateOf<String?>(null) }
     var selectedMessageIds by remember { mutableStateOf(emptySet<String>()) }
     val isSelectionMode = selectedMessageIds.isNotEmpty()
-    var showBatchDeleteDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteDialog by remember(chatId) { mutableStateOf(false) }
+    var singleDelete by remember(chatId) { mutableStateOf<Message?>(null) }
     var showReplyOptions by remember { mutableStateOf(false) }
 
     fun clearActiveReply() {
@@ -565,6 +566,13 @@ fun ChatScreen(
     val isTyping = typingChats.contains(chatId)
     
     val context = androidx.compose.ui.platform.LocalContext.current
+    val chatError by viewModel.moderationAlertMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(chatError) {
+        chatError?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+            viewModel.clearModerationAlert()
+        }
+    }
 
     val botsRegistryVersion by com.example.ui.botapi.BotRegistry.botsVersion.collectAsStateWithLifecycle()
     val currentBotObj = remember(chatId, botsRegistryVersion) {
@@ -3700,7 +3708,7 @@ fun ChatScreen(
                 onDelete = { item ->
                     val msg = messages.find { it.id == item.messageId }
                     if (msg != null) {
-                        viewModel.deleteMessage(msg.id)
+                        singleDelete = msg
                     }
                     showLightboxViewer = false
                 },
@@ -4004,7 +4012,9 @@ fun ChatScreen(
                     }
                 }
             }
-            if (!chat.isGroup && !chat.isChannel && !chat.isBot && !chat.isContact && !chat.isBlocked && !chat.isActionMenuDismissed) {
+            if (peerId != null && peerId != chatOwner && !chat.isGroup && !chat.isChannel && !chat.isBot &&
+                !chat.isContact && !chat.isBlocked && !chat.isActionMenuDismissed &&
+                messages.any { it.senderId == peerId && it.chatId == chatId }) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.fillMaxWidth()
@@ -4013,18 +4023,19 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = { viewModel.addToContacts(chatId) }) {
-                            Text("Add to Contacts")
-                        }
-                        TextButton(
-                            onClick = { viewModel.blockUser(chatId) },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) {
-                            Text("Block User")
+                        TextButton(onClick = {
+                            viewModel.setPeerContact(peerId, chat.title, true) { result ->
+                                android.widget.Toast.makeText(context, result, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Text("Добавить в контакты")
                         }
                         Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { viewModel.blockUser(chatId) }) {
+                            Icon(Icons.Filled.Block, contentDescription = "Заблокировать", tint = MaterialTheme.colorScheme.error)
+                        }
                         IconButton(onClick = { viewModel.dismissActionMenu(chatId) }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Close")
+                            Icon(Icons.Filled.Close, contentDescription = "Закрыть")
                         }
                     }
                 }
@@ -5459,7 +5470,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    viewModel.deleteMessage(showReactionDialogFor!!)
+                                    singleDelete = selectedMessage
                                     showReactionDialogFor = null
                                 }
                                 .padding(vertical = 10.dp, horizontal = 4.dp),
@@ -5518,29 +5529,33 @@ fun ChatScreen(
             )
         }
 
-        if (showBatchDeleteDialog) {
-            AlertDialog(
-                onDismissRequest = { showBatchDeleteDialog = false },
-                title = { Text("Удалить ${selectedMessageIds.size} сообщений") },
-                text = { Text("Вы точно хотите удалить эти сообщения?") },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            viewModel.deleteMessages(selectedMessageIds.toList())
-                            selectedMessageIds = emptySet()
-                            showBatchDeleteDialog = false
-                        }
-                    ) {
-                        Text("Удалить", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showBatchDeleteDialog = false }) {
-                        Text("Отмена")
-                    }
-                }
-            )
+    if (showBatchDeleteDialog || singleDelete != null) {
+        val targets = singleDelete?.let { listOf(it) } ?: messages.filter { it.id in selectedMessageIds }
+        val remote = chatId.startsWith("direct_") || chatId.startsWith("group_")
+        val explanation = when {
+            !remote -> "Удалить выбранные сообщения с этого устройства?"
+            targets.all { it.senderId == chatOwner } -> "Сообщения будут удалены у всех участников чата."
+            targets.none { it.senderId == chatOwner } -> "Сообщения будут удалены только у вас на этом устройстве."
+            else -> "Ваши сообщения будут удалены у всех участников, а чужие — только у вас на этом устройстве."
         }
+        val dismiss = {
+            singleDelete = null
+            showBatchDeleteDialog = false
+        }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(if (targets.size == 1) "Удалить сообщение?" else "Удалить сообщения (${targets.size})?") },
+            text = { Text(explanation) },
+            confirmButton = {
+                TextButton(enabled = targets.isNotEmpty(), onClick = {
+                    viewModel.deleteMessages(targets)
+                    selectedMessageIds = emptySet()
+                    dismiss()
+                }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Отмена") } }
+        )
+    }
 
         if (showClearHistoryDialog) {
             com.example.ui.channel.TelegramClearHistoryDialog(
@@ -7291,23 +7306,6 @@ fun MessageBubble(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
-                    }
-                } else if (GifSearchRepository.parseGifFromMessage(message) != null) {
-                    val gifMsg = remember(message) { GifSearchRepository.parseGifFromMessage(message)!! }
-                    Column(modifier = Modifier.widthIn(min = 180.dp, max = 260.dp)) {
-                        GifGridTile(
-                            gif = gifMsg,
-                            onClick = {
-                                if (isSelectionMode) {
-                                    onClick()
-                                } else {
-                                    lightboxItem?.let { onImageClick?.invoke(it) } ?: onClick()
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(164.dp)
-                        )
                     }
                 } else if (message.documentData?.contains("\"type\":\"group_invite_card\"") == true) {
                     GroupInviteMessageCard(

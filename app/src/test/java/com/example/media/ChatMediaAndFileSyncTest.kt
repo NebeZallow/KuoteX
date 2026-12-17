@@ -228,4 +228,55 @@ class ChatMediaAndFileSyncTest {
         )
         assertEquals("Привет", FirestoreChatRepositoryImpl.buildChatPreviewText("Привет", "image", null, null))
     }
+
+    @Test
+    fun tokenUrlSurvivesLegacyLocalUrisAndOpensGif() {
+        val url = "https://firebasestorage.googleapis.com/v0/b/demo/o/chat%2Fitem.gif?alt=media&token=abc"
+        val legacy = JSONObject().put("uri", "file:///sender/image.gif")
+            .put("localUri", "content://sender/image").put("mimeType", "image/gif")
+            .put("groupId", "album").put("thumbBase64", "x".repeat(6100)).toString()
+        val outgoing = com.example.data.repository.chatAttachment("gif", url, null, legacy, true)
+        val json = JSONObject(outgoing.documentData!!)
+        assertEquals(url, json.getString("uri"))
+        assertFalse(json.has("localUri"))
+        assertFalse(json.has("thumbBase64"))
+        assertEquals("album", json.getString("groupId"))
+        val received = com.example.data.repository.firestoreMessage("id", "direct_a_b", mapOf(
+            "senderId" to "a", "timestamp" to 123L, "mediaType" to "gif",
+            "mediaPath" to url, "documentData" to legacy
+        ))!!
+        assertEquals(url, com.example.ui.components.extractLightboxMediaItem(received)!!.imageUrl)
+        assertEquals(url, resolveBestMediaUri(url, legacy))
+        assertEquals(url, parseFileDocumentData(received.copy(mediaType = "file")).uri)
+    }
+
+    @Test
+    fun recipientDownloadsAndReopensFileFromCache() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val original = ByteArray(70_000) { it.toByte() }
+        server.createContext("/file") { request ->
+            if (request.requestURI.rawQuery == "alt=media&token=abc") {
+                request.sendResponseHeaders(200, original.size.toLong())
+                request.responseBody.use { it.write(original) }
+            } else {
+                request.sendResponseHeaders(403, -1)
+                request.close()
+            }
+        }
+        server.start()
+        val url = "http://127.0.0.1:${server.address.port}/file?alt=media&token=abc"
+        val file = try {
+            requireNotNull(ChatFileTransferManager.ensureFileCached(context, "m1", url, fileName = "doc.pdf"))
+        } finally {
+            server.stop(0)
+        }
+        try {
+            assertTrue(original.contentEquals(file.readBytes()))
+            val reopened = ChatFileTransferManager.ensureFileCached(context, "m2", url, fileName = "doc.pdf")
+            assertEquals(file, reopened)
+        } finally {
+            file.delete()
+        }
+    }
 }

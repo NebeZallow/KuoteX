@@ -74,6 +74,20 @@ class FCMService : FirebaseMessagingService() {
                     return@launch
                 }
 
+                val direct = rawChatId.startsWith("direct_")
+                if (direct) {
+                    val uid = firebaseUid ?: return@launch
+                    if (activeAccount?.id != uid ||
+                        com.example.data.repository.FirestoreChatRepositoryImpl.resolveOtherUserId(rawChatId, uid) != rawSenderId
+                    ) return@launch
+                }
+                val cloudHistory = direct || rawChatId.startsWith("group_")
+                if (cloudHistory) {
+                    val hidden = UserPreferencesRepository(applicationContext.dataStore)
+                        .hiddenMessages(rawChatId, firebaseUid.orEmpty()).first()
+                    if (messageId in hidden || msgTimestamp in hidden.values) return@launch
+                }
+
                 // Skip duplicate delivery for messages already handled by real-time sync
                 if (!InAppNotificationManager.markMessageNotifiedIfNew(rawChatId, messageId, msgTimestamp)) {
                     return@launch
@@ -85,23 +99,27 @@ class FCMService : FirebaseMessagingService() {
                     ?.let { "@$it" }
                 val isMention = isExplicitMention || (myUsername != null && sanitizedText.contains(myUsername, ignoreCase = true))
 
-                // Persist message into encrypted Room DB
-                val encryptedText = CryptoManager.encrypt(sanitizedText)
-                val msg = Message(
-                    id = messageId,
-                    chatId = rawChatId,
-                    senderId = rawSenderId,
-                    senderDisplayName = rawSenderName,
-                    senderAvatarUrl = avatarUrl,
-                    text = encryptedText,
-                    timestamp = msgTimestamp,
-                    isDelivered = true
-                )
-                db.messageDao().insertMessage(msg)
+                // A push contains a preview, not the attachment. Replacing the synced row here
+                // would discard its URL, or recreate a message after it was deleted.
+                if (!cloudHistory) {
+                    db.messageDao().insertMessage(Message(
+                        id = messageId,
+                        chatId = rawChatId,
+                        senderId = rawSenderId,
+                        senderDisplayName = rawSenderName,
+                        senderAvatarUrl = avatarUrl,
+                        text = CryptoManager.encrypt(sanitizedText),
+                        timestamp = msgTimestamp,
+                        isDelivered = true
+                    ))
+                }
 
                 // Create or update local Chat entry while preserving mute state
                 val existingChat = db.chatDao().getChatById(rawChatId)
-                val updatedChat = if (existingChat != null) {
+                val updatedChat = if (cloudHistory && existingChat != null &&
+                    existingChat.lastMessageTimestamp >= msgTimestamp && existingChat.lastMessage.isNotBlank()) {
+                    existingChat
+                } else if (existingChat != null) {
                     existingChat.copy(
                         lastMessage = sanitizedText,
                         lastMessageTimestamp = maxOf(existingChat.lastMessageTimestamp, msgTimestamp),
@@ -122,7 +140,7 @@ class FCMService : FirebaseMessagingService() {
                         isMuted = false
                     )
                 }
-                db.chatDao().insertChat(updatedChat)
+                if (updatedChat != existingChat) db.chatDao().insertChat(updatedChat)
 
                 val prefs = runCatching {
                     UserPreferencesRepository(applicationContext.dataStore).notificationPreferences.first()

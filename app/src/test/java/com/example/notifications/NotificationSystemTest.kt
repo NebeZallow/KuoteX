@@ -264,4 +264,32 @@ class NotificationSystemTest {
         assertEquals(NotificationHelper.KEY_TEXT_REPLY, remoteInput?.resultKey)
         assertTrue(remoteInput is android.app.RemoteInput || RemoteInput.getResultsFromIntent(android.content.Intent()) == null)
     }
+
+    @Test
+    fun contactOfferRequiresAnIncomingDirectMessageFromAnUnknownPeer() {
+        val chat = com.example.ui.Chat("direct_alice_123_bob_456", "Bob", lastMessage = "Hi")
+        fun offer(candidate: com.example.ui.Chat, sender: String = "bob_456") =
+            InAppNotificationManager.canOfferContact("alice_123", candidate.id, sender, candidate)
+        assertTrue(offer(chat))
+        assertFalse(offer(chat, "alice_123"))
+        assertFalse(offer(chat, "bob"))
+        assertFalse(offer(chat.copy(isGroup = true)))
+        assertFalse(offer(chat.copy(isBot = true)))
+        assertFalse(offer(chat.copy(isContact = true)))
+        assertFalse(offer(chat.copy(isBlocked = true)))
+        assertFalse(offer(chat.copy(isActionMenuDismissed = true)))
+    }
+
+    @Test
+    fun firstMessageAddsContactActionToAndroidNotification() {
+        val id = NotificationHelper.showMessageNotification(
+            context, "direct_alice_bob", "bob", "Bob", "Hi", offerContact = true
+        )
+        val notification = shadowOf(androidNotificationManager).getNotification(id)
+        val action = notification.actions.single { it.title.toString() == "В КОНТАКТЫ" }
+        val intent = shadowOf(action.actionIntent).savedIntent
+        assertEquals(NotificationHelper.ACTION_ADD_CONTACT, intent.action)
+        assertEquals("direct_alice_bob", intent.getStringExtra(NotificationHelper.EXTRA_CHAT_ID))
+        assertEquals("bob", intent.getStringExtra(NotificationHelper.EXTRA_SENDER_ID))
+    }
 }

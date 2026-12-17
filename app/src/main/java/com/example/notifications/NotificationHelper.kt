@@ -33,6 +33,7 @@ object NotificationHelper {
     const val CHANNEL_SILENT_NAME = "Беззвучные уведомления"
 
     const val KEY_TEXT_REPLY = "key_text_reply"
+    const val ACTION_ADD_CONTACT = "com.example.notifications.ACTION_ADD_CONTACT"
     const val ACTION_REPLY = "com.example.notifications.ACTION_REPLY"
     const val ACTION_MARK_AS_READ = "com.example.notifications.ACTION_MARK_AS_READ"
 
@@ -137,7 +138,8 @@ object NotificationHelper {
         isBot: Boolean = false,
         soundEnabled: Boolean = true,
         mentionsHighPriority: Boolean = true,
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        offerContact: Boolean = false
     ): Int {
         initNotificationChannels(context)
 
@@ -288,6 +290,19 @@ object NotificationHelper {
             .setContentIntent(contentPendingIntent)
             .apply {
                 if (replyAction != null) addAction(replyAction)
+                if (offerContact && chatId.startsWith("direct_") && !isGroup && !isChannel && !isBot) {
+                    val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = ACTION_ADD_CONTACT
+                        putExtra(EXTRA_CHAT_ID, chatId)
+                        putExtra(EXTRA_SENDER_ID, senderId)
+                        putExtra(EXTRA_SENDER_NAME, senderName)
+                        putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+                    }
+                    val pending = PendingIntent.getBroadcast(context, notificationId * 10 + 3, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                    addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_menu_add,
+                        "В КОНТАКТЫ", pending).setAuthenticationRequired(true).build())
+                }
             }
             .addAction(markReadAction)
             .setColor(if (isMention) Color.rgb(255, 179, 0) else Color.rgb(0, 195, 255))

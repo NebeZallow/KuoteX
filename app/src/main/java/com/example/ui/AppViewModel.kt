@@ -1059,11 +1059,22 @@ class AppViewModel(
         com.example.ui.rating.UserRatingManager.recordBoostActivity(targetId)
     }
 
+    val contacts: StateFlow<List<Contact>> = combine(activeFirebaseUid, repository.allContacts) { uid, saved ->
+        com.example.data.contactsForAccount(saved, uid)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val chats: StateFlow<List<Chat>> = activeFirebaseUid.flatMapLatest { uid ->
-        if (uid == null) flowOf(emptyList())
-        else firestoreChatRepository?.observeUserChatsRealtime(uid) ?: repository.allChats.map { cached ->
+        if (uid == null) return@flatMapLatest flowOf(emptyList<Chat>())
+        val source = firestoreChatRepository?.observeUserChatsRealtime(uid) ?: repository.allChats.map { cached ->
             cached.filter { !it.id.startsWith("direct_") || resolveOtherUserId(it.id, uid) != null }
+        }
+        combine(source, contacts) { chats, saved ->
+            val ids = saved.filter { it.isRegistered }.mapTo(hashSetOf()) { it.id }
+            chats.map { chat ->
+                val peer = resolveOtherUserId(chat.id, uid)
+                if (peer == null) chat else chat.copy(isContact = peer in ids)
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
@@ -1167,12 +1178,6 @@ class AppViewModel(
         _replyDrafts.value = current
     }
 
-    val contacts: StateFlow<List<Contact>> = repository.allContacts
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
 
     val registeredUsers: StateFlow<List<com.example.data.RegisteredUserRole>> = com.example.data.FirestoreUserRoleManager.users
     val isFirestoreUserSyncing: StateFlow<Boolean> = com.example.data.FirestoreUserRoleManager.isSyncing
@@ -1582,7 +1587,7 @@ class AppViewModel(
     
     fun syncContacts(deviceContacts: List<Contact>) {
         viewModelScope.launch {
-            val saved = repository.allContacts.firstOrNull().orEmpty()
+            val saved = com.example.data.contactsForAccount(repository.allContacts.firstOrNull().orEmpty(), activeFirebaseUid.value)
                 .mapNotNull { it.phoneNumber?.filter(Char::isDigit) }.toMutableSet()
             deviceContacts.forEach { contact ->
                 val digits = contact.phoneNumber?.filter(Char::isDigit).orEmpty()
@@ -1723,7 +1728,7 @@ class AppViewModel(
 
         if (matchedAccount != null) {
             val isAlreadyContact = contacts.value.any { c ->
-                c.name.equals(matchedAccount.displayName, ignoreCase = true) ||
+                    c.id == matchedAccount.id ||
                 (matchedAccount.phoneNumber.isNotBlank() && c.phoneNumber == matchedAccount.phoneNumber)
             }
             return@withContext ScannedUserProfileResult(
@@ -1780,9 +1785,21 @@ class AppViewModel(
         return@withContext null
     }
 
-    fun addToContacts(chatId: String) {
+    fun setPeerContact(peerId: String, name: String, added: Boolean, onResult: (String) -> Unit) {
+        val owner = activeFirebaseUid.value
+        if (owner == null || peerId.isBlank() || peerId == owner || peerId == "saved_messages") {
+            onResult("Не удалось определить аккаунт")
+            return
+        }
         viewModelScope.launch {
-            repository.updateContactStatus(chatId, true)
+            try {
+                repository.setPeerContact(owner, peerId, name, added)
+                onResult(if (added) "Контакт добавлен" else "Контакт удалён")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult("Не удалось изменить контакты")
+            }
         }
     }
 
@@ -2407,10 +2424,11 @@ class AppViewModel(
                     preset = preset
                 )
 
+                check(uploadResult.isUploadedToCloud || chatId == "saved_messages")
                 val docJson = org.json.JSONObject(uploadResult.toDocumentJson()).apply {
                     if (hideWithSpoiler) put("isSpoiler", true)
                     if (!groupId.isNullOrBlank()) put("groupId", groupId)
-                    if (preset == com.example.utils.ImageCompressionPreset.ORIGINAL) {
+                    if (uploadResult.compressionResult.presetUsed == com.example.utils.ImageCompressionPreset.ORIGINAL) {
                         put("isCompressed", false)
                     }
                 }.toString()
@@ -2434,45 +2452,12 @@ class AppViewModel(
                     replyIsFragmentQuote = replyIsFragmentQuote
                 )
 
-                kotlinx.coroutines.delay(500)
-                com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.e("AppViewModel", "Failed to compress & upload photo to Firebase Storage", e)
-                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                    context = context,
-                    sourceUri = imageUri,
-                    subDir = "sent_media",
-                    preferredName = fileName
-                )
-                val persistedStr = persistedUri.toString()
-                val fallbackDoc = org.json.JSONObject().apply {
-                    put("uri", persistedStr)
-                    put("localUri", persistedStr)
-                    put("name", fileName)
-                    put("size", 1024L * 100)
-                    put("mimeType", "image/jpeg")
-                    put("isCompressed", false)
-                    if (hideWithSpoiler) put("isSpoiler", true)
-                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
-                }.toString()
-
-                sendMessage(
-                    chatId = chatId,
-                    senderId = senderId,
-                    text = caption,
-                    audioPath = null,
-                    expiresIn = expiresIn,
-                    documentData = fallbackDoc,
-                    replyToMessageId = replyToMessageId,
-                    replyToMessageText = replyToMessageText,
-                    mediaPath = persistedStr,
-                    mediaType = "image",
-                    sendAsIdentity = sendAsIdentity,
-                    replyAuthorName = replyAuthorName,
-                    replySourceChatId = replySourceChatId,
-                    replySourceChatTitle = replySourceChatTitle,
-                    replyIsFragmentQuote = replyIsFragmentQuote
-                )
+                android.util.Log.w("AppViewModel", "Attachment not sent", e)
+                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+            } finally {
                 com.example.data.FirebaseStorageManager.resetState()
             }
         }
@@ -2515,6 +2500,7 @@ class AppViewModel(
                     trimStartMs = trimStartMs,
                     trimEndMs = trimEndMs
                 )
+                check(uploadResult.isUploadedToCloud || chatId == "saved_messages")
                 val docJson = uploadResult.toDocumentJson(
                     isHd = isHd,
                     trimStartMs = trimStartMs,
@@ -2541,57 +2527,12 @@ class AppViewModel(
                     replySourceChatTitle = replySourceChatTitle,
                     replyIsFragmentQuote = replyIsFragmentQuote
                 )
-                kotlinx.coroutines.delay(400)
-                com.example.data.FirebaseStorageManager.resetState()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.e("AppViewModel", "Failed to prepare & upload video", e)
-                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                    context = context,
-                    sourceUri = videoUri,
-                    subDir = "sent_videos",
-                    preferredName = fileName
-                )
-                val persistedStr = persistedUri.toString()
-                val fallbackMeta = com.example.media.ChatVideoTransferManager.extractVideoMetadataAndThumb(
-                    context = context,
-                    uri = persistedUri,
-                    knownSizeBytes = sizeBytes,
-                    knownMimeType = mimeType
-                )
-                val fallbackDoc = org.json.JSONObject().apply {
-                    put("uri", persistedStr)
-                    put("localUri", persistedStr)
-                    put("name", fileName)
-                    put("size", fallbackMeta.sizeBytes)
-                    put("mimeType", fallbackMeta.mimeType)
-                    if (fallbackMeta.durationMs > 0L) put("durationMs", fallbackMeta.durationMs)
-                    if (fallbackMeta.durationText.isNotBlank()) put("duration", fallbackMeta.durationText)
-                    if (isHd) put("isHd", true)
-                    if (trimStartMs > 0L) put("trimStartMs", trimStartMs)
-                    if (trimEndMs > 0L) put("trimEndMs", trimEndMs)
-                    if (videoMuted) put("videoMuted", true)
-                    if (videoQualityLevel != 1f) put("videoQualityLevel", videoQualityLevel.toDouble())
-                    if (hideWithSpoiler) put("isSpoiler", true)
-                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
-                }.toString()
-
-                sendMessage(
-                    chatId = chatId,
-                    senderId = senderId,
-                    text = caption,
-                    audioPath = null,
-                    expiresIn = expiresIn,
-                    documentData = fallbackDoc,
-                    replyToMessageId = replyToMessageId,
-                    replyToMessageText = replyToMessageText,
-                    mediaPath = persistedStr,
-                    mediaType = "video",
-                    sendAsIdentity = sendAsIdentity,
-                    replyAuthorName = replyAuthorName,
-                    replySourceChatId = replySourceChatId,
-                    replySourceChatTitle = replySourceChatTitle,
-                    replyIsFragmentQuote = replyIsFragmentQuote
-                )
+                android.util.Log.w("AppViewModel", "Attachment not sent", e)
+                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+            } finally {
                 com.example.data.FirebaseStorageManager.resetState()
             }
         }
@@ -2629,6 +2570,7 @@ class AppViewModel(
                     knownSizeBytes = sizeBytes,
                     knownMimeType = mimeType
                 )
+                check(uploadResult.isUploadedToCloud || chatId == "saved_messages")
                 val docJson = org.json.JSONObject(uploadResult.toDocumentJson(isSpoiler = hideWithSpoiler)).apply {
                     if (!groupId.isNullOrBlank()) put("groupId", groupId)
                 }.toString()
@@ -2650,48 +2592,14 @@ class AppViewModel(
                     replySourceChatTitle = replySourceChatTitle,
                     replyIsFragmentQuote = replyIsFragmentQuote
                 )
-                kotlinx.coroutines.delay(400)
-                com.example.data.FirebaseStorageManager.resetState()
             } catch (e: com.example.media.FileLimitExceeded) {
-                com.example.data.FirebaseStorageManager.resetState()
                 _moderationAlertMessage.value = e.message
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                android.util.Log.e("AppViewModel", "Failed to prepare & upload file", e)
-                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                    context = context,
-                    sourceUri = fileUri,
-                    subDir = "sent_files",
-                    preferredName = fileName
-                )
-                val persistedStr = persistedUri.toString()
-                val resolvedMime = com.example.media.ChatFileTransferManager.inferMimeType(fileName, mimeType)
-                val fallbackDoc = org.json.JSONObject().apply {
-                    put("uri", persistedStr)
-                    put("localUri", persistedStr)
-                    put("name", fileName)
-                    put("size", sizeBytes)
-                    put("mimeType", resolvedMime)
-                    if (hideWithSpoiler) put("isSpoiler", true)
-                    if (!groupId.isNullOrBlank()) put("groupId", groupId)
-                }.toString()
-
-                sendMessage(
-                    chatId = chatId,
-                    senderId = senderId,
-                    text = caption,
-                    audioPath = null,
-                    expiresIn = expiresIn,
-                    documentData = fallbackDoc,
-                    replyToMessageId = replyToMessageId,
-                    replyToMessageText = replyToMessageText,
-                    mediaPath = persistedStr,
-                    mediaType = "file",
-                    sendAsIdentity = sendAsIdentity,
-                    replyAuthorName = replyAuthorName,
-                    replySourceChatId = replySourceChatId,
-                    replySourceChatTitle = replySourceChatTitle,
-                    replyIsFragmentQuote = replyIsFragmentQuote
-                )
+                android.util.Log.w("AppViewModel", "Attachment not sent", e)
+                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+            } finally {
                 com.example.data.FirebaseStorageManager.resetState()
             }
         }
@@ -2733,10 +2641,7 @@ class AppViewModel(
                     fileName = fileName,
                     mimeType = mimeType
                 )
-                if (voiceNote && !uploadResult.isUploadedToCloud) {
-                    _moderationAlertMessage.value = "Голосовое не отправлено. Проверьте доступ к облаку."
-                    return@launch
-                }
+                check(uploadResult.isUploadedToCloud || (!voiceNote && chatId == "saved_messages"))
                 val payload = com.example.ui.attachments.SoundAttachmentPayload(
                     id = trackId,
                     title = uploadResult.title,
@@ -2768,58 +2673,13 @@ class AppViewModel(
                     replySourceChatTitle = replySourceChatTitle,
                     replyIsFragmentQuote = replyIsFragmentQuote
                 )
-                kotlinx.coroutines.delay(400)
-                com.example.data.FirebaseStorageManager.resetState()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                android.util.Log.e("AppViewModel", "Failed to prepare & upload audio", e)
-                if (voiceNote) {
-                    _moderationAlertMessage.value = "Голосовое не отправлено. Не удалось загрузить запись."
-                    com.example.data.FirebaseStorageManager.resetState()
-                    return@launch
-                }
-                val safeName = fileName.ifBlank { title.ifBlank { "audio_${System.currentTimeMillis()}.mp3" } }
-                val persistedUri = com.example.utils.ImageCompressionManager.persistContentUriIfNeeded(
-                    context = context,
-                    sourceUri = audioUri,
-                    subDir = "sent_audio",
-                    preferredName = safeName
-                )
-                val persistedStr = persistedUri.toString()
-                val fallbackPayload = com.example.ui.attachments.SoundAttachmentPayload(
-                    id = trackId,
-                    title = title.ifBlank { safeName.substringBeforeLast('.') },
-                    artist = artist.ifBlank { "Аудиозапись" },
-                    durationSec = durationSec.coerceAtLeast(1),
-                    uri = persistedStr,
-                    isSoundEffect = isSoundEffect,
-                    viaInlineSounds = viaInlineSounds,
-                    storagePath = "",
-                    localUri = persistedStr,
-                    fileName = safeName,
-                    sizeBytes = 0L,
-                    mimeType = mimeType.ifBlank { "audio/mpeg" }
-                )
-                sendMessage(
-                    chatId = chatId,
-                    senderId = senderId,
-                    text = caption,
-                    audioPath = persistedStr,
-                    expiresIn = expiresIn,
-                    documentData = fallbackPayload.toDocumentJson(),
-                    replyToMessageId = replyToMessageId,
-                    replyToMessageText = replyToMessageText,
-                    mediaPath = persistedStr,
-                    mediaType = "audio",
-                    sendAsIdentity = sendAsIdentity,
-                    replyAuthorName = replyAuthorName,
-                    replySourceChatId = replySourceChatId,
-                    replySourceChatTitle = replySourceChatTitle,
-                    replyIsFragmentQuote = replyIsFragmentQuote
-                )
-                com.example.data.FirebaseStorageManager.resetState()
+                android.util.Log.w("AppViewModel", "Attachment not sent", e)
+                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
             } finally {
+                com.example.data.FirebaseStorageManager.resetState()
                 if (voiceNote && audioUri.scheme == "file") {
                     audioUri.path?.let { path ->
                         val recording = java.io.File(path)
@@ -2883,9 +2743,9 @@ class AppViewModel(
             val safeReplyToText = replyToMessageText
             val firebaseUid = activeFirebaseUid.value
 
-            // Direct cross-user Firestore chats route through FirestoreChatRepositoryImpl
-            if (chatId.startsWith("direct_")) {
-                val remotePeerId = firebaseUid?.let { resolveOtherUserId(chatId, it) }
+            // Use the same route for sending and observing Firestore conversations.
+            if (chatId.startsWith("direct_") || chatId.startsWith("group_")) {
+                val remotePeerId = if (chatId.startsWith("group_")) "" else firebaseUid?.let { resolveOtherUserId(chatId, it) }
                 val fsRepo = firestoreChatRepository
                 if (firebaseUid != null && remotePeerId != null && fsRepo != null &&
                     com.example.data.safeCurrentFirebaseUser()?.uid == firebaseUid) {
@@ -3137,13 +2997,11 @@ class AppViewModel(
 
                 val firebaseUid = activeFirebaseUid.value
                 val fsRepo = firestoreChatRepository
-                if (targetChatId.startsWith("direct_") &&
-                    firebaseUid != null &&
-                    fsRepo != null &&
-                    com.example.data.safeCurrentFirebaseUser()?.uid == firebaseUid
-                ) {
-                    val remotePeerId = resolveOtherUserId(targetChatId, firebaseUid)
-                    if (!remotePeerId.isNullOrBlank()) {
+                if (targetChatId.startsWith("direct_") || targetChatId.startsWith("group_")) {
+                    val remotePeerId = if (targetChatId.startsWith("group_")) "" else
+                        firebaseUid?.let { resolveOtherUserId(targetChatId, it) }
+                    if (remotePeerId != null && firebaseUid != null && fsRepo != null &&
+                        com.example.data.safeCurrentFirebaseUser()?.uid == firebaseUid) {
                         fsRepo.sendMessage(
                             chatId = targetChatId,
                             senderId = firebaseUid,
@@ -3154,9 +3012,13 @@ class AppViewModel(
                             mediaType = originalMessage.mediaType,
                             documentData = originalMessage.documentData,
                             locationData = originalMessage.locationData
-                        )
-                        continue
+                        ).exceptionOrNull()?.let {
+                            _moderationAlertMessage.value = it.message ?: "Не удалось переслать сообщение"
+                        }
+                    } else {
+                        _moderationAlertMessage.value = "Не удалось переслать сообщение. Проверьте вход в аккаунт."
                     }
+                    continue
                 }
 
                 val messageId = java.util.UUID.randomUUID().toString()
@@ -3202,12 +3064,28 @@ class AppViewModel(
         }
     }
 
-    fun deleteMessages(messageIds: List<String>) {
+    fun deleteMessages(messages: List<Message>) {
+        val owner = activeFirebaseUid.value
         viewModelScope.launch {
-            for (id in messageIds) {
-                repository.deleteMessage(id)
-                repository.deleteQueuedMessage(id)
+            var failed = false
+            for (message in messages.distinctBy { it.id }.sortedBy { it.timestamp }) {
+                val chatId = message.chatId
+                if (chatId.startsWith("direct_") || chatId.startsWith("group_")) {
+                    if (owner == null || com.example.data.safeCurrentFirebaseUser()?.uid != owner ||
+                        (chatId.startsWith("direct_") && resolveOtherUserId(chatId, owner) == null)) {
+                        failed = true
+                        break
+                    }
+                    val deleted = firestoreChatRepository?.deleteMessage(
+                        chatId, message.id, forEveryone = message.senderId == owner, timestamp = message.timestamp
+                    )
+                    if (deleted?.isSuccess != true) failed = true
+                } else {
+                    repository.deleteQueuedMessage(message.id)
+                    repository.deleteMessage(message.id)
+                }
             }
+            if (failed) _moderationAlertMessage.value = "Не удалось удалить сообщение. Проверьте подключение и права в чате."
         }
     }
 
@@ -3239,12 +3117,6 @@ class AppViewModel(
     fun toggle2FA(accountId: String, currentEnabled: Boolean) {
         viewModelScope.launch {
             repository.update2FA(accountId, !currentEnabled)
-        }
-    }
-
-    fun deleteMessage(messageId: String) {
-        viewModelScope.launch {
-            repository.deleteMessage(messageId)
         }
     }
 

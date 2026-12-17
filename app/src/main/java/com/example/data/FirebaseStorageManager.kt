@@ -9,7 +9,10 @@ import com.example.utils.ImageCompressionManager
 import com.example.utils.ImageCompressionPreset
 import com.example.utils.ImageCompressionResult
 import com.example.utils.NetworkBandwidthMonitor
-import com.google.android.gms.tasks.Tasks
+import com.google.firebase.storage.StorageMetadata
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.tasks.await
+import java.io.File
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -82,7 +85,40 @@ sealed class UploadProgressState {
 object FirebaseStorageManager {
 
     private const val TAG = "FirebaseStorageManager"
-    private const val PHOTO_UPLOAD_TIMEOUT_MS = 45_000L
+
+    /** Only a completed upload with a download token can be shared with a second device. */
+    internal suspend fun uploadAttachment(file: File?, path: String, mime: String): String? {
+        if (file == null || !file.isFile || file.length() == 0L) return null
+        val size = file.length()
+        val timeout = 90_000L + (size / 128L).coerceAtMost(7_200_000L)
+        return try {
+            withTimeoutOrNull(timeout) {
+                val ref = FirebaseStorage.getInstance().reference.child(path)
+                val metadata = StorageMetadata.Builder()
+                    .setContentType(mime.ifBlank { "application/octet-stream" })
+                    .setCustomMetadata("ownerUid", safeCurrentFirebaseUser()?.uid.orEmpty())
+                    .build()
+                val task = ref.putFile(Uri.fromFile(file), metadata)
+                task.addOnProgressListener { snapshot ->
+                    val sent = snapshot.bytesTransferred
+                    _currentUploadState.value = UploadProgressState.Uploading(
+                        (sent.toFloat() / size).coerceIn(0.05f, 0.99f), sent, size
+                    )
+                }
+                try {
+                    task.await()
+                    ref.downloadUrl.await().toString().takeIf { it.startsWith("https://") }
+                } finally {
+                    if (!task.isComplete) task.cancel()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Attachment upload failed", e)
+            null
+        }
+    }
 
     private val _currentUploadState = MutableStateFlow<UploadProgressState>(UploadProgressState.Idle)
     val currentUploadState: StateFlow<UploadProgressState> = _currentUploadState.asStateFlow()
@@ -131,28 +167,7 @@ object FirebaseStorageManager {
             totalBytes = totalBytes
         )
 
-        val remoteUrl = if (compressionResult.compressedFile.exists() && compressionResult.compressedFile.length() > 0L) {
-            withTimeoutOrNull(PHOTO_UPLOAD_TIMEOUT_MS) {
-                runCatching {
-                    val ref = FirebaseStorage.getInstance().reference.child(storagePath)
-                    val task = ref.putFile(Uri.fromFile(compressionResult.compressedFile))
-                    task.addOnProgressListener { snap ->
-                        val total = snap.totalByteCount.coerceAtLeast(totalBytes)
-                        val transferred = snap.bytesTransferred.coerceAtLeast(0L)
-                        val fraction = (transferred.toFloat() / total.toFloat()).coerceIn(0.08f, 0.96f)
-                        _currentUploadState.value = UploadProgressState.Uploading(
-                            progress = fraction,
-                            bytesUploaded = transferred,
-                            totalBytes = total
-                        )
-                    }
-                    Tasks.await(task)
-                    Tasks.await(ref.downloadUrl).toString().takeIf { it.isNotBlank() }
-                }.onFailure { err ->
-                    Log.w(TAG, "Firebase Storage photo upload failed, falling back to compressed local URI: ${err.message}")
-                }.getOrNull()
-            }
-        } else null
+        val remoteUrl = uploadAttachment(compressionResult.compressedFile, storagePath, compressionResult.mimeType)
 
         val uploaded = !remoteUrl.isNullOrBlank()
         val uploadDuration = System.currentTimeMillis() - uploadStart
@@ -170,6 +185,10 @@ object FirebaseStorageManager {
             thumbBase64 = thumbBase64
         )
 
+        if (!uploaded) {
+            _currentUploadState.value = UploadProgressState.Failure("Фото не загружено")
+            return@withContext uploadResult
+        }
         _currentUploadState.value = UploadProgressState.Success(uploadResult)
 
         try {

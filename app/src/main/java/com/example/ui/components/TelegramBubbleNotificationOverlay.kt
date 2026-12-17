@@ -40,6 +40,7 @@ import coil.compose.AsyncImage
 import com.example.notifications.InAppNotificationManager
 import com.example.notifications.TelegramBubbleNotification
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,6 +51,7 @@ fun TelegramBubbleNotificationOverlay(
 ) {
     val bubbleNotification by InAppNotificationManager.currentBubble.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var isReplying by remember { mutableStateOf(false) }
     var replyText by remember { mutableStateOf("") }
@@ -322,6 +324,23 @@ fun TelegramBubbleNotificationOverlay(
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
+
+                if (bubble.offerContact && !isReplying) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            val added = runCatching {
+                                InAppNotificationManager.addContactFromNotification(bubble.chatId, bubble.senderId, bubble.senderName)
+                            }.getOrDefault(false)
+                            if (added) InAppNotificationManager.dismissIfChatId(bubble.chatId)
+                            android.widget.Toast.makeText(context, if (added) "Контакт добавлен" else "Не удалось добавить контакт",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Добавить в контакты")
+                    }
+                }
 
                 // Action area: Reply & Mark as Read OR Inline Input Bar
                 AnimatedContent(

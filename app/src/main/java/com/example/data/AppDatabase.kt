@@ -101,6 +101,9 @@ interface ChatDao {
     @Query("SELECT * FROM chats WHERE id = :chatId LIMIT 1")
     suspend fun getChatById(chatId: String): Chat?
 
+    @Query("UPDATE chats SET lastMessage = :preview, lastMessageTimestamp = :time, lastMessageSenderName = :sender WHERE id = :chatId AND lastMessageTimestamp = :deletedTime")
+    suspend fun replaceDeletedPreview(chatId: String, deletedTime: Long, preview: String, time: Long, sender: String?)
+
     @Query("SELECT * FROM chats WHERE (title LIKE '%' || :query || '%' OR lastMessage LIKE '%' || :query || '%') ORDER BY lastMessageTimestamp DESC")
     fun searchChats(query: String): Flow<List<Chat>>
 
@@ -222,6 +225,15 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
+
+    @Query("SELECT id FROM messages WHERE chatId = :chatId AND isDelivered = 1")
+    suspend fun deliveredIds(chatId: String): List<String>
+
+    @Query("DELETE FROM messages WHERE chatId = :chatId AND isDelivered = 1 AND id IN (:ids)")
+    suspend fun removeDelivered(chatId: String, ids: List<String>)
+
+    @Query("SELECT * FROM messages WHERE chatId = :chatId AND senderId != 'system_sync' ORDER BY timestamp DESC LIMIT 1")
+    suspend fun latestMessage(chatId: String): Message?
 
     @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :currentTime")
     suspend fun deleteExpiredMessages(currentTime: Long)
@@ -907,4 +919,31 @@ class MessengerRepository(
     suspend fun deleteAccount(accountId: String) = userDao.deleteAccount(accountId)
     suspend fun insertContact(contact: Contact) = contactDao.insertContact(contact.copy(name = CryptoManager.encrypt(contact.name), phoneNumber = contact.phoneNumber?.let { CryptoManager.encrypt(it) }))
     suspend fun deleteContact(contactId: String) = contactDao.deleteContact(contactId)
+
+    suspend fun setPeerContact(owner: String, peer: String, name: String, added: Boolean) {
+        require(owner.isNotBlank() && peer.isNotBlank() && owner != peer)
+        val key = peerContactPrefix(owner) + peer
+        val chatId = com.example.data.repository.FirestoreChatRepositoryImpl.getDirectChatId(owner, peer)
+        if (added) {
+            insertContact(Contact(key, name.trim().ifBlank { peer }, null, isRegistered = true))
+        } else {
+            deleteContact(key)
+        }
+        chatDao.updateContactStatus(chatId, added)
+        chatDao.updateActionMenuDismissed(chatId, true)
+    }
+}
+
+// Keep the single Room primary key unique across accounts on a shared device.
+private fun peerContactPrefix(owner: String) = "peer:${owner.length}:$owner:"
+
+internal fun contactsForAccount(contacts: List<Contact>, owner: String?): List<Contact> {
+    val prefix = owner?.let(::peerContactPrefix)
+    return contacts.mapNotNull { contact ->
+        when {
+            !contact.id.startsWith("peer:") -> contact
+            prefix != null && contact.id.startsWith(prefix) -> contact.copy(id = contact.id.removePrefix(prefix))
+            else -> null
+        }
+    }
 }

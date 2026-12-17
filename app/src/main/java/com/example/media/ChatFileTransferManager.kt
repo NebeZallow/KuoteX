@@ -114,7 +114,6 @@ sealed class FileDownloadState {
 object ChatFileTransferManager {
 
     private const val TAG = "ChatFileTransferMgr"
-    private const val UPLOAD_TIMEOUT_MS = 60_000L
     private const val DOWNLOAD_TIMEOUT_MS = 90_000L
     private const val FILE_CACHE_DIR = "file_cache"
     private const val MAX_IMAGE_THUMB_BASE64_CHARS = 1500
@@ -226,11 +225,7 @@ object ChatFileTransferManager {
         val sanitizedName = resolvedName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val storagePath = "chats/$chatId/files/${uniquePrefix}_$sanitizedName"
 
-        val remoteUrl = uploadLocalFileToFirebaseStorage(
-            localFile = localFile,
-            storagePath = storagePath,
-            totalBytes = actualSize.coerceAtLeast(1L)
-        )
+        val remoteUrl = FirebaseStorageManager.uploadAttachment(localFile, storagePath, resolvedMime)
         val uploaded = !remoteUrl.isNullOrBlank()
         if (!uploaded) {
             FirebaseStorageManager.resetState()
@@ -313,11 +308,7 @@ object ChatFileTransferManager {
         val sanitizedName = normalizedName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
         val storagePath = "chats/$chatId/audio/${uniquePrefix}_$sanitizedName"
 
-        val remoteUrl = uploadLocalFileToFirebaseStorage(
-            localFile = localFile,
-            storagePath = storagePath,
-            totalBytes = actualSize.coerceAtLeast(1L)
-        )
+        val remoteUrl = FirebaseStorageManager.uploadAttachment(localFile, storagePath, resolvedMime)
         val uploaded = !remoteUrl.isNullOrBlank()
         if (!uploaded) {
             FirebaseStorageManager.resetState()
@@ -335,54 +326,6 @@ object ChatFileTransferManager {
             mimeType = resolvedMime,
             isUploadedToCloud = uploaded
         )
-    }
-
-    private suspend fun uploadLocalFileToFirebaseStorage(
-        localFile: File?,
-        storagePath: String,
-        totalBytes: Long
-    ): String? {
-        if (localFile == null || !localFile.exists() || localFile.length() <= 0L) return null
-        FirebaseStorageManager.setExternalUploadState(
-            UploadProgressState.Uploading(
-                progress = 0.05f,
-                bytesUploaded = 0L,
-                totalBytes = totalBytes
-            )
-        )
-        val remoteUrl = withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
-            runCatching {
-                val ref = FirebaseStorage.getInstance().reference.child(storagePath)
-                val task = ref.putFile(Uri.fromFile(localFile))
-                task.addOnProgressListener { snap ->
-                    val total = snap.totalByteCount.coerceAtLeast(totalBytes)
-                    val transferred = snap.bytesTransferred.coerceAtLeast(0L)
-                    val fraction = (transferred.toFloat() / total.toFloat()).coerceIn(0.05f, 0.98f)
-                    FirebaseStorageManager.setExternalUploadState(
-                        UploadProgressState.Uploading(
-                            progress = fraction,
-                            bytesUploaded = transferred,
-                            totalBytes = total
-                        )
-                    )
-                }
-                Tasks.await(task)
-                val downloadUri = Tasks.await(ref.downloadUrl)
-                downloadUri.toString().takeIf { it.isNotBlank() }
-            }.onFailure { err ->
-                Log.w(TAG, "Firebase Storage upload failed for $storagePath: ${err.message}")
-            }.getOrNull()
-        }
-        if (!remoteUrl.isNullOrBlank()) {
-            FirebaseStorageManager.setExternalUploadState(
-                UploadProgressState.Uploading(
-                    progress = 1f,
-                    bytesUploaded = totalBytes,
-                    totalBytes = totalBytes
-                )
-            )
-        }
-        return remoteUrl
     }
 
     fun getFileCacheTarget(context: Context, keySource: String, fileName: String): File {
@@ -502,7 +445,7 @@ object ChatFileTransferManager {
         updateState(stateKey, FileDownloadState.Downloading(progress = 0.03f, bytesLoaded = 0L, totalBytes = 0L))
 
         try {
-            if (!storagePath.isNullOrBlank()) {
+            if (!storagePath.isNullOrBlank() && !fileUrl.orEmpty().startsWith("https://")) {
                 val ok = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
                     runCatching {
                         val ref = FirebaseStorage.getInstance().reference.child(storagePath)
@@ -774,7 +717,7 @@ object ChatFileTransferManager {
                     output.flush()
                 }
             }
-            outFile.exists() && outFile.length() > 0L
+            loaded > 0L && (total == 0L || loaded == total) && outFile.length() == loaded
         } catch (t: Throwable) {
             Log.w(TAG, "HTTP file download failed: ${t.message}")
             runCatching { outFile.delete() }

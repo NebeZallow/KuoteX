@@ -420,6 +420,55 @@ test("Direct chat: live inbox, message and read receipt across two accounts", { 
   }
 });
 
+test("Direct attachments reach the peer and sender deletion clears the live conversation", { timeout: 60000 }, async () => {
+  const sender = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const recipient = testEnv.authenticatedContext(BOB_UID).firestore();
+  const id = directChatId(ALICE_UID, BOB_UID);
+  const chat = sender.collection("chats").doc(id);
+  const peer = recipient.collection("chats").doc(id);
+  await chat.set(validChatPayload());
+  for (const type of ["image", "gif", "file", "video", "audio"]) {
+    const url = "https://firebasestorage.googleapis.com/v0/b/demo/o/chat%2F" + type + "?alt=media&token=abc";
+    const message = validMessagePayload(id, ALICE_UID, {
+      id: "msg_" + type, text: "", mediaType: type, mediaPath: url,
+      documentData: JSON.stringify({ uri: url, name: type }),
+    });
+    const ref = chat.collection("messages").doc(message.id);
+    const received = peer.collection("messages").doc(message.id);
+    const batch = sender.batch();
+    batch.set(ref, message);
+    batch.set(chat, {
+      lastMessage: type, lastMessageTimestamp: message.timestamp, lastSenderId: ALICE_UID,
+      unreadCounts: { [BOB_UID]: 1 },
+    }, { merge: true });
+    await batch.commit();
+    const data = (await received.get()).data();
+    assert.equal(JSON.parse(data.documentData).uri, url);
+    assert.equal(data.mediaPath, url);
+    await assertFails(received.delete());
+    let stop;
+    const removed = new Promise((resolve, reject) => {
+      stop = received.onSnapshot(snap => {
+        if (!snap.exists && !snap.metadata.hasPendingWrites && !snap.metadata.fromCache) resolve();
+      }, reject);
+    });
+    try {
+      await sender.runTransaction(async tx => {
+        assert.equal((await tx.get(ref)).data().senderId, ALICE_UID);
+        assert.equal((await tx.get(chat)).data().lastMessageTimestamp, message.timestamp);
+        tx.set(chat, { lastMessage: "", lastMessageTimestamp: 0, lastSenderId: "",
+          unreadCounts: { [BOB_UID]: 0 } }, { merge: true });
+        tx.delete(ref);
+      });
+      await removed;
+      assert.equal((await peer.get()).data().lastMessage, "");
+      assert.equal((await peer.collection("messages").get()).size, 0);
+    } finally {
+      stop();
+    }
+  }
+});
+
 test("Chats & Messages: participant queries, batch create, reactions, read receipts, typing, and isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();

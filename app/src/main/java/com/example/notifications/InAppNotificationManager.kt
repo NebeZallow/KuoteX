@@ -41,7 +41,8 @@ data class FCPNotification(
     val isChannel: Boolean = false,
     val isBot: Boolean = false,
     val mentionedUsername: String? = null,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val offerContact: Boolean = false
 )
 
 typealias TelegramBubbleNotification = FCPNotification
@@ -245,10 +246,17 @@ object InAppNotificationManager {
             forceSystemNotification = forceSystemNotification
         )
 
+        val owner = safeCurrentFirebaseUser()?.uid
+        val offerContact = owner != null && !resolvedIsBot && !resolvedIsGroup && !resolvedIsChannel &&
+            canOfferContact(owner, chatId, senderId, existingChat) && runCatching {
+                UserPreferencesRepository(appCtx.dataStore).claimContactPrompt(owner, chatId)
+            }.getOrDefault(false)
+
         when (route) {
             NotificationRoute.SUPPRESSED -> return
             NotificationRoute.IN_APP_BUBBLE -> {
                 _currentBubble.value = FCPNotification(
+                    offerContact = offerContact,
                     id = messageId ?: UUID.randomUUID().toString(),
                     chatId = chatId,
                     senderId = senderId,
@@ -266,6 +274,7 @@ object InAppNotificationManager {
             }
             NotificationRoute.SHADE -> {
                 NotificationHelper.showMessageNotification(
+                    offerContact = offerContact,
                     context = appCtx,
                     chatId = chatId,
                     senderId = senderId,
@@ -397,6 +406,21 @@ object InAppNotificationManager {
                 }
             }
         }
+    }
+
+    internal fun canOfferContact(owner: String, chatId: String, sender: String, chat: Chat?): Boolean =
+        sender != owner && FirestoreChatRepositoryImpl.resolveOtherUserId(chatId, owner) == sender &&
+            chat?.isContact != true && chat?.isActionMenuDismissed != true && chat?.isBlocked != true &&
+            chat?.isGroup != true && chat?.isChannel != true && chat?.isBot != true
+
+    internal suspend fun addContactFromNotification(chatId: String, sender: String, name: String): Boolean {
+        val owner = safeCurrentFirebaseUser()?.uid ?: return false
+        val repository = Injector.get().messengerRepository
+        if (repository.activeAccountFlow.firstOrNull()?.id != owner) return false
+        val chat = repository.getChatById(chatId)
+        if (!canOfferContact(owner, chatId, sender, chat)) return false
+        repository.setPeerContact(owner, sender, name.ifBlank { chat?.title.orEmpty() }, true)
+        return true
     }
 
     internal suspend fun handleMarkAsRead(context: Context, chatId: String) {

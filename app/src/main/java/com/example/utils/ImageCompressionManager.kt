@@ -112,8 +112,8 @@ object ImageCompressionManager {
         val origWidth = boundsOptions.outWidth.coerceAtLeast(1)
         val origHeight = boundsOptions.outHeight.coerceAtLeast(1)
 
-        // If preset is ORIGINAL and file is already reasonably sized, create a direct copy
-        if (preset == ImageCompressionPreset.ORIGINAL) {
+        // Re-encoding an animated GIF as JPEG would send only its first frame.
+        if (preset == ImageCompressionPreset.ORIGINAL || boundsOptions.outMimeType == "image/gif") {
             val cacheFile = createTempCacheFile(appContext, originalName)
             appContext.contentResolver.openInputStream(imageUri)?.use { input ->
                 FileOutputStream(cacheFile).use { output ->
@@ -136,7 +136,8 @@ object ImageCompressionManager {
                 compressedHeight = origHeight,
                 compressionRatioPercent = 0f,
                 durationMs = duration,
-                presetUsed = preset
+                presetUsed = ImageCompressionPreset.ORIGINAL,
+                mimeType = boundsOptions.outMimeType ?: "application/octet-stream"
             )
         }
 
