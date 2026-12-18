@@ -135,6 +135,7 @@ fun QrCodeScannerView(
     var isSearchingUser by remember { mutableStateOf(false) }
     var lookupFailed by remember { mutableStateOf(false) }
     var lastScannedRaw by remember { mutableStateOf<String?>(null) }
+    var showContactForm by remember { mutableStateOf(false) }
     var isAddedSuccessfully by remember { mutableStateOf(false) }
 
     var isTorchEnabled by remember { mutableStateOf(false) }
@@ -385,6 +386,12 @@ fun QrCodeScannerView(
 
         // State 1: Verified User Found Card
         scannedUser?.let { user ->
+        if (showContactForm) {
+            com.example.ui.contacts.PeerContactSheet(viewModel, user.id, user.displayName, onSaved = {
+                isAddedSuccessfully = true
+                onContactAdded?.invoke(it)
+            }, onDismiss = { showContactForm = false })
+        }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -514,18 +521,10 @@ fun QrCodeScannerView(
                                 }
                             }
 
-                            if (!user.isSelf) {
+                            if (!user.isSelf && !user.isBot) {
                                 Button(
-                                    onClick = {
-                                        viewModel.addContact(
-                                            name = user.displayName,
-                                            phoneNumberOrUsername = user.phoneNumber ?: "@${user.username}"
-                                        ) { newContact ->
-                                            isAddedSuccessfully = true
-                                            onContactAdded?.invoke(newContact)
-                                            Toast.makeText(context, "Контакт ${user.displayName} добавлен!", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
+                                    enabled = !user.isContact && !isAddedSuccessfully,
+                                    onClick = { showContactForm = true },
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp),

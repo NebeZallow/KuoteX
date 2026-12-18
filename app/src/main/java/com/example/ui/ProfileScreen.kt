@@ -1,5 +1,8 @@
 package com.example.ui
 
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -57,14 +60,12 @@ import com.example.ui.components.SpringProfileHeader
 import com.example.ui.components.rememberSpringProfileHeaderState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.AddAPhoto
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -73,7 +74,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Settings
@@ -81,6 +83,8 @@ import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.VolumeMute
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -112,12 +116,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -139,6 +145,9 @@ import coil.request.ImageRequest
 import com.example.data.ecosystem.KuoteXEcosystemFirestoreManager
 import com.example.data.ecosystem.KuoteXUserGiftDoc
 import com.example.ui.Chat
+import com.example.ui.contacts.PeerContactSheet
+import com.example.ui.contacts.rememberContactPhoto
+import com.example.ui.secret.StartSecretChatDialog
 import com.example.ui.gifts.CollectibleGift
 import com.example.ui.gifts.CollectibleGiftDetailBottomSheet
 import com.example.ui.gifts.GiftLottieArt
@@ -154,20 +163,61 @@ import com.example.ui.rating.UserRatingBottomSheet
 import com.example.ui.rating.UserRatingLevelStatusRow
 import kotlinx.coroutines.launch
 
-/**
- * Full Telegram-Style ProfileScreen for user accounts in KuoteX.
- * Matches screenshots: Hero Header image with gradient, Quick Action Buttons (Чат, Звук, Звонок, Подарок),
- * Info Card (О себе, Имя пользователя, День рождения), "Добавить в контакты",
- * Tabs row ("Подарки 💕🧸🎁", "Медиа", "Ссылки"), Grid of received gifts with sender badges,
- * and bottom floating/pinned action button "Отправить подарок".
- */
+private enum class ProfileDialog { Contact, Remove, Secret, Block, Report, Qr }
+
+private fun profileLink(username: String) = "https://kuotex.me/" + username.removePrefix("@")
+
+@Composable
+private fun ProfileQrDialog(username: String, share: () -> Unit, dismiss: () -> Unit) {
+    val qr = remember(username) { com.example.utils.generateQrCode(profileLink(username)) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(username) },
+        text = {
+            if (qr != null) {
+                Image(
+                    bitmap = qr.asImageBitmap(),
+                    contentDescription = "QR-код профиля $username",
+                    modifier = Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(16.dp)).padding(16.dp),
+                )
+            } else Text(profileLink(username))
+        },
+        confirmButton = { TextButton(onClick = share) { Text("Поделиться") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Закрыть") } },
+    )
+}
+
+@Composable
+private fun UserProfileField(
+    value: String,
+    label: String,
+    onClick: (() -> Unit)? = null,
+    onQrClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
+            .padding(start = 16.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+            Text(value, style = MaterialTheme.typography.bodyLarge, color = Color.White)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = Color(0xFFA6AEC1))
+        }
+        if (onQrClick != null) IconButton(onClick = onQrClick) {
+            Icon(Icons.Filled.QrCode, "QR-код профиля", tint = Color.White)
+        }
+    }
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
     viewModel: AppViewModel,
     chatId: String,
     navController: NavController,
-    ecosystemManager: KuoteXEcosystemFirestoreManager = KuoteXEcosystemFirestoreManager
+    ecosystemManager: KuoteXEcosystemFirestoreManager = KuoteXEcosystemFirestoreManager,
+    returnToSecretChat: (() -> Unit)? = null,
+    onShowKey: (() -> Unit)? = null
 ) {
     val chats by viewModel.chats.collectAsStateWithLifecycle()
     val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
@@ -178,7 +228,12 @@ fun ProfileScreen(
         if (!isMe) directoryProfile = com.example.data.FirestoreUserDirectory.findByUid(userId)
     }
     val profile = if (isMe) activeAccount else directoryProfile
-    val chat = chats.find { it.id == chatId } ?: Chat(
+    val directChat = chats.firstOrNull {
+        it.id.startsWith("direct_") &&
+            com.example.data.repository.FirestoreChatRepositoryImpl.resolveOtherUserId(it.id, activeAccount?.id.orEmpty()) == userId
+    }
+    val directChatId = chatId.takeIf { it.startsWith("direct_") && userId != it } ?: directChat?.id
+    val chat = chats.find { it.id == chatId } ?: directChat ?: Chat(
         id = chatId,
         title = profile?.displayName ?: "Пользователь",
         lastMessage = "",
@@ -213,20 +268,91 @@ fun ProfileScreen(
     var selectedGiftDetail by remember { mutableStateOf<PinnedGift?>(null) }
     var selectedCollectibleDetail by remember { mutableStateOf<CollectibleGift?>(null) }
     var showRatingSheet by remember { mutableStateOf(false) }
-    var showOptionsMenu by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember(activeAccount?.id, userId) { mutableStateOf(false) }
     val isMuted = chat.isMuted
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
-    val isContactAdded = contacts.any { it.isRegistered && it.id == userId }
-    val canManageContact = !isMe && !chat.isBot && !chat.isGroup && !chat.isChannel &&
-        userId != "saved_messages" && (profile != null || (chatId.startsWith("direct_") && userId != chatId))
-    fun toggleContact() {
-        viewModel.setPeerContact(userId, profile?.displayName ?: chat.title, !isContactAdded) { result ->
-            android.widget.Toast.makeText(context, result, android.widget.Toast.LENGTH_SHORT).show()
+    val savedContact = contacts.firstOrNull { it.isRegistered && it.id == userId }
+    val username = profile?.username?.takeIf { it.isNotBlank() }
+    val publicName = profile?.displayName?.takeIf { it.isNotBlank() } ?: username ?: "Пользователь"
+    val displayName = savedContact?.name ?: profile?.displayName?.takeIf { it.isNotBlank() } ?: chat.title
+    val canManageContact = activeAccount != null && !isMe && !chat.isBot && !chat.isGroup &&
+        !chat.isChannel && !chat.isSecret && userId != "saved_messages" && userId.isNotBlank() &&
+        (profile != null || directChatId != null || savedContact != null)
+    var dialog by rememberSaveable(activeAccount?.id, userId) { mutableStateOf<ProfileDialog?>(null) }
+    val dismissDialog = { dialog = null }
+    fun message(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    // Profiles also open by user ID from mentions and search, before a chat exists.
+    fun withChat(action: (String) -> Unit) {
+        if (directChatId != null) action(directChatId)
+        else viewModel.openChatByUid(userId, ::message, action)
+    }
+    fun shareContact() {
+        if (username == null) return
+        // Only share the public handle. Both the local name and the note stay private.
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, profileLink(username))
+        }
+        context.startActivity(Intent.createChooser(intent, "Поделиться контактом"))
+    }
+    if (canManageContact) {
+        when (dialog) {
+            ProfileDialog.Contact -> PeerContactSheet(viewModel, userId, displayName, onDismiss = dismissDialog)
+            ProfileDialog.Remove -> if (savedContact != null) {
+                AlertDialog(
+                    onDismissRequest = dismissDialog,
+                    title = { Text("Удалить контакт?") },
+                    text = {
+                        Text("«$displayName» исчезнет из ваших контактов вместе с личной заметкой. Переписка сохранится.")
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            dismissDialog()
+                            viewModel.setPeerContact(userId, savedContact.name, false, ::message)
+                        }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = { TextButton(onClick = dismissDialog) { Text("Отмена") } },
+                )
+            }
+            ProfileDialog.Secret -> if (!chat.isBlocked) {
+                StartSecretChatDialog(viewModel, navController, userId, displayName, onDismiss = dismissDialog)
+            }
+            ProfileDialog.Qr -> if (username != null) ProfileQrDialog(username, ::shareContact, dismissDialog)
+            ProfileDialog.Block -> AlertDialog(
+                onDismissRequest = dismissDialog,
+                title = { Text(if (chat.isBlocked) "Разблокировать пользователя?" else "Заблокировать пользователя?") },
+                text = { Text(displayName) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dismissDialog()
+                        withChat { id ->
+                            if (chat.isBlocked) viewModel.unblockUser(id) else viewModel.blockUser(id)
+                        }
+                    }) { Text(if (chat.isBlocked) "Разблокировать" else "Заблокировать") }
+                },
+                dismissButton = { TextButton(onClick = dismissDialog) { Text("Отмена") } },
+            )
+            ProfileDialog.Report -> ReportMessageDialog(
+                messageText = "Профиль $publicName",
+                senderDisplayName = publicName,
+                onDismiss = dismissDialog,
+                onSubmitReport = { reason, comment ->
+                    viewModel.submitContentReport(
+                        messageId = "profile_$userId", chatId = chat.id, senderId = userId,
+                        senderDisplayName = publicName, senderUsername = username.orEmpty(),
+                        messageText = "Профиль $publicName", reasonCategory = reason, userComment = comment,
+                    )
+                    dismissDialog()
+                    message("Жалоба отправлена")
+                },
+            )
+            null -> Unit
         }
     }
 
-    // Tab state (0: Подарки, 1: Медиа, 2: Ссылки)
-    var selectedTab by remember { mutableIntStateOf(0) }
+    // Tabs follow the order of the ScrollableTabRow below.
+    var selectedTab by rememberSaveable(userId) { mutableIntStateOf(1) }
     var selectedGiftFilter by remember(userId, userGifts) { mutableStateOf("Все подарки") }
 
     val profileRatingState by remember(userId, isMe) {
@@ -235,7 +361,9 @@ fun ProfileScreen(
         initialValue = viewModel.getUserRatingState(userId = userId, isOwnProfile = isMe)
     )
 
-    val userAvatarsList = rememberAccountPhotos(userId, profile?.profilePicUrl)
+    val publicAvatars = rememberAccountPhotos(userId, profile?.profilePicUrl)
+    val localAvatar = if (savedContact != null) rememberContactPhoto(activeAccount?.id, userId) else null
+    val userAvatarsList = if (localAvatar != null) listOf(localAvatar) + publicAvatars else publicAvatars
     val publications = rememberAccountPhotos(userId, album = ProfilePhotos.Album.PUBLICATION)
     val actualAvatarCount = userAvatarsList.size.coerceAtLeast(1)
     val profilePagerState = rememberPagerState(
@@ -265,12 +393,11 @@ fun ProfileScreen(
     }
 
     Scaffold(
-        containerColor = Color(0xFF000000),
+        containerColor = Color(0xFF181A24),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            // Floating "Отправить подарок" Button (exact Telegram screenshot #2 reference)
-            Surface(
-                color = Color(0xFF000000).copy(alpha = 0.9f),
+            if (selectedTab == 0 && returnToSecretChat == null) Surface(
+                color = Color(0xFF181A24).copy(alpha = 0.9f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -283,7 +410,7 @@ fun ProfileScreen(
                 ) {
                     Button(
                         onClick = {
-                            navController.navigate(AppDestinations.giftsMarketplace(userId, chat.title))
+                            navController.navigate(AppDestinations.giftsMarketplace(userId, publicName))
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -295,7 +422,7 @@ fun ProfileScreen(
                         Text(text = "🎁", fontSize = 18.sp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Отправить подарок ${chat.title.split(" ").firstOrNull() ?: ""}".trim(),
+                            text = "Отправить подарок ${displayName.split(" ").firstOrNull() ?: ""}".trim(),
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             color = Color.White
@@ -313,9 +440,9 @@ fun ProfileScreen(
         ) {
             SpringProfileHeader(
                 state = headerState,
-                backgroundColor = Color(0xFF000000),
-                collapsedTopBarColor = Color(0xFF0B0C10).copy(alpha = 0.96f),
-                heroBottomGradientColor = Color(0xFF000000),
+                backgroundColor = Color(0xFF181A24),
+                collapsedTopBarColor = Color(0xFF1D202D).copy(alpha = 0.96f),
+                heroBottomGradientColor = Color(0xFF181A24),
                 avatarCount = actualAvatarCount,
                 currentAvatarIndex = currentAvatarIndex,
                 avatarContent = { _, _ ->
@@ -336,14 +463,14 @@ fun ProfileScreen(
                                 }
                         ) {
                             if (photo == null) {
-                                ProfileInitials(chat.title, Modifier.fillMaxSize(), large = true)
+                                ProfileInitials(displayName, Modifier.fillMaxSize(), large = true)
                             } else AsyncImage(
                                 model = ImageRequest.Builder(context)
                                     .allowHardware(false)
                                     .data(photo)
                                     .crossfade(true)
                                     .build(),
-                                contentDescription = "Аватар пользователя ${chat.title}",
+                                contentDescription = "Аватар пользователя $displayName",
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )
@@ -384,7 +511,9 @@ fun ProfileScreen(
                 },
                 topBarNavigationIcon = {
                     IconButton(
-                        onClick = { navController.popBackStack() },
+                        onClick = {
+                            if (returnToSecretChat != null) returnToSecretChat() else navController.popBackStack()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .background(Color.Black.copy(alpha = 0.35f), CircleShape)
@@ -419,7 +548,8 @@ fun ProfileScreen(
                         DropdownMenu(
                             expanded = showOptionsMenu,
                             onDismissRequest = { showOptionsMenu = false },
-                            modifier = Modifier.background(Color(0xFF282538))
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = Color(0xFF232635),
                         ) {
                             if (isMe) DropdownMenuItem(
                                 text = { Text("Выбрать фото", color = Color.White) },
@@ -433,49 +563,64 @@ fun ProfileScreen(
                                     )
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Автоудаление", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color.LightGray) },
-                                onClick = { showOptionsMenu = false }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Создать ярлык", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, tint = Color.LightGray) },
-                                onClick = { showOptionsMenu = false }
-                            )
-                        if (canManageContact) DropdownMenuItem(
-                                text = { Text(if (isContactAdded) "Удалить контакт" else "Добавить контакт", color = Color.White) },
-                                leadingIcon = { Icon(if (isContactAdded) Icons.Filled.PersonRemove else Icons.Filled.PersonAdd, contentDescription = null, tint = Color.LightGray) },
-                                onClick = {
-                                toggleContact()
-                                    showOptionsMenu = false
-                                }
-                            )
+                            if (canManageContact) {
+                                if (username != null) DropdownMenuItem(
+                                    text = { Text("Поделиться контактом", color = Color.White) },
+                                    leadingIcon = { Icon(Icons.Filled.Share, null, tint = Color.LightGray) },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        shareContact()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (chat.isBlocked) "Разблокировать" else "Заблокировать", color = Color.White) },
+                                    leadingIcon = { Icon(Icons.Filled.Block, null, tint = Color.LightGray) },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        dialog = ProfileDialog.Block
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (savedContact == null) "Добавить контакт" else "Изменить контакт", color = Color.White) },
+                                    leadingIcon = { Icon(if (savedContact == null) Icons.Filled.PersonAdd else Icons.Filled.Edit, null, tint = Color.LightGray) },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        dialog = ProfileDialog.Contact
+                                    },
+                                )
+                                if (savedContact != null) DropdownMenuItem(
+                                    text = { Text("Удалить контакт", color = Color.White) },
+                                    leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = Color.LightGray) },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        dialog = ProfileDialog.Remove
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Отправить подарок", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = Color(0xFFC084FC)) },
+                                leadingIcon = { Icon(Icons.Filled.ShoppingBag, null, tint = Color.LightGray) },
                                 onClick = {
                                     showOptionsMenu = false
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(30)
-                                        navController.navigate(AppDestinations.giftsMarketplace(userId, chat.title))
-                                    }
-                                }
+                                    navController.navigateSafe(AppDestinations.giftsMarketplace(userId, publicName))
+                                },
                             )
-                            DropdownMenuItem(
+                            if (canManageContact && !chat.isBlocked && returnToSecretChat == null) DropdownMenuItem(
                                 text = { Text("Начать секретный чат", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.LightGray) },
-                                onClick = { showOptionsMenu = false }
+                                modifier = Modifier.testTag("profile_secret_chat"),
+                                leadingIcon = { Icon(Icons.Filled.Lock, null, tint = Color.LightGray) },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    dialog = ProfileDialog.Secret
+                                },
                             )
-                            DropdownMenuItem(
-                                text = { Text("Запретить копирование", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = Color.LightGray) },
-                                onClick = { showOptionsMenu = false }
-                            )
-                            DropdownMenuItem(
+                            if (canManageContact) DropdownMenuItem(
                                 text = { Text("Пожаловаться", color = Color(0xFFF87171)) },
-                                leadingIcon = { Icon(Icons.Filled.ReportProblem, contentDescription = null, tint = Color(0xFFF87171)) },
-                                onClick = { showOptionsMenu = false }
+                                leadingIcon = { Icon(Icons.Filled.ReportProblem, null, tint = Color(0xFFF87171)) },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    dialog = ProfileDialog.Report
+                                },
                             )
                         }
                     }
@@ -486,8 +631,8 @@ fun ProfileScreen(
                         horizontalAlignment = if (expandFraction > 0.5f) Alignment.Start else Alignment.CenterHorizontally
                     ) {
                         LiquidGlassNameBubble(
-                            name = chat.title,
-                            accentColor = Color(0xFFC084FC),
+                            name = displayName,
+                            accentColor = if (returnToSecretChat == null) Color(0xFFC084FC) else Color(0xFF80D878),
                             isCompact = isCompactTopBar,
                             testTag = "profile_name_bubble",
                             trailingContent = pinnedCollectible?.let { col ->
@@ -502,7 +647,12 @@ fun ProfileScreen(
 
                         Spacer(modifier = Modifier.height(if (isCompactTopBar) 2.dp else 4.dp))
 
-                        UserRatingLevelStatusRow(
+                        if (returnToSecretChat != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Lock, null, Modifier.size(15.dp), tint = Color(0xFF80D878))
+                                Text(" Секретный чат", color = Color(0xFF80D878), fontSize = 14.sp)
+                            }
+                        } else UserRatingLevelStatusRow(
                             level = profileRatingState.level,
                                 statusText = if (chat.isBot) "бот" else presence?.label.orEmpty(),
                                 isOnline = presence?.online == true,
@@ -550,6 +700,15 @@ fun ProfileScreen(
                                 onClick = { navController.navigate("settings") }
                             )
                         }
+                    } else if (returnToSecretChat != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TelegramProfileButton(icon = Icons.Filled.Message, text = "Чат",
+                                modifier = Modifier.weight(1f), onClick = returnToSecretChat)
+                            if (onShowKey != null) TelegramProfileButton(
+                                icon = Icons.Filled.Lock, text = "Ключ шифрования",
+                                modifier = Modifier.weight(2f), onClick = onShowKey
+                            )
+                        }
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -561,7 +720,16 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("profile_action_chat"),
-                                onClick = { navController.navigate("chat/$chatId") }
+                                onClick = {
+                                    withChat { id ->
+                                        val previous = navController.previousBackStackEntry
+                                        val fromChat = previous?.destination?.route == AppDestinations.CHAT &&
+                                            previous.arguments?.getString("chatId") == id
+                                        if (!fromChat || !navController.popBackStack()) {
+                                            navController.navigateSafe(AppDestinations.chat(id))
+                                        }
+                                    }
+                                }
                             )
                             TelegramProfileButton(
                                 icon = if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications,
@@ -570,30 +738,34 @@ fun ProfileScreen(
                                     .weight(1f)
                                     .testTag("profile_action_mute"),
                                 onClick = {
-                                    val nextMuted = !isMuted
-                                    viewModel.toggleMute(chatId, nextMuted)
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        if (nextMuted) "Уведомления выключены" else "Уведомления включены",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
+                                    withChat { id ->
+                                        viewModel.toggleMute(id, !isMuted)
+                                        message(if (!isMuted) "Уведомления выключены" else "Уведомления включены")
+                                    }
                                 }
                             )
                             val profileCallManager: com.example.webrtc.CallManager = org.koin.compose.koinInject()
+                            fun startCall(video: Boolean) {
+                                if (chat.isBlocked) {
+                                    message("Разблокируйте пользователя, чтобы позвонить")
+                                    return
+                                }
+                                withChat { id ->
+                                    profileCallManager.startOutgoingCall(
+                                        chatId = id,
+                                        peerName = displayName,
+                                        peerAvatarUrl = publicAvatars.firstOrNull().orEmpty(),
+                                        isVideo = video
+                                    )
+                                }
+                            }
                             TelegramProfileButton(
                                 icon = Icons.Filled.Call,
                                 text = "Звонок",
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("profile_action_call"),
-                                onClick = {
-                                    profileCallManager.startOutgoingCall(
-                                        chatId = chatId,
-                                        peerName = chat?.title ?: chatId,
-                                        peerAvatarUrl = userAvatarsList.firstOrNull().orEmpty(),
-                                        isVideo = false
-                                    )
-                                }
+                                onClick = { startCall(false) }
                             )
                             TelegramProfileButton(
                                 icon = Icons.Filled.Videocam,
@@ -601,24 +773,7 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("profile_action_video"),
-                                onClick = {
-                                    profileCallManager.startOutgoingCall(
-                                        chatId = chatId,
-                                        peerName = chat?.title ?: chatId,
-                                        peerAvatarUrl = userAvatarsList.firstOrNull().orEmpty(),
-                                        isVideo = true
-                                    )
-                                }
-                            )
-                            TelegramProfileButton(
-                                icon = Icons.Filled.ShoppingBag,
-                                text = "Подарок",
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("profile_action_gift"),
-                                onClick = {
-                                    navController.navigate(AppDestinations.giftsMarketplace(userId, chat.title))
-                                }
+                                onClick = { startCall(true) }
                             )
                         }
                     }
@@ -636,63 +791,60 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-                val username = profile?.username?.takeIf { it.isNotBlank() }
-                    ?: chat.title.takeIf { it.startsWith("@") }
-                if (username != null) {
+                if (username != null || !savedContact?.note.isNullOrBlank() || !profile?.bio.isNullOrBlank() ||
+                    !profile?.dateOfBirth.isNullOrBlank()) {
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1D23))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF202331),
                         ) {
-                            InfoItem(
-                                title = username,
-                                subtitle = "Имя пользователя",
-                                onClick = {
-                                    clipboardManager.setText(AnnotatedString(username))
-                                    android.widget.Toast.makeText(context, "Имя пользователя скопировано", android.widget.Toast.LENGTH_SHORT).show()
+                            Column(Modifier.padding(vertical = 4.dp)) {
+                                profile?.bio?.takeIf { it.isNotBlank() }?.let {
+                                    UserProfileField(it, "О себе")
                                 }
-                            )
+                                if (username != null) UserProfileField(
+                                    value = username,
+                                    label = "Имя пользователя",
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(username))
+                                        message("Имя пользователя скопировано")
+                                    },
+                                    onQrClick = if (canManageContact) { { dialog = ProfileDialog.Qr } } else null,
+                                )
+                                profile?.dateOfBirth?.takeIf { it.isNotBlank() }?.let {
+                                    UserProfileField(it, "День рождения")
+                                }
+                                savedContact?.note?.takeIf { it.isNotBlank() }?.let {
+                                    UserProfileField(it, "Заметка · видна только вам", onClick = {
+                                        dialog = ProfileDialog.Contact
+                                    })
+                                }
+                            }
                         }
                     }
                 }
 
-            // 3. "ДОБАВИТЬ В КОНТАКТЫ" Button
-                    if (canManageContact) {
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                                    .clickable { toggleContact() },
-                        color = Color(0xFF1B1D23),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                if (canManageContact && savedContact == null) {
+                    item {
+                        Surface(
+                            onClick = { dialog = ProfileDialog.Contact },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("profile_add_contact"),
+                            color = Color(0xFF202331),
+                            shape = RoundedCornerShape(18.dp),
                         ) {
-                            Icon(
-                                if (isContactAdded) Icons.Filled.PersonRemove else Icons.Filled.PersonAdd,
-                                contentDescription = null,
-                                tint = Color.LightGray,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = if (isContactAdded) "Удалить из контактов" else "Добавить в контакты",
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            ) {
+                                Icon(Icons.Filled.PersonAdd, null, tint = Color(0xFFA5ACC0))
+                                Text("Добавить в контакты", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                            }
                         }
                     }
                 }
-            }
-
-            // 4. CONTENT TABS: "Подарки 💕🧸🎁", "Медиа", "Ссылки"
             item {
                 Spacer(modifier = Modifier.height(10.dp))
                 ScrollableTabRow(
@@ -925,7 +1077,7 @@ fun ProfileScreen(
     // Telegram-style Rating BottomSheet
     if (showRatingSheet) {
         UserRatingBottomSheet(
-            userName = chat.title,
+            userName = displayName,
             isOwnProfile = isMe,
             ratingState = profileRatingState,
             onDismiss = { showRatingSheet = false }

@@ -21,6 +21,7 @@ import com.example.data.EntityType
 import com.example.data.ProfilePhotos
 import com.example.data.repository.FirestoreChatRepositoryImpl
 import com.example.ui.channel.ChannelCustomizationManager
+import com.example.ui.contacts.rememberContactPhoto
 
 @Composable
 internal fun rememberAccountPhotos(
@@ -70,7 +71,8 @@ internal fun rememberChatAvatar(chat: Chat): String? {
     val uid = if (chat.id.startsWith("direct_")) {
         FirestoreChatRepositoryImpl.resolveOtherUserId(chat.id, account.id) ?: return null
     } else chat.id
-    return rememberAccountPhotos(uid, thumbnail = true).firstOrNull()
+    val localAvatar = if (chat.isContact) rememberContactPhoto(uid) else null
+    return localAvatar ?: rememberAccountPhotos(uid, thumbnail = true).firstOrNull()
 }
 
 @Composable

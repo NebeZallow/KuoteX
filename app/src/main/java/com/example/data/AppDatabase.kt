@@ -469,7 +469,7 @@ interface QueuedMessageDao {
         UserPrivacyRuleEntity::class,
         ChannelPostCommentEntity::class
     ],
-    version = 33,
+    version = 34,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -531,7 +531,10 @@ class MessengerRepository(
     val allAccounts: Flow<List<UserAccount>> = userDao.getAllAccounts().map { list -> list.map { it.copy(sessionToken = it.sessionToken?.let { token -> CryptoManager.decrypt(token) }) } }
     val allChats: Flow<List<Chat>> = chatDao.getAllChats()
     val allDrafts: Flow<List<Draft>> = draftDao.getAllDrafts()
-    val allContacts: Flow<List<Contact>> = contactDao.getAllContacts().map { list -> list.map { it.copy(name = CryptoManager.decrypt(it.name), phoneNumber = it.phoneNumber?.let { phone -> CryptoManager.decrypt(phone) }) } }
+    val allContacts: Flow<List<Contact>> = contactDao.getAllContacts().map { list ->
+        list.map { it.copy(name = CryptoManager.decrypt(it.name),
+            phoneNumber = it.phoneNumber?.let(CryptoManager::decrypt), note = CryptoManager.decrypt(it.note)) }
+    }
     val undeliveredMessagesCount: Flow<Int> = messageDao.getUndeliveredMessagesCount()
     val undeliveredMessages: Flow<List<Message>> = messageDao.getUndeliveredMessages()
 
@@ -917,15 +920,19 @@ class MessengerRepository(
         chatDao.deleteChat(chatId)
     }
     suspend fun deleteAccount(accountId: String) = userDao.deleteAccount(accountId)
-    suspend fun insertContact(contact: Contact) = contactDao.insertContact(contact.copy(name = CryptoManager.encrypt(contact.name), phoneNumber = contact.phoneNumber?.let { CryptoManager.encrypt(it) }))
+    suspend fun insertContact(contact: Contact) = contactDao.insertContact(contact.copy(
+        name = CryptoManager.encrypt(contact.name), phoneNumber = contact.phoneNumber?.let(CryptoManager::encrypt),
+        note = CryptoManager.encrypt(contact.note)
+    ))
     suspend fun deleteContact(contactId: String) = contactDao.deleteContact(contactId)
 
-    suspend fun setPeerContact(owner: String, peer: String, name: String, added: Boolean) {
+    suspend fun setPeerContact(owner: String, peer: String, name: String, added: Boolean, note: String = "") {
         require(owner.isNotBlank() && peer.isNotBlank() && owner != peer)
         val key = peerContactPrefix(owner) + peer
         val chatId = com.example.data.repository.FirestoreChatRepositoryImpl.getDirectChatId(owner, peer)
         if (added) {
-            insertContact(Contact(key, name.trim().ifBlank { peer }, null, isRegistered = true))
+            require(name.isNotBlank() && name.trim().length <= 128 && note.length <= 128)
+            insertContact(Contact(key, name.trim(), null, isRegistered = true, note = note.trim()))
         } else {
             deleteContact(key)
         }
@@ -937,10 +944,14 @@ class MessengerRepository(
 // Keep the single Room primary key unique across accounts on a shared device.
 private fun peerContactPrefix(owner: String) = "peer:${owner.length}:$owner:"
 
+internal fun localContactKey(owner: String, id: String) = "phone:${owner.length}:$owner:$id"
+
 internal fun contactsForAccount(contacts: List<Contact>, owner: String?): List<Contact> {
     val prefix = owner?.let(::peerContactPrefix)
+    val localPrefix = owner?.let { localContactKey(it, "") }
     return contacts.mapNotNull { contact ->
         when {
+            contact.id.startsWith("phone:") -> contact.takeIf { localPrefix != null && it.id.startsWith(localPrefix) }
             !contact.id.startsWith("peer:") -> contact
             prefix != null && contact.id.startsWith(prefix) -> contact.copy(id = contact.id.removePrefix(prefix))
             else -> null

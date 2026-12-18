@@ -5,6 +5,11 @@ import com.example.data.AvatarStorageManager
 import com.example.ui.channel.ChannelCustomizationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import com.example.data.secret.SecretInbox
+import com.example.data.secret.SecretChatRepository
+import com.example.data.secret.SECRET_PREFIX
 import kotlinx.coroutines.delay
 
 import com.example.auth.FirebaseAuthManager
@@ -84,7 +89,8 @@ data class Contact(
     @PrimaryKey val id: String,
     val name: String,
     val phoneNumber: String?,
-    val isRegistered: Boolean = true
+    val isRegistered: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "''") val note: String = ""
 )
 
 data class ScannedUserProfileResult(
@@ -1077,6 +1083,50 @@ class AppViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
+    internal val secretRepository by lazy { SecretChatRepository(com.example.di.Injector.get().context.applicationContext) }
+    internal val signedInUid: StateFlow<String?> get() = activeFirebaseUid
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal val secretInbox = activeFirebaseUid.flatMapLatest { uid ->
+        kotlinx.coroutines.flow.flow {
+            emit(SecretInbox(loading = uid != null))
+            if (uid != null) emitAll(secretRepository.inbox(uid))
+        }.catch { emit(SecretInbox(loading = false, failed = true)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), SecretInbox())
+
+    private val viewedSecrets = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    internal fun markSecretViewed(id: String, timestamp: Long) {
+        viewedSecrets.update { it + (id to timestamp) }
+    }
+
+    // Presentation only. Neither private names nor secret destinations belong in ordinary
+    // message metadata, quoted messages, forwarding targets or the send queue.
+    internal val chatList = combine(chats, contacts, secretInbox, activeFirebaseUid, viewedSecrets) {
+        regular, saved, inbox, owner, viewed ->
+        if (owner == null) return@combine emptyList<Chat>()
+        val names = saved.filter { it.isRegistered }.associate { it.id to it.name }
+        val direct = regular.filterNot { it.isSecret || it.id.startsWith(SECRET_PREFIX) }.map { chat ->
+            val name = resolveOtherUserId(chat.id, owner)?.let { names[it] }
+            if (name == null) chat else chat.copy(title = name)
+        }
+        val byPeer = direct.mapNotNull { chat -> resolveOtherUserId(chat.id, owner)?.let { it to chat } }.toMap()
+        direct + inbox.sessions.mapNotNull { session ->
+            val ordinary = byPeer[session.peer]
+            if (session.owner != owner || ordinary?.isBlocked == true) return@mapNotNull null
+            Chat(
+                id = SECRET_PREFIX + session.id, title = names[session.peer] ?: ordinary?.title ?: session.peerName,
+                isSecret = true, isContact = session.peer in names, lastMessageTimestamp = session.updated,
+                lastMessage = when {
+                    session.canAccept -> "Приглашение в секретный чат"
+                    session.pending -> "Ожидаем подтверждения"
+                    else -> "Секретный чат"
+                },
+                unreadCount = if (session.incoming && (viewed[session.id] ?: 0L) < session.updated) 1 else 0
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
+
     val undeliveredMessagesCount: StateFlow<Int> = repository.undeliveredMessagesCount
         .stateIn(
             scope = viewModelScope,
@@ -1571,44 +1621,50 @@ class AppViewModel(
     }
 
     
-    fun syncContacts(deviceContacts: List<Contact>) {
-        viewModelScope.launch {
-            val saved = com.example.data.contactsForAccount(repository.allContacts.firstOrNull().orEmpty(), activeFirebaseUid.value)
-                .mapNotNull { it.phoneNumber?.filter(Char::isDigit) }.toMutableSet()
-            deviceContacts.forEach { contact ->
-                val digits = contact.phoneNumber?.filter(Char::isDigit).orEmpty()
-                if (digits.isNotEmpty() && saved.add(digits)) {
-                    repository.insertContact(contact.copy(isRegistered = false))
-                }
+    private val contactWriteLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun importDeviceContacts(owner: String, list: List<Contact>): Int = contactWriteLock.withLock {
+        val saved = com.example.data.contactsForAccount(repository.allContacts.firstOrNull().orEmpty(), owner)
+            .mapNotNull { it.phoneNumber?.filter(Char::isDigit) }.toMutableSet()
+        var count = 0
+        for (contact in list) {
+            val digits = contact.phoneNumber?.filter(Char::isDigit).orEmpty()
+            if (contact.name.isNotBlank() && digits.isNotEmpty() && saved.add(digits)) {
+                repository.insertContact(contact.copy(
+                    id = com.example.data.localContactKey(owner, java.util.UUID.randomUUID().toString()),
+                    isRegistered = false
+                ))
+                count++
             }
         }
+        count
+    }
+
+    fun syncContacts(deviceContacts: List<Contact>) {
+        val owner = activeFirebaseUid.value ?: return
+        viewModelScope.launch(Dispatchers.IO) { importDeviceContacts(owner, deviceContacts) }
     }
 
     fun syncDeviceContactsFromPhone(context: Context, onComplete: ((Int) -> Unit)? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val deviceList = com.example.utils.CountryPhoneHelper.fetchDeviceContacts(context)
-            var addedCount = 0
-            val existing = contacts.value
-            deviceList.forEach { devContact ->
-                val cleanDigits = devContact.phoneNumber.filter { it.isDigit() }
-                val alreadyExists = existing.any { c ->
-                    (c.phoneNumber != null && c.phoneNumber.filter { it.isDigit() } == cleanDigits) ||
-                    c.name.equals(devContact.name, ignoreCase = true)
+        val owner = activeFirebaseUid.value
+        if (owner == null) {
+            onComplete?.invoke(-1)
+            return
+        }
+        viewModelScope.launch {
+            val count = try {
+                withContext(Dispatchers.IO) {
+                    val list = com.example.utils.CountryPhoneHelper.fetchDeviceContacts(context).map {
+                        Contact("", it.name, it.phoneNumber, isRegistered = false)
+                    }
+                    importDeviceContacts(owner, list)
                 }
-                if (!alreadyExists && devContact.name.isNotBlank()) {
-                    val newContact = Contact(
-                        id = java.util.UUID.randomUUID().toString(),
-                        name = devContact.name,
-                        phoneNumber = devContact.phoneNumber,
-                        isRegistered = false
-                    )
-                    repository.insertContact(newContact)
-                    addedCount++
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                -1
             }
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                onComplete?.invoke(addedCount)
-            }
+            if (owner == activeFirebaseUid.value) onComplete?.invoke(count)
         }
     }
 
@@ -1619,46 +1675,49 @@ class AppViewModel(
         notes: String = "",
         syncWithDevice: Boolean = false,
         context: Context? = null,
+        onError: ((String) -> Unit)? = null,
         onComplete: ((Contact) -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            val contactId = java.util.UUID.randomUUID().toString()
-            val fullName = listOf(firstName.trim(), lastName.trim()).filter { it.isNotBlank() }.joinToString(" ").ifBlank { phoneNumber.trim() }
-            val cleanPhone = phoneNumber.trim()
-
-            if (syncWithDevice && context != null) {
-                com.example.utils.CountryPhoneHelper.saveContactToDevice(
-                    context = context,
-                    firstName = firstName,
-                    lastName = lastName,
-                    phoneNumber = cleanPhone,
-                    notes = notes
-                )
-            }
-
-            val newContact = Contact(
-                id = contactId,
-                name = fullName,
-                phoneNumber = cleanPhone,
-                isRegistered = false
-            )
-            repository.insertContact(newContact)
-            onComplete?.invoke(newContact)
+        val owner = activeFirebaseUid.value
+        val fullName = listOf(firstName.trim(), lastName.trim()).filter(String::isNotEmpty).joinToString(" ")
+        val cleanPhone = phoneNumber.filterNot { it in " ()-" }
+        val error = when {
+            owner == null -> "Войдите в аккаунт KuoteX"
+            firstName.isBlank() || fullName.length > 128 -> "Укажите имя длиной до 128 символов"
+            !Regex("[+][1-9][0-9]{6,14}").matches(cleanPhone) -> "Проверьте код страны и номер телефона"
+            notes.length > 128 -> "Сократите заметку до 128 символов"
+            else -> null
         }
-    }
-
-    fun addContact(name: String, phoneNumberOrUsername: String, onComplete: ((Contact) -> Unit)? = null) {
+        if (owner == null || error != null) {
+            onError?.invoke(error ?: "Войдите в аккаунт KuoteX")
+            return
+        }
         viewModelScope.launch {
-            val contactId = java.util.UUID.randomUUID().toString()
-            val cleanValue = phoneNumberOrUsername.trim()
-            val newContact = Contact(
-                id = contactId,
-                name = name.ifBlank { cleanValue },
-                phoneNumber = cleanValue,
-                isRegistered = false
-            )
-            repository.insertContact(newContact)
-            onComplete?.invoke(newContact)
+            val contact = Contact(com.example.data.localContactKey(owner, java.util.UUID.randomUUID().toString()),
+                fullName, cleanPhone, isRegistered = false, note = notes.trim())
+            val failure = try {
+                withContext(Dispatchers.IO) {
+                    contactWriteLock.withLock {
+                        val existing = com.example.data.contactsForAccount(repository.allContacts.firstOrNull().orEmpty(), owner)
+                        if (existing.any { it.phoneNumber?.filter(Char::isDigit) == cleanPhone.drop(1) }) {
+                            return@withLock "Этот номер уже есть в контактах"
+                        }
+                        if (activeFirebaseUid.value != owner) return@withLock "Аккаунт изменился"
+                        repository.insertContact(contact)
+                        // Private KuoteX notes never leave the app, even with device sync enabled.
+                        if (syncWithDevice && (context == null || !com.example.utils.CountryPhoneHelper.saveContactToDevice(
+                                context, firstName, lastName, cleanPhone, ""))) {
+                            return@withLock "Контакт сохранён в KuoteX. Не удалось записать его в телефон."
+                        }
+                        null
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Не удалось сохранить контакт"
+            }
+            if (failure == null) onComplete?.invoke(contact) else onError?.invoke(failure)
         }
     }
 
@@ -1700,54 +1759,29 @@ class AppViewModel(
             )
         }
 
-        // 1. Search Room accounts
-        val matchedAccount = try {
-            repository.searchAccountsSync(target).firstOrNull { acc ->
-                acc.username.removePrefix("@").equals(target, ignoreCase = true) ||
-                acc.displayName.equals(target, ignoreCase = true) ||
-                acc.id == target ||
-                (cleanDigits.length >= 7 && acc.phoneNumber.filter { it.isDigit() }.endsWith(cleanDigits.takeLast(7)))
-            }
-        } catch (_: Exception) {
-            null
+        // A public handle must resolve exactly. A display name or phone suffix is not an identity.
+        val account = when {
+            trimmed.startsWith("kuotex://user/") -> FirestoreUserDirectory.findByUid(target)
+            target.matches(Regex("[a-zA-Z0-9_.+-]{1,63}")) && !target.all(Char::isDigit) ->
+                FirestoreUserDirectory.search("@$target")
+                    .firstOrNull { it.status != com.example.data.DirectoryStatus.LOADING }
+                    ?.users?.firstOrNull { it.username.removePrefix("@").equals(target, ignoreCase = true) }
+            else -> null
         }
-
-        if (matchedAccount != null) {
-            val isAlreadyContact = contacts.value.any { c ->
-                    c.id == matchedAccount.id ||
-                (matchedAccount.phoneNumber.isNotBlank() && c.phoneNumber == matchedAccount.phoneNumber)
-            }
+        if (account != null) {
+            val saved = contacts.value.firstOrNull { it.isRegistered && it.id == account.id }
             return@withContext ScannedUserProfileResult(
-                id = matchedAccount.id,
-                username = matchedAccount.username.removePrefix("@"),
-                displayName = matchedAccount.displayName,
-                avatarUrl = matchedAccount.profilePicUrl,
-                bio = matchedAccount.bio,
-                phoneNumber = matchedAccount.phoneNumber.takeIf { it.isNotBlank() },
-                isBot = false,
-                isContact = isAlreadyContact,
-                isSelf = matchedAccount.id == myId
+                id = account.id, username = account.username.removePrefix("@"),
+                displayName = saved?.name ?: account.displayName, avatarUrl = account.profilePicUrl,
+                isContact = saved != null, isSelf = account.id == myId
             )
         }
-
-        // 2. Search local contacts
-        val matchedContact = contacts.value.firstOrNull { c ->
-            c.name.equals(target, ignoreCase = true) ||
-            c.id == target ||
-            (c.phoneNumber != null && cleanDigits.length >= 7 && c.phoneNumber.filter { it.isDigit() }.endsWith(cleanDigits.takeLast(7)))
-        }
-
-        if (matchedContact != null) {
-            return@withContext ScannedUserProfileResult(
-                id = matchedContact.id,
-                username = target,
-                displayName = matchedContact.name,
-                avatarUrl = null,
-                bio = "",
-                phoneNumber = matchedContact.phoneNumber,
-                isBot = false,
-                isContact = true
-            )
+        if (trimmed.startsWith("tel:") && cleanDigits.length >= 7) {
+            contacts.value.firstOrNull { it.phoneNumber?.filter(Char::isDigit) == cleanDigits }?.let {
+                return@withContext ScannedUserProfileResult(
+                    id = it.id, username = "", displayName = it.name, phoneNumber = it.phoneNumber, isContact = true
+                )
+            }
         }
 
         // 3. Search bots
@@ -1771,21 +1805,45 @@ class AppViewModel(
         return@withContext null
     }
 
+    fun savePeerContact(peerId: String, name: String, note: String, onResult: (Boolean, String) -> Unit) {
+        changePeerContact(peerId, name, true, note, onResult)
+    }
+
     fun setPeerContact(peerId: String, name: String, added: Boolean, onResult: (String) -> Unit) {
+        val note = contacts.value.firstOrNull { it.id == peerId && it.isRegistered }?.note.orEmpty()
+        changePeerContact(peerId, name, added, note) { _, message -> onResult(message) }
+    }
+
+    private fun changePeerContact(
+        peerId: String, name: String, added: Boolean, note: String, onResult: (Boolean, String) -> Unit
+    ) {
         val owner = activeFirebaseUid.value
-        if (owner == null || peerId.isBlank() || peerId == owner || peerId == "saved_messages") {
-            onResult("Не удалось определить аккаунт")
+        if (owner == null || peerId.isBlank() || peerId == owner || peerId == "saved_messages" || '/' in peerId) {
+            onResult(false, "Не удалось определить аккаунт")
             return
         }
+        val editing = contacts.value.any { it.id == peerId && it.isRegistered }
         viewModelScope.launch {
             try {
-                repository.setPeerContact(owner, peerId, name, added)
-                onResult(if (added) "Контакт добавлен" else "Контакт удалён")
+                repository.setPeerContact(owner, peerId, name, added, note)
+                if (!added) {
+                    val context = com.example.di.Injector.get().context.applicationContext
+                    if (!com.example.ui.contacts.deleteContactPhoto(context, owner, peerId)) {
+                        onResult(false, "Контакт удалён. Не удалось удалить локальное фото.")
+                        return@launch
+                    }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                onResult("Не удалось изменить контакты")
+            } catch (_: Exception) {
+                onResult(false, "Не удалось изменить контакты")
+                return@launch
             }
+            if (activeFirebaseUid.value == owner) onResult(true, when {
+                !added -> "Контакт удалён"
+                editing -> "Контакт изменён"
+                else -> "${name.trim()} теперь в списке ваших контактов"
+            })
         }
     }
 
@@ -2695,11 +2753,13 @@ class AppViewModel(
         replyIsFragmentQuote: Boolean = false,
         onSaved: ((Message) -> Unit)? = null
     ) {
+        if (chatId.startsWith(SECRET_PREFIX)) return
         viewModelScope.launch {
             val sendStartTime = System.currentTimeMillis()
 
             // Check Telegram Moderation & Spambot restrictions
             val targetChat = repository.allChats.firstOrNull()?.find { it.id == chatId }
+            if (targetChat?.isSecret == true) return@launch
             val isBotOrSpecial = targetChat?.isBot == true || targetChat?.isChannel == true || targetChat?.isGroup == true || chatId == "botfather"
             val existingMessages = repository.getMessages(chatId).firstOrNull() ?: emptyList()
             val hasPriorInteraction = existingMessages.any { it.senderId != senderId && !it.senderId.startsWith("system") }
@@ -2734,6 +2794,7 @@ class AppViewModel(
                 val remotePeerId = if (chatId.startsWith("group_")) "" else firebaseUid?.let { resolveOtherUserId(chatId, it) }
                 val fsRepo = firestoreChatRepository
                 if (firebaseUid != null && remotePeerId != null && fsRepo != null &&
+                    (chatId.startsWith("group_") || senderId == firebaseUid) &&
                     com.example.data.safeCurrentFirebaseUser()?.uid == firebaseUid) {
                     val fsResult = fsRepo.sendMessage(
                         chatId = chatId,
@@ -3205,12 +3266,6 @@ class AppViewModel(
     }
     fun cancel2FA() {
         _requires2FA.value = null
-    }
-    fun createSecretChat(contactId: String) {
-        viewModelScope.launch {
-            val chat = Chat(id = java.util.UUID.randomUUID().toString(), title = "Secret Chat", isGroup = false, isSecret = true, lastMessage = "")
-            repository.insertChat(chat)
-        }
     }
     fun createChat(
         name: String,

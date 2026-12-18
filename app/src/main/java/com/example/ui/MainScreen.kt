@@ -240,18 +240,6 @@ fun MainAppNavigation(
                 e.printStackTrace()
             }
 
-            // Automatic background contact synchronization on backend/local DB
-            try {
-                if (androidx.core.content.ContextCompat.checkSelfPermission(
-                        context,
-                        android.Manifest.permission.READ_CONTACTS
-                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) {
-                    viewModel.syncDeviceContactsFromPhone(context)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
         }
     }
     
@@ -487,35 +475,9 @@ fun MainAppNavigation(
                     }
                 ) {
             if (showCreateSecretChatDialog) {
-                var secretChatName by remember { mutableStateOf("") }
-                AlertDialog(
-                    onDismissRequest = { showCreateSecretChatDialog = false },
-                    title = { Text("New Secret Chat") },
-                    text = {
-                        OutlinedTextField(
-                            value = secretChatName,
-                            onValueChange = { secretChatName = it },
-                            label = { Text("Contact Name") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                viewModel.createSecretChat(secretChatName)
-                                showCreateSecretChatDialog = false
-                            },
-                            enabled = secretChatName.isNotBlank()
-                        ) {
-                            Text("Create")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showCreateSecretChatDialog = false }) {
-                            Text("Cancel")
-                        }
-                    }
-                )
+                com.example.ui.secret.SecretChatPicker(viewModel, mainNavController) {
+                    showCreateSecretChatDialog = false
+                }
             }
             if (showCreateGroupDialog) {
                 CreateChatDialog(
@@ -1096,7 +1058,13 @@ fun ChatListScreen(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
-    val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val chats by viewModel.chatList.collectAsStateWithLifecycle()
+    val secrets by viewModel.secretInbox.collectAsStateWithLifecycle()
+    val secretPeers = remember(secrets) { secrets.sessions.associate { it.id to it.peer } }
+    var showSecretPicker by remember { mutableStateOf(false) }
+    if (showSecretPicker) com.example.ui.secret.SecretChatPicker(viewModel, navController) {
+        showSecretPicker = false
+    }
     val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val typingChats by viewModel.typingChats.collectAsState()
     val customFolders by viewModel.chatFolders.collectAsStateWithLifecycle()
@@ -1582,6 +1550,14 @@ fun ChatListScreen(
                                 onCreateChannelClick()
                             },
                             leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Новый секретный чат") },
+                            onClick = {
+                                showTopMenu = false
+                                showSecretPicker = true
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) }
                         )
                         DropdownMenuItem(
                             text = { Text("Папки с чатами") },
@@ -2114,7 +2090,11 @@ fun ChatListScreen(
                             }
                         }
 
-                        SwipeableChatListItem(
+                        if (chat.isSecret) {
+                            val enter = { navController.navigateSafe("chat/${chat.id}") }
+                            ChatListItem(chat = chat, onClick = enter, onAvatarClick = enter, onLongClick = enter,
+                                secretPeer = secretPeers[chat.id.removePrefix(com.example.data.secret.SECRET_PREFIX)])
+                        } else SwipeableChatListItem(
                             chat = chat, 
                             isTyping = typingChats.contains(chat.id),
                             draftText = drafts[chat.id],
@@ -2306,7 +2286,7 @@ fun ChatListScreen(
                     is ChatTabItem.Channels -> chats.filter { it.isChannel && !it.isArchived && !it.isBlocked }
                     is ChatTabItem.Bots -> chats.filter { it.isBot && !it.isArchived && !it.isBlocked }
                     is ChatTabItem.Custom -> chats.filter { !it.isArchived && !it.isBlocked && menuTab.folder.matches(it) }
-                }
+                }.filterNot { it.isSecret }
             }
             val isAllMuted = tabChats.isNotEmpty() && tabChats.all { it.isMuted }
 
@@ -2724,7 +2704,8 @@ fun SwipeableChatListItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatListItem(
-    chat: Chat, 
+    chat: Chat,
+    secretPeer: String? = null,
     isTyping: Boolean = false, 
     draftText: String? = null,
     folderTags: List<FolderTagInfo> = emptyList(),
@@ -2740,7 +2721,7 @@ fun ChatListItem(
         chat.isBot -> "Бот"
         else -> "Личный чат"
     }
-    val presence = if (chat.isGroup || chat.isChannel || chat.isBot || chat.isBlocked) null
+    val presence = if (chat.isSecret || chat.isGroup || chat.isChannel || chat.isBot || chat.isBlocked) null
         else rememberPresence(chat.id)
     val presenceLabel = presence?.label
 
@@ -2832,6 +2813,9 @@ fun ChatListItem(
             contentAlignment = Alignment.Center
         ) {
             when {
+                chat.isSecret && secretPeer != null -> {
+                    com.example.ui.secret.SecretAvatar(secretPeer, chat.title, Modifier.fillMaxSize())
+                }
                 isBotFatherChat -> {
                     com.example.ui.bot.BotFatherAvatar(size = 54.dp)
                 }
@@ -2874,7 +2858,7 @@ fun ChatListItem(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (chat.isSecret) {
-                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFF4CAF50))
+                    Icon(Icons.Filled.Lock, contentDescription = "Секретный чат", modifier = Modifier.size(15.dp), tint = com.example.ui.secret.secretTint())
                     Spacer(Modifier.width(4.dp))
                 } else if (chat.isChannel) {
                     Icon(Icons.Filled.Campaign, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
@@ -2887,10 +2871,10 @@ fun ChatListItem(
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
-                    text = chat.title, 
-                    style = MaterialTheme.typography.titleMedium, 
-                    fontWeight = FontWeight.Bold, 
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = chat.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (chat.isSecret) com.example.ui.secret.secretTint() else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -4079,263 +4063,203 @@ fun GroupAdminScreen(viewModel: AppViewModel, chatId: String, navController: Nav
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, com.google.accompanist.permissions.ExperimentalPermissionsApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
-    var searchQuery by remember { mutableStateOf("") }
-    var sortByName by remember { mutableStateOf(true) }
-
+    val context = LocalContext.current
+    val owner by viewModel.signedInUid.collectAsStateWithLifecycle()
+    val dbContacts by viewModel.contacts.collectAsStateWithLifecycle()
+    var searchQuery by rememberSaveable(owner) { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    var requestSearch by remember { mutableStateOf(false) }
+    var ascending by rememberSaveable { mutableStateOf(true) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
-    var showQrScanner by remember { mutableStateOf(false) }
-    var showAddContactDialog by remember { mutableStateOf(false) }
+    var showSecretPicker by remember(owner) { mutableStateOf(false) }
+    var showQrScanner by remember(owner) { mutableStateOf(false) }
+    var showAddContactDialog by rememberSaveable(owner) { mutableStateOf(false) }
+    var peer by remember(owner) { mutableStateOf<UserAccount?>(null) }
+    var phoneContact by remember(owner) { mutableStateOf<Contact?>(null) }
+    var importing by remember(owner) { mutableStateOf(false) }
 
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val dbContacts by viewModel.contacts.collectAsState()
-    val account = LocalActiveAccount.current
-    val directory by remember(searchQuery) {
-        if (searchQuery.any { it.isLetter() }) com.example.data.FirestoreUserDirectory.search(searchQuery)
-        else kotlinx.coroutines.flow.flowOf(com.example.data.DirectoryPage())
-    }.collectAsState(initial = com.example.data.DirectoryPage())
-    val directoryUsers = directory.users.distinctBy { it.id }.filterNot { it.id == account?.id }
-    val showContactError: (String) -> Unit = { message ->
+    val notify: (String) -> Unit = { message ->
         android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
     }
-    val openChat: (String) -> Unit = { id -> navController.navigateSafe("chat/$id") }
-    val openContact: (Contact) -> Unit = { contact ->
-        if (contact.isRegistered) viewModel.openChatByUid(contact.id, showContactError, openChat)
-        else showContactError("Это контакт телефона. Найдите его профиль KuoteX по имени или @username.")
-    }
-    
-    val permissionState = com.google.accompanist.permissions.rememberPermissionState(
-        android.Manifest.permission.READ_CONTACTS
-    )
-
-    LaunchedEffect(permissionState.status) {
-        if (permissionState.status.isGranted) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val contacts = mutableListOf<com.example.ui.Contact>()
-                val cursor = context.contentResolver.query(
-                    android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                    arrayOf(
-                        android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                        android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
-                    ),
-                    null,
-                    null,
-                    null
-                )
-                cursor?.use {
-                    val nameIndex = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                    val numberIndex = it.getColumnIndex(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    while (it.moveToNext()) {
-                        val name = it.getString(nameIndex) ?: ""
-                        val number = it.getString(numberIndex) ?: ""
-                        if (name.isNotEmpty()) {
-                            contacts.add(com.example.ui.Contact(id = java.util.UUID.randomUUID().toString(), name = name, phoneNumber = number))
-                        }
-                    }
-                }
-                val uniqueContacts = contacts.distinctBy { it.name }
-                viewModel.syncContacts(uniqueContacts)
+    val readContacts = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            importing = true
+            viewModel.syncDeviceContactsFromPhone(context.applicationContext) { count ->
+                importing = false
+                notify(when (count) {
+                    -1 -> "Не удалось импортировать контакты"
+                    0 -> "Новых контактов нет"
+                    else -> "Добавлено контактов: $count"
+                })
             }
-        } else if (!permissionState.status.shouldShowRationale) {
-            permissionState.launchPermissionRequest()
+        } else {
+            notify("Без доступа к контактам можно искать по имени и @username")
         }
     }
 
-    val filteredContacts = dbContacts.filter { 
-        it.name.contains(searchQuery, ignoreCase = true)
+    LaunchedEffect(requestSearch) {
+        if (requestSearch) {
+            withFrameNanos { }
+            searchFocus.requestFocus()
+            keyboard?.show()
+            requestSearch = false
+        }
     }
 
-    val sortedContacts = if (sortByName) {
-        filteredContacts.sortedBy { it.name }
-    } else {
-        filteredContacts.sortedByDescending { it.name }
+    // Only explicit name/handle queries reach the public directory. Phone matching stays local.
+    val query = searchQuery.trim()
+    val directoryQuery = query.takeIf { it.any(Char::isLetter) }.orEmpty()
+    val directory = key(owner, directoryQuery) {
+        if (directoryQuery.isEmpty()) {
+            com.example.data.DirectoryPage()
+        } else {
+            val flow = remember { com.example.data.FirestoreUserDirectory.search(directoryQuery) }
+            val page by flow.collectAsStateWithLifecycle(
+                initialValue = com.example.data.DirectoryPage(status = DirectoryStatus.LOADING)
+            )
+            page
+        }
     }
-
-    val groupedContacts = if (sortByName) sortedContacts.groupBy { it.name.firstOrNull()?.uppercaseChar() ?: '#' } else emptyMap()
+    val matches = remember(directory.users, owner) { directory.users.filterNot { it.id == owner }.associateBy { it.id } }
+    val savedIds = remember(dbContacts) { dbContacts.filter { it.isRegistered }.mapTo(mutableSetOf()) { it.id } }
+    val unsaved = remember(matches, savedIds) { matches.values.filterNot { it.id in savedIds } }
+    val contacts = remember(dbContacts, matches, query, ascending, owner) {
+        val digits = if (directoryQuery.isEmpty()) query.filter(Char::isDigit) else ""
+        dbContacts.filter { contact ->
+            contact.id != owner && (
+                contact.name.contains(query, ignoreCase = true) ||
+                    (contact.isRegistered && contact.id in matches) ||
+                    (digits.isNotEmpty() && contact.phoneNumber?.filter(Char::isDigit)?.contains(digits) == true)
+                )
+        }.sortedBy { it.name.lowercase() }.let { if (ascending) it else it.asReversed() }
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Новое сообщение") },
+                title = { Text("Контакты") },
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.Filled.ArrowBack, contentDescription = "Назад")
                     }
                 },
                 actions = {
                     IconButton(onClick = { showQrScanner = true }) {
                         Icon(Icons.Filled.QrCodeScanner, contentDescription = "Сканировать QR-код")
                     }
-                    IconButton(onClick = { sortByName = !sortByName }) {
-                        Icon(Icons.Filled.Sort, contentDescription = "Sort")
+                    IconButton(onClick = { ascending = !ascending }) {
+                        Icon(Icons.Filled.Sort, contentDescription = if (ascending) "Сортировать от Я до А" else "Сортировать от А до Я")
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                }
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddContactDialog = true },
-                containerColor = Color(0xFFA855F7),
-                contentColor = Color.White,
-                shape = CircleShape
-            ) {
-                Icon(Icons.Filled.PersonAdd, "Новый контакт")
+            if (query.isEmpty()) {
+                FloatingActionButton(onClick = { showAddContactDialog = true }, shape = CircleShape) {
+                    Icon(Icons.Filled.PersonAdd, "Новый контакт")
+                }
             }
-        },
-        containerColor = MaterialTheme.colorScheme.background
+        }
     ) { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
             OutlinedTextField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Имя или @username в KuoteX") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                onValueChange = { searchQuery = it.take(128) },
+                placeholder = { Text("Имя, @username или номер", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Filled.Close, "Очистить поиск") }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(searchFocus),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = CircleShape,
                 singleLine = true
             )
-            
-            Spacer(Modifier.height(8.dp))
-            
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-                    .padding(vertical = 4.dp)
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(query, ascending) { listState.scrollToItem(0) }
+            LazyColumn(
+                state = listState, modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 96.dp)
             ) {
-                // Telegram-style "Новый контакт" row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showAddContactDialog = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFA855F7)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Text("Новый контакт", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showCreateGroupDialog = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(androidx.compose.material3.MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.Group, contentDescription = null, tint = Color.White)
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Text("Создать группу", style = MaterialTheme.typography.titleMedium)
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showCreateChannelDialog = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(androidx.compose.material3.MaterialTheme.colorScheme.secondary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = Color.White)
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Text("Создать канал", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-            
-            Spacer(Modifier.height(16.dp))
-            
-            Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f))) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    val sortText = if (sortByName) "По имени · А–Я" else "По имени · Я–А"
-                    Text(
-                        text = sortText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)
-                    )
-                    
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        if (directoryUsers.isNotEmpty()) {
-                            item { Text("Пользователи KuoteX", modifier = Modifier.padding(horizontal = 16.dp)) }
-                            items(directoryUsers, key = { "directory_${it.id}" }) { user ->
-                                ListItem(
-                                    headlineContent = { Text(user.displayName) },
-                                    supportingContent = { Text(user.username) },
-                                    modifier = Modifier.clickable {
-                                        viewModel.openOrCreateUserChat(user, true, showContactError, openChat)
-                                    }
-                                )
-                            }
+                if (query.isEmpty()) {
+                    item {
+                        Column(
+                            Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                        ) {
+                            ContactAction(Icons.Filled.PersonAdd, "Новый контакт") { showAddContactDialog = true }
+                            ContactAction(Icons.Filled.Lock, "Новый секретный чат") { showSecretPicker = true }
+                            ContactAction(Icons.Filled.Group, "Создать группу") { showCreateGroupDialog = true }
+                            ContactAction(Icons.Filled.Campaign, "Создать канал") { showCreateChannelDialog = true }
+                            ContactAction(
+                                Icons.Filled.Contacts,
+                                if (importing) "Импортируем контакты…" else "Импортировать с телефона",
+                                detail = "Номера останутся на устройстве",
+                                enabled = !importing
+                            ) { readContacts.launch(android.Manifest.permission.READ_CONTACTS) }
                         }
-                        if (sortedContacts.isNotEmpty()) {
-                            item { Text("Мои контакты", modifier = Modifier.padding(horizontal = 16.dp)) }
-                        } else if (directoryUsers.isEmpty()) {
-                            item {
-                                Text(
-                                    if (searchQuery.isBlank()) "Найдите собеседника по имени или @username."
-                                    else when (directory.status) {
-                                        com.example.data.DirectoryStatus.LOADING -> "Ищем пользователей…"
-                                        com.example.data.DirectoryStatus.UNAVAILABLE -> "Каталог временно недоступен"
-                                        else -> "Никого не найдено"
-                                    },
-                                    modifier = Modifier.padding(16.dp)
-                                )
-                            }
-                        }
-                        if (sortByName) {
-                            groupedContacts.forEach { (letter, contactsList) ->
-                                itemsIndexed(contactsList) { index: Int, contact: com.example.ui.Contact ->
-                                    ContactRowItem(
-                                        contact = contact,
-                                        showLetter = index == 0,
-                                        letter = letter.toString(),
-                                        onClick = { openContact(contact) }
-                                    )
-                                }
-                            }
-                        } else {
-                            items(sortedContacts) { contact ->
-                                ContactRowItem(
-                                    contact = contact,
-                                    showLetter = false,
-                                    letter = "",
-                                    onClick = { openContact(contact) }
-                                )
-                            }
-                        }
-                        item { Spacer(Modifier.height(80.dp)) }
                     }
+                }
+                if (contacts.isNotEmpty()) {
+                    item { ContactSectionTitle("Мои контакты · " + if (ascending) "А–Я" else "Я–А") }
+                    itemsIndexed(contacts, key = { _, contact -> "saved_${contact.id}" }) { index, contact ->
+                        val letter = contact.name.firstOrNull()?.uppercaseChar() ?: '#'
+                        val previous = contacts.getOrNull(index - 1)?.name?.firstOrNull()?.uppercaseChar()
+                        ContactRowItem(
+                            name = contact.name,
+                            peerId = contact.id.takeIf { contact.isRegistered },
+                            subtitle = matches[contact.id]?.username ?: contact.phoneNumber?.takeIf { it.isNotBlank() }
+                                ?: if (contact.isRegistered) "KuoteX" else "В телефоне",
+                            letter = if (letter != previous) letter.toString() else "",
+                            onClick = {
+                                focus.clearFocus()
+                                if (contact.isRegistered) {
+                                    viewModel.openChatByUid(contact.id, notify) { navController.navigateSafe("chat/$it") }
+                                } else phoneContact = contact
+                            }
+                        )
+                    }
+                }
+                if (unsaved.isNotEmpty()) {
+                    item { ContactSectionTitle("Пользователи KuoteX") }
+                    items(unsaved, key = { "directory_${it.id}" }) { user ->
+                        ContactRowItem(
+                            name = user.displayName, peerId = user.id, subtitle = user.username, add = true,
+                            onClick = { focus.clearFocus(); peer = user }
+                        )
+                    }
+                }
+                val status = when {
+                    query.isBlank() && contacts.isEmpty() -> "Найдите собеседника по имени или @username"
+                    directory.status == DirectoryStatus.LOADING -> "Ищем пользователей…"
+                    directory.status == DirectoryStatus.UNAVAILABLE -> "Поиск в KuoteX сейчас недоступен"
+                    directory.status == DirectoryStatus.CACHED -> "Показаны сохранённые результаты. Ждём подключения…"
+                    contacts.isEmpty() && unsaved.isEmpty() && directoryQuery.isBlank() ->
+                        "Номер можно искать только в своих контактах. Для поиска в KuoteX введите имя или @username."
+                    contacts.isEmpty() && unsaved.isEmpty() -> "Никого не найдено"
+                    else -> null
+                }
+                if (status != null) item {
+                    Text(status, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
-    
+
     if (showCreateGroupDialog) {
         CreateChatDialog(
             isGroup = true,
@@ -4379,6 +4303,42 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
         }
     }
 
+    if (showSecretPicker) {
+        com.example.ui.secret.SecretChatPicker(viewModel, navController, onDismiss = { showSecretPicker = false })
+    }
+
+    peer?.let { user ->
+        com.example.ui.contacts.PeerContactSheet(
+            viewModel = viewModel,
+            peerId = user.id,
+            displayName = user.displayName,
+            onDismiss = { peer = null }
+        )
+    }
+
+    phoneContact?.let { local ->
+        AlertDialog(
+            onDismissRequest = { phoneContact = null },
+            title = { Text(local.name) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.foundation.text.selection.SelectionContainer { Text(local.phoneNumber.orEmpty()) }
+                    if (local.note.isNotBlank()) {
+                        Text("Личная заметка", style = MaterialTheme.typography.labelMedium)
+                        Text(local.note)
+                    }
+                    Text("Чтобы начать чат, найдите профиль по имени или @username.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { phoneContact = null; searchQuery = ""; requestSearch = true }) {
+                    Text("Найти в KuoteX")
+                }
+            },
+            dismissButton = { TextButton(onClick = { phoneContact = null }) { Text("Закрыть") } }
+        )
+    }
+
     if (showAddContactDialog) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { showAddContactDialog = false },
@@ -4387,10 +4347,14 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
             com.example.ui.contacts.NewContactScreen(
                 viewModel = viewModel,
                 onDismiss = { showAddContactDialog = false },
-                onContactCreated = { contact ->
+                onSearch = {
                     showAddContactDialog = false
-                    if (contact.isRegistered) openContact(contact)
-                    else showContactError("Контакт сохранён. Для переписки найдите его профиль в KuoteX.")
+                    searchQuery = ""
+                    requestSearch = true
+                },
+                onContactCreated = { contact ->
+                    searchQuery = ""
+                    notify("${contact.name} теперь в списке ваших контактов")
                 }
             )
         }
@@ -4398,58 +4362,64 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
 }
 
 @Composable
-fun ContactRowItem(contact: com.example.ui.Contact, showLetter: Boolean, letter: String, onClick: () -> Unit) {
+private fun ContactAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    detail: String? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Column {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ContactSectionTitle(title: String) {
+    Text(title, Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun ContactRowItem(
+    name: String,
+    peerId: String?,
+    subtitle: String,
+    letter: String = "",
+    add: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (showLetter) {
-            Text(
-                text = letter,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.width(32.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-        } else {
-            Spacer(modifier = Modifier.width(32.dp))
-        }
-        
-        Spacer(modifier = Modifier.width(16.dp))
-        
-        val color = remember(contact.id) { 
-            listOf(Color(0xFFE91E63), Color(0xFF9C27B0), Color(0xFF3F51B5), Color(0xFF4CAF50), Color(0xFFFF9800)).random() 
-        }
-        Box(
-            modifier = Modifier.size(48.dp).clip(CircleShape).background(color),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = contact.name.take(1).uppercase(),
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+        Text(letter, Modifier.width(28.dp), color = MaterialTheme.colorScheme.primary)
+        val avatar = peerId?.let {
+        com.example.ui.contacts.rememberContactPhoto(it) ?: rememberAccountPhotos(it, thumbnail = true).firstOrNull()
+    }
+        Box(Modifier.size(48.dp).clip(CircleShape)) {
+            ProfileInitials(name, Modifier.fillMaxSize())
+            if (avatar != null) AsyncImage(
+                model = avatar, contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         }
-        
-        Spacer(modifier = Modifier.width(16.dp))
-        
-        Column {
-            Text(
-                text = contact.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = contact.phoneNumber?.takeIf { it.isNotBlank() } ?: "Контакт",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (add) Icon(Icons.Filled.PersonAdd, "Добавить в контакты", tint = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -4716,6 +4686,14 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
                     label = { Text("New Group") },
                     selected = false,
                     onClick = { onCreateGroupClick(); onCloseDrawer() }
+                )
+            }
+            item {
+                NavigationDrawerItem(
+                    icon = { Icon(Icons.Filled.Lock, null) },
+                    label = { Text("Новый секретный чат") },
+                    selected = false,
+                    onClick = { onCreateSecretChatClick(); onCloseDrawer() }
                 )
             }
             item {

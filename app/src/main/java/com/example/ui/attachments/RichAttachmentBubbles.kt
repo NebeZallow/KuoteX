@@ -39,7 +39,9 @@ data class ContactAttachmentPayload(
     val id: String,
     val name: String,
     val phone: String,
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    // Device address-book IDs and KuoteX user IDs have different namespaces.
+    val isKuoteXProfile: Boolean = false
 ) {
     fun toDocumentJson(): String = JSONObject().apply {
         put("type", "telegram_contact")
@@ -47,6 +49,7 @@ data class ContactAttachmentPayload(
         put("name", name)
         put("phone", phone)
         if (!avatarUrl.isNullOrBlank()) put("avatarUrl", avatarUrl)
+        if (isKuoteXProfile) put("kuotexProfile", true)
     }.toString()
 
     companion object {
@@ -59,7 +62,8 @@ data class ContactAttachmentPayload(
                     id = j.optString("id", ""),
                     name = j.optString("name", "Контакт"),
                     phone = j.optString("phone", ""),
-                    avatarUrl = j.optString("avatarUrl", "").takeIf { it.isNotBlank() }
+                avatarUrl = j.optString("avatarUrl", "").takeIf { it.isNotBlank() },
+                isKuoteXProfile = j.optBoolean("kuotexProfile", false)
                 )
             } catch (_: Exception) {
                 null
@@ -195,18 +199,20 @@ fun LocationMessageBubbleContent(
 @Composable
 fun ContactMessageBubbleContent(
     payload: ContactAttachmentPayload,
-    isMe: Boolean
+    isMe: Boolean,
+    onContactChat: ((String) -> Unit)? = null,
+    isSelectionMode: Boolean = false
 ) {
     val context = LocalContext.current
+    val canOpenChat = !isSelectionMode && payload.isKuoteXProfile &&
+        payload.id.length in 1..128 && payload.id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
     Row(
         modifier = Modifier
             .widthIn(min = 190.dp, max = 260.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable {
-                if (payload.phone.isNotBlank()) {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${payload.phone}")))
-                    }
+            .clickable(enabled = !isSelectionMode && payload.phone.isNotBlank(), onClickLabel = "Позвонить") {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", payload.phone, null)))
                 }
             }
             .padding(vertical = 2.dp),
@@ -246,10 +252,19 @@ fun ContactMessageBubbleContent(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = payload.phone.ifBlank { "Контакт Telegram" },
+                text = payload.phone.ifBlank { "Контакт" },
                 color = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.85f),
                 fontSize = 12.5.sp
             )
+        }
+        if (canOpenChat && onContactChat != null) {
+            IconButton(onClick = { onContactChat(payload.id) }) {
+                Icon(
+                    Icons.Filled.Chat,
+                    contentDescription = "Открыть контакт в KuoteX",
+                    tint = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }

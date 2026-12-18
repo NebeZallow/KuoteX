@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.data.repository.ChatDataRepositoryImpl
 import com.example.data.repository.FirestoreChatRepositoryImpl
 import com.example.ui.Chat
+import com.example.ui.Contact
 import com.example.ui.Message
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -251,13 +252,76 @@ class OfflineMessageCacheTest {
         repository.insertChat(Chat(chat, "Bob", lastMessage = "Hi"))
         repeat(2) { repository.setPeerContact(owner, peer, "Bob", true) }
         val saved = repository.allContacts.first()
-        assertEquals(com.example.ui.Contact(peer, "Bob", null, true), contactsForAccount(saved, owner).single())
+        assertEquals(Contact(peer, "Bob", null, true), contactsForAccount(saved, owner).single())
         assertTrue(contactsForAccount(saved, "alice").isEmpty())
         assertTrue(repository.getChatById(chat)!!.isContact)
         repository.setPeerContact(owner, peer, "Bob", false)
         assertTrue(repository.allContacts.first().isEmpty())
         assertFalse(repository.getChatById(chat)!!.isContact)
         assertTrue(repository.getChatById(chat)!!.isActionMenuDismissed)
+    }
+
+    @Test
+    fun peerRenameAndRemovalOnlyAffectTheCurrentOwnersAliasAndNote() = runBlocking {
+        val peer = "peer_1"
+        repository.setPeerContact("a", peer, "Саша", true, "работа")
+        repository.setPeerContact("a:b", peer, "Александр", true, "семья")
+        repository.setPeerContact("a", peer, "  Саша Иванов  ", true, "  коллега  ")
+
+        val saved = repository.allContacts.first()
+        assertEquals(2, saved.size)
+        assertEquals(Contact(peer, "Саша Иванов", null, true, "коллега"), contactsForAccount(saved, "a").single())
+        assertTrue(contactsForAccount(saved, null).isEmpty())
+
+        repository.setPeerContact("a", peer, "Саша Иванов", false)
+        val remaining = repository.allContacts.first()
+        assertTrue(contactsForAccount(remaining, "a").isEmpty())
+        assertEquals(Contact(peer, "Александр", null, true, "семья"), contactsForAccount(remaining, "a:b").single())
+    }
+
+    @Test
+    fun phoneContactsAreScopedToTheirOwnerEvenWhenTheDeviceIdIsShared() = runBlocking {
+        val personal = Contact(localContactKey("a", "42"), "Дима", "+15550100001", isRegistered = false)
+        val work = Contact(localContactKey("a:b", "42"), "Дмитрий", "+15550100002", isRegistered = false)
+        repository.insertContact(personal)
+        repository.insertContact(work)
+        val saved = repository.allContacts.first()
+        assertEquals(listOf(personal), contactsForAccount(saved, "a"))
+        assertEquals(listOf(work), contactsForAccount(saved, "a:b"))
+        assertTrue(contactsForAccount(saved, null).isEmpty())
+    }
+
+    @Test
+    fun invalidPeerEditsLeaveTheOriginalContactIntact() = runBlocking {
+        val note = "я".repeat(128)
+        repository.setPeerContact("alice", "bob", "Борис", true, note)
+        for ((name, invalidNote) in listOf("  " to "", "А".repeat(129) to "", "Борис" to note + "!")) {
+            val error = runCatching { repository.setPeerContact("alice", "bob", name, true, invalidNote) }.exceptionOrNull()
+            assertTrue(error is IllegalArgumentException)
+        }
+        val saved = contactsForAccount(repository.allContacts.first(), "alice").single()
+        assertEquals(Contact("bob", "Борис", null, true, note), saved)
+    }
+
+    @Test
+    fun migration33To34PreservesExistingContactsAndDefaultsNotesToEmpty() = runBlocking {
+        // Recreate just the old table in this test's fresh in-memory Room database.
+        val db = database.openHelper.writableDatabase
+        db.execSQL("DROP TABLE contacts")
+        db.execSQL(
+            "CREATE TABLE contacts (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, " +
+                "phoneNumber TEXT, isRegistered INTEGER NOT NULL)"
+        )
+        db.execSQL("INSERT INTO contacts VALUES ('peer:5:alice:bob', 'Борис', NULL, 1)")
+        db.execSQL("INSERT INTO contacts VALUES ('device-id', 'Анна', '+15550100003', 0)")
+        SecureDatabaseHelper.MIGRATION_33_34.migrate(db)
+
+        val rows = database.contactDao().getAllContacts().first().associateBy { it.id }
+        assertEquals(Contact("peer:5:alice:bob", "Борис", null, true, ""), rows["peer:5:alice:bob"])
+        assertEquals(Contact("device-id", "Анна", "+15550100003", false, ""), rows["device-id"])
+        repository.setPeerContact("alice", "bob", "Борис", true, "после обновления")
+        val edited = contactsForAccount(repository.allContacts.first(), "alice").single { it.id == "bob" }
+        assertEquals("после обновления", edited.note)
     }
 
     @Test

@@ -544,6 +544,11 @@ fun ChatScreen(
     var minimizedBotFatherSubBot by remember { mutableStateOf<com.example.ui.botapi.CustomBot?>(null) }
     val activeMiniAppSession by viewModel.activeMiniAppSession.collectAsStateWithLifecycle()
     val allContactsList by viewModel.contacts.collectAsStateWithLifecycle()
+    // Keep personal contact aliases out of messages, quotes and forwarded metadata.
+    val headerName = remember(allContactsList, peerId, chat.title) {
+        allContactsList.firstOrNull { it.isRegistered && it.id == peerId }
+            ?.name?.takeIf { it.isNotBlank() } ?: chat.title
+    }
 
     // Custom notification settings states
     var notifShowText by remember { mutableStateOf(true) }
@@ -1087,11 +1092,11 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .clickable(
                                 onClick = { navController.navigate("profile/${chat.id}") },
-                                onClickLabel = "Открыть профиль ${chat.title}"
+                                onClickLabel = "Открыть профиль $headerName"
                             )
                             .semantics(mergeDescendants = true) {
                                 role = Role.Button
-                                contentDescription = "Чат ${chat.title}, $statusText"
+                                contentDescription = "Чат $headerName, $statusText"
                             }
                             .padding(vertical = 4.dp)
                     ) {
@@ -1141,10 +1146,10 @@ fun ChatScreen(
                                 )
                             }
                         } else {
-                                    val topBarAvatarUrl = currentCustomBot?.botPicUri?.takeIf { it.isNotBlank() }
-                                        ?: rememberChatAvatar(chat)
-                                    if (topBarAvatarUrl == null) ProfileInitials(chat.title, avatarModifier)
-                                    else coil.compose.AsyncImage(
+                            val topBarAvatarUrl = currentCustomBot?.botPicUri?.takeIf { it.isNotBlank() }
+                                ?: rememberChatAvatar(chat)
+                            if (topBarAvatarUrl == null) ProfileInitials(headerName, avatarModifier)
+                            else coil.compose.AsyncImage(
                                 model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                                     .data(topBarAvatarUrl)
                                     .size(128)
@@ -1173,7 +1178,7 @@ fun ChatScreen(
                                 val topBarTitle = if (chat.isBot && !chatId.equals("botfather", ignoreCase = true) && currentCustomBot != null) {
                                     currentCustomBot.localizedName().takeIf { it.isNotBlank() } ?: chat.title
                                 } else {
-                                    chat.title
+                                    headerName
                                 }
                                 Text(
                                     topBarTitle + (vipPeer["status"] as? String)?.let { " $it" }.orEmpty() +
@@ -3998,33 +4003,12 @@ fun ChatScreen(
                     }
                 }
             }
-            if (peerId != null && peerId != chatOwner && !chat.isGroup && !chat.isChannel && !chat.isBot &&
-                !chat.isContact && !chat.isBlocked && !chat.isActionMenuDismissed &&
-                messages.any { it.senderId == peerId && it.chatId == chatId }) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = {
-                            viewModel.setPeerContact(peerId, chat.title, true) { result ->
-                                android.widget.Toast.makeText(context, result, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }) {
-                            Text("Добавить в контакты")
-                        }
-                        Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { viewModel.blockUser(chatId) }) {
-                            Icon(Icons.Filled.Block, contentDescription = "Заблокировать", tint = MaterialTheme.colorScheme.error)
-                        }
-                        IconButton(onClick = { viewModel.dismissActionMenu(chatId) }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Закрыть")
-                        }
-                    }
-                }
+            if (chatOwner != null && peerId != null && peerId != chatOwner && !chat.isGroup &&
+                !chat.isChannel && !chat.isBot && !chat.isBlocked && !chat.isSecret) {
+                com.example.ui.contacts.DirectContactBanner(
+                    viewModel, chat, chatOwner, peerId, headerName, expiresIn, chatError,
+                    hasIncoming = messages.any { it.senderId == peerId && it.chatId == chatId }
+                )
             }
             ConversationToolsBar(vipChat, vipPrefs, vipPeer, privateProtection)
             val pinnedMessagesList = remember(messages, chat.pinnedMessageId) {
@@ -4881,6 +4865,20 @@ fun ChatScreen(
                                             keyboardController?.hide()
                                             val resolvedId = if (authorId == message.senderId) authorTargetId else authorId
                                             navController.navigate("profile/$resolvedId")
+                                        },
+                                        onContactChat = { uid ->
+                                            if (uid == peerId) {
+                                                navController.navigateSafe(AppDestinations.profile(chatId))
+                                            } else if (uid == chatOwner) {
+                                                navController.navigateSafe(AppDestinations.MY_PROFILE)
+                                            } else {
+                                                // A forwarded card must resolve through the public directory.
+                                                viewModel.openChatByUid(uid, viewModel::setModerationAlert) { id ->
+                                                    if (viewModel.signedInUid.value == chatOwner) {
+                                                        navController.navigateSafe(AppDestinations.chat(id))
+                                                    }
+                                                }
+                                            }
                                         },
                                         onOpenInviteUrl = { rawInviteUrl ->
                                             viewModel.resolveInviteLinkForPreview(rawInviteUrl) { resolution ->
@@ -6727,7 +6725,8 @@ fun MessageBubble(
     gameScores: List<BotGameScore> = emptyList(),
     vipTranslation: String? = null,
     savedTag: String? = null,
-    restrictSharing: Boolean = false
+    restrictSharing: Boolean = false,
+    onContactChat: ((String) -> Unit)? = null
 ) {
     val gamePayload = remember(message.documentData, message.mediaType) { BotGameMessage.fromMessage(message) }
     if (gamePayload != null) {
@@ -7315,7 +7314,12 @@ fun MessageBubble(
                     val contactPayload = remember(message.documentData) {
                         ContactAttachmentPayload.fromDocumentJson(message.documentData)!!
                     }
-                    ContactMessageBubbleContent(payload = contactPayload, isMe = isMe)
+                    ContactMessageBubbleContent(
+                        payload = contactPayload,
+                        isMe = isMe,
+                        onContactChat = onContactChat,
+                        isSelectionMode = isSelectionMode
+                    )
                 } else if (SoundAttachmentPayload.fromDocumentJson(message.documentData) != null) {
                     val soundPayload = remember(message.documentData) {
                         SoundAttachmentPayload.fromDocumentJson(message.documentData)!!

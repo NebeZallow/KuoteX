@@ -769,6 +769,72 @@ service cloud.firestore {
       }
     }
 
+    // Secret sessions are independent of normal chats and their plaintext previews.
+    match /secret_chats/{sessionId} {
+      function validPublicKey(key) {
+        // DER SubjectPublicKeyInfo for P-256, uncompressed point, padded Base64.
+        // Each client also checks the curve and point before using ECDH.
+        return key is string && key.size() == 124 &&
+          key.matches('^MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9+/]{85}[AQgw]==$');
+      }
+
+      function validChange() {
+        let session = incoming();
+        return isSignedIn() && sessionId.matches('^[a-zA-Z0-9]{20}$') &&
+          session.keys().hasOnly(['participants', 'initiatorKey', 'recipientKey',
+            'status', 'updatedAt', 'lastSender']) &&
+          session.updatedAt == request.time && session.lastSender == request.auth.uid;
+      }
+
+      function validInvite(session) {
+        let users = session.participants;
+        return users is list && users.size() == 2 && users[0] == request.auth.uid &&
+          isValidId(users[1]) && users[0] != users[1] &&
+          session.status == 'pending' && validPublicKey(session.initiatorKey) &&
+          session.recipientKey == '' &&
+          exists(/databases/$(database)/documents/user_directory/$(users[1]));
+      }
+
+      function validTransition(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        return request.auth.uid in before.participants && (
+          (before.status == 'pending' && after.status == 'active' &&
+            request.auth.uid == before.participants[1] &&
+            changed.hasOnly(['status', 'recipientKey', 'updatedAt', 'lastSender']) &&
+            validPublicKey(after.recipientKey) && after.recipientKey != before.initiatorKey) ||
+          (before.status in ['pending', 'active'] && after.status == 'closed' &&
+            changed.hasOnly(['status', 'updatedAt', 'lastSender'])) ||
+          (before.status == 'active' && changed.hasOnly(['updatedAt', 'lastSender']))
+        );
+      }
+
+      allow get, list: if isSignedIn() && request.auth.uid in existing().participants;
+      allow create: if validChange() && validInvite(incoming());
+      allow update: if validChange() && validTransition(existing(), incoming());
+
+      match /messages/{messageId} {
+        function activeParticipant() {
+          let session = get(/databases/$(database)/documents/secret_chats/$(sessionId)).data;
+          return isSignedIn() && session.status == 'active' && request.auth.uid in session.participants;
+        }
+
+        function sentWithSession() {
+          // Both sides of the transaction must be active, even when closing in the same batch.
+          let session = getAfter(/databases/$(database)/documents/secret_chats/$(sessionId)).data;
+          return session.status == 'active' && session.updatedAt == request.time &&
+            session.lastSender == request.auth.uid;
+        }
+
+        allow get, list: if activeParticipant();
+        allow create: if activeParticipant() && sentWithSession() && isValidId(messageId) &&
+          incoming().keys().hasOnly(['senderId', 'ciphertext', 'sentAt']) &&
+          incoming().senderId == request.auth.uid && incoming().sentAt == request.time &&
+          isBoundedString(incoming().ciphertext, 40, 24576) &&
+          incoming().ciphertext.size() % 4 == 0 &&
+          incoming().ciphertext.matches('^[A-Za-z0-9+/]+={0,2}$');
+      }
+    }
+
     // 2. Chats & Conversations (/chats/{chatId})
     match /chats/{chatId} {
       allow list: if isSignedIn() &&

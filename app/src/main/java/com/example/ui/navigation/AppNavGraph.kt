@@ -618,7 +618,11 @@ fun MainAppNavGraph(
             val chatId = backStackEntry.arguments?.getString("chatId")
             if (chatId != null) androidx.compose.runtime.key(chatId) {
                 CompositionLocalProvider(LocalAnimatedVisibilityScope provides this@composable) {
-                    ChatScreen(
+                    if (chatId.startsWith(com.example.data.secret.SECRET_PREFIX)) {
+                        com.example.ui.secret.SecretChatScreen(
+                            viewModel, navController, chatId.removePrefix(com.example.data.secret.SECRET_PREFIX)
+                        )
+                    } else ChatScreen(
                         viewModel = viewModel,
                         chatId = chatId,
                         navController = navController,

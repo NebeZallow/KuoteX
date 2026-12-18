@@ -144,34 +144,30 @@ object CountryPhoneHelper {
      */
     fun fetchDeviceContacts(context: Context): List<DeviceContact> {
         val result = mutableListOf<DeviceContact>()
-        try {
-            val contentResolver = context.contentResolver
-            val cursor = contentResolver.query(
-                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                arrayOf(
-                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                    ContactsContract.CommonDataKinds.Phone.NUMBER
-                ),
-                null,
-                null,
-                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
-            )
+        val contentResolver = context.contentResolver
+        val cursor = contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            ),
+            null,
+            null,
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+        )
 
-            cursor?.use {
-                val nameIndex = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                val numberIndex = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+        checkNotNull(cursor).use {
+            val nameIndex = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numberIndex = it.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
 
-                while (it.moveToNext()) {
-                    val name = if (nameIndex >= 0) it.getString(nameIndex) else null
-                    val number = if (numberIndex >= 0) it.getString(numberIndex) else null
+            while (it.moveToNext()) {
+                val name = if (nameIndex >= 0) it.getString(nameIndex) else null
+                val number = if (numberIndex >= 0) it.getString(numberIndex) else null
 
-                    if (!name.isNullOrBlank() && !number.isNullOrBlank()) {
-                        result.add(DeviceContact(name.trim(), number.trim()))
-                    }
+                if (!name.isNullOrBlank() && !number.isNullOrBlank()) {
+                    result.add(DeviceContact(name.trim(), number.trim()))
                 }
             }
-        } catch (_: Exception) {
-            // Permission not granted or query failed
         }
         return result.distinctBy { it.phoneNumber.filter { ch -> ch.isDigit() } }
     }
