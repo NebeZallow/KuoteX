@@ -128,7 +128,7 @@ data class CurveChannelsState(
     val isModified: Boolean
         get() {
             val defaultPts = listOf(0f, 0.25f, 0.50f, 0.75f, 1f)
-            fun differs(pts: List<Float>) = pts.zip(defaultPts).any { (a, b) -> kotlin.math.abs(a - b) > 0.01f }
+            fun differs(pts: List<Float>) = pts.zip(defaultPts).any { (a, b) -> a != b }
             return differs(all) || differs(red) || differs(green) || differs(blue)
         }
 }
@@ -150,17 +150,17 @@ data class MediaTuneState(
     val curves: CurveChannelsState = CurveChannelsState()
 ) {
     val isModified: Boolean
-        get() = enhance > 0.5f ||
-            kotlin.math.abs(exposure) > 0.5f ||
-            kotlin.math.abs(contrast) > 0.5f ||
-            kotlin.math.abs(saturation) > 0.5f ||
-            kotlin.math.abs(warmth) > 0.5f ||
-            fade > 0.5f ||
-            vignette > 0.5f ||
-            grain > 0.5f ||
-            sharpen > 0.5f ||
-            kotlin.math.abs(highlights) > 0.5f ||
-            kotlin.math.abs(shadows) > 0.5f ||
+        get() = enhance > 0f ||
+            kotlin.math.abs(exposure) > 0f ||
+            kotlin.math.abs(contrast) > 0f ||
+            kotlin.math.abs(saturation) > 0f ||
+            kotlin.math.abs(warmth) > 0f ||
+            fade > 0f ||
+            vignette > 0f ||
+            grain > 0f ||
+            sharpen > 0f ||
+            kotlin.math.abs(highlights) > 0f ||
+            kotlin.math.abs(shadows) > 0f ||
             shadowsTintColor != 0 ||
             highlightsTintColor != 0 ||
             curves.isModified
@@ -234,16 +234,20 @@ data class VideoEditState(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
     val isMuted: Boolean = false,
-    val qualityLevel: Float = 0.55f // 0f = SD 480 compact, 1f = HD High Quality
+    val qualityLevel: Float = 0.55f,
+    val qualitySelected: Boolean = false
 ) {
     val isTrimmed: Boolean
-        get() = durationMs > 0L && (trimStartMs > 200L || (trimEndMs in 1 until (durationMs - 200L)))
+        get() = trimStartMs > 0L || trimEndMs in 1 until durationMs
 
     val effectiveDurationMs: Long
         get() = if (trimEndMs > trimStartMs) trimEndMs - trimStartMs else durationMs
 
+    val targetShortSide: Int
+        get() = 480 + (qualityLevel.coerceIn(0f, 1f) * 300).roundToInt() * 2
+
     val isHdQuality: Boolean
-        get() = qualityLevel >= 0.65f
+        get() = targetShortSide >= 720
 }
 
 data class MediaSourceItem(
@@ -273,7 +277,7 @@ data class MediaItemDraft(
 
     val hasAnyChanges: Boolean
         get() = snapshot.hasVisualEdits ||
-            (source.isVideo && (videoState.isTrimmed || videoState.isMuted))
+            (source.isVideo && (videoState.isTrimmed || videoState.isMuted || videoState.qualitySelected))
 
     fun pushSnapshot(nextSnapshot: MediaEditSnapshot): MediaItemDraft {
         if (nextSnapshot == snapshot) return this
@@ -340,10 +344,11 @@ object MediaEditorMath {
         val idx = segFloat.toInt().coerceIn(0, 3)
         val t = (segFloat - idx).coerceIn(0f, 1f)
 
-        val p0 = points[(idx - 1).coerceAtLeast(0)]
+        // Extrapolate endpoint tangents so an untouched channel stays exactly linear.
+        val p0 = if (idx == 0) 2f * points[0] - points[1] else points[idx - 1]
         val p1 = points[idx]
         val p2 = points[(idx + 1).coerceAtMost(4)]
-        val p3 = points[(idx + 2).coerceAtMost(4)]
+        val p3 = if (idx == 3) 2f * points[4] - points[3] else points[idx + 2]
 
         val t2 = t * t
         val t3 = t2 * t
@@ -433,8 +438,8 @@ object MediaEditorMath {
             val ratio = if (src.durationMs > 0L) (durMs.toFloat() / src.durationMs.toFloat()).coerceIn(0.05f, 1f) else 1f
             val qualityScale = when {
                 options.sendWithoutCompression -> 1.0f
-                draft.videoState.qualityLevel >= 0.65f -> 0.85f
-                else -> 0.35f + draft.videoState.qualityLevel * 0.5f
+                !draft.videoState.qualitySelected -> 1f
+                else -> 0.35f + draft.videoState.qualityLevel * 0.65f
             }
             val estMb = (baseBytes * ratio * qualityScale) / (1024f * 1024f)
             val estStr = String.format(Locale("ru"), "~%.1f MB", estMb.coerceAtLeast(0.1f))

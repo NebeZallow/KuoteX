@@ -57,7 +57,7 @@ import coil.request.ImageRequest
 import com.example.ui.editor.BatchSendOptions
 import com.example.ui.editor.EditedMediaAttachmentPayload
 import com.example.ui.editor.MediaBatchPreviewDialog
-import com.example.ui.editor.MediaBitmapRenderer
+import com.example.ui.editor.exportAndSendMedia
 import com.example.ui.editor.MediaEditorMath
 import com.example.ui.editor.MediaItemDraft
 import com.example.ui.editor.MediaPreviewAndEditorDialog
@@ -67,7 +67,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 private val SheetDarkBg = Color(0xFF141519)
 private val SheetCardBg = Color(0xFF1E1F26)
@@ -314,36 +313,14 @@ fun GalleryAttachmentTab(
         if (itemsToSend.isEmpty()) return
         isSendingBatch = true
         coroutineScope.launch {
-            val groupId = if (itemsToSend.size > 1 && !sendOptions.sendWithoutGrouping) {
-                "album_${UUID.randomUUID().toString().take(8)}"
-            } else null
-            val payloads = itemsToSend.mapIndexed { idx, src ->
-                val draft = draftMap[src.id] ?: MediaItemDraft(source = src)
-                val renderedUri = if (!src.isVideo && draft.snapshot.hasVisualEdits) {
-                    val maxDim = if (sendOptions.sendWithoutCompression) 3200 else if (draft.isHdPhoto || sendInHd) 1920 else 1440
-                    MediaBitmapRenderer.renderEditedBitmapToFile(context, src.uri, draft.snapshot, maxDim) ?: src.uri
-                } else {
-                    src.uri
-                }
-                EditedMediaAttachmentPayload(
-                    originalUri = src.uri,
-                    renderedUri = renderedUri,
-                    displayName = src.displayName,
-                    isVideo = src.isVideo,
-                    caption = if (idx == 0) caption else "",
-                    isHd = if (src.isVideo) draft.videoState.isHdQuality else (draft.isHdPhoto || sendInHd),
-                    sendWithoutCompression = sendOptions.sendWithoutCompression,
-                    hideWithSpoiler = sendOptions.hideWithSpoiler,
-                    groupId = groupId,
-                    trimStartMs = draft.videoState.trimStartMs,
-                    trimEndMs = draft.videoState.trimEndMs,
-                    videoMuted = draft.videoState.isMuted,
-                    videoQualityLevel = draft.videoState.qualityLevel,
-                    hasVisualEdits = draft.hasAnyChanges
+            try {
+                exportAndSendMedia(
+                    context, itemsToSend.map { draftMap[it.id] ?: MediaItemDraft(source = it) },
+                    caption, sendOptions, sendInHd, ::dispatchPayloads
                 )
+            } finally {
+                isSendingBatch = false
             }
-            isSendingBatch = false
-            dispatchPayloads(payloads, sendOptions)
         }
     }
 

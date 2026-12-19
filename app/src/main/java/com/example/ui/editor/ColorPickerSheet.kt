@@ -337,34 +337,22 @@ private fun SpectrumCanvasSection(
     selectedColor: Color,
     onPick: (Color) -> Unit
 ) {
+    val emitColor by rememberUpdatedState(onPick)
     val initialPos = remember(selectedColor) {
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(selectedColor.toArgb(), hsv)
         val normY = (hsv[0] / 360f).coerceIn(0f, 1f)
-        val normX = (0.5f + (1f - hsv[1]) * -0.42f + (1f - hsv[2]) * 0.42f).coerceIn(0.04f, 0.96f)
+        val normX = (0.5f * (hsv[1] + 1f - hsv[2])).coerceIn(0.04f, 0.96f)
         Offset(normX, normY)
     }
     var pointerNorm by remember { mutableStateOf(initialPos) }
 
     fun colorAt(nx: Float, ny: Float): Color {
-        val x = nx.coerceIn(0f, 1f)
-        val y = ny.coerceIn(0f, 1f)
-        val hue = (y * 360f).coerceIn(0f, 359.9f)
-        return when {
-            x < 0.18f -> {
-                val sat = (x / 0.18f).coerceIn(0f, 1f)
-                val base = hslToColor(hue, 1f, 0.5f)
-                androidx.compose.ui.graphics.lerp(Color.White, base, sat)
-            }
-            x > 0.82f -> {
-                val dark = ((x - 0.82f) / 0.18f).coerceIn(0f, 1f)
-                val base = hslToColor(hue, 1f, 0.5f)
-                androidx.compose.ui.graphics.lerp(base, Color.Black, dark)
-            }
-            else -> {
-                hslToColor(hue, 1f, 0.52f)
-            }
-        }
+        val base = Color.hsv((ny * 360f).coerceIn(0f, 359.99f), 1f, 1f)
+        val saturation = (nx * 2f).coerceIn(0f, 1f)
+        val value = ((1f - nx) * 2f).coerceIn(0f, 1f)
+        fun component(c: Float) = (1f - saturation + saturation * c) * value
+        return Color(component(base.red), component(base.green), component(base.blue))
     }
 
     Box(
@@ -381,7 +369,7 @@ private fun SpectrumCanvasSection(
                         val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         val ny = (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                         pointerNorm = Offset(nx, ny)
-                        onPick(colorAt(nx, ny))
+                        emitColor(colorAt(nx, ny))
                     }
                 }
                 .pointerInput(Unit) {
@@ -390,32 +378,20 @@ private fun SpectrumCanvasSection(
                         val nx = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         val ny = (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                         pointerNorm = Offset(nx, ny)
-                        onPick(colorAt(nx, ny))
+                        emitColor(colorAt(nx, ny))
                     }
                 }
         ) {
-            // Vertical rainbow hue sweep
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFFFF1744),
-                        Color(0xFFFF9100),
-                        Color(0xFFFFEA00),
-                        Color(0xFF00E676),
-                        Color(0xFF00E5FF),
-                        Color(0xFF2979FF),
-                        Color(0xFFD500F9),
-                        Color(0xFFFF1744)
-                    )
-                )
-            )
+            drawRect(brush = Brush.verticalGradient(
+                listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+            ))
             // Left white fade
             drawRect(
                 brush = Brush.horizontalGradient(
                     colorStops = arrayOf(
                         0.00f to Color.White,
-                        0.18f to Color.Transparent,
-                        0.82f to Color.Transparent,
+                        0.50f to Color.White.copy(alpha = 0f),
+                        0.50f to Color.Transparent,
                         1.00f to Color.Black
                     )
                 )
@@ -546,6 +522,7 @@ private fun RgbGradientSliderRow(
     thumbColor: Color,
     onValueChange: (Int) -> Unit
 ) {
+    val emitValue by rememberUpdatedState(onValueChange)
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
@@ -568,17 +545,17 @@ private fun RgbGradientSliderRow(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(startColor, endColor) {
+                        .pointerInput(label) {
                             detectTapGestures { offset ->
                                 val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                onValueChange((frac * 255f).roundToInt())
+                                emitValue((frac * 255f).roundToInt())
                             }
                         }
-                        .pointerInput(startColor, endColor) {
+                        .pointerInput(label) {
                             detectDragGestures { change, _ ->
                                 change.consume()
                                 val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                onValueChange((frac * 255f).roundToInt())
+                                emitValue((frac * 255f).roundToInt())
                             }
                         }
                 ) {
@@ -620,6 +597,7 @@ private fun AlphaCheckerboardSlider(
     color: Color,
     onAlphaChanged: (Float) -> Unit
 ) {
+    val emitAlpha by rememberUpdatedState(onAlphaChanged)
     val opaque = color.copy(alpha = 1f)
     Canvas(
         modifier = Modifier
@@ -628,14 +606,14 @@ private fun AlphaCheckerboardSlider(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-                    onAlphaChanged(frac)
+                    emitAlpha(frac)
                 }
             }
             .pointerInput(Unit) {
                 detectDragGestures { change, _ ->
                     change.consume()
                     val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0.05f, 1f)
-                    onAlphaChanged(frac)
+                    emitAlpha(frac)
                 }
             }
     ) {

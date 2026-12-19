@@ -1,6 +1,9 @@
 package com.example.ui.editor
 
 import android.graphics.Bitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -54,7 +57,6 @@ import kotlin.math.sin
 fun MediaEditorCanvasViewport(
     draft: MediaItemDraft,
     displayBitmap: Bitmap?,
-    blurredBitmap: Bitmap?,
     mainTab: EditorMainTab,
     markupSubTab: MarkupSubTab,
     isBlurGuideVisible: Boolean,
@@ -82,18 +84,28 @@ fun MediaEditorCanvasViewport(
     val blur = snapshot.blur
 
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
-    val aspectRatio = remember(displayBitmap, draft.source) {
+    val aspectRatio = remember(displayBitmap, draft.source, crop.quarterTurns) {
         val w = displayBitmap?.width ?: draft.source.width.takeIf { it > 0 } ?: 9
         val h = displayBitmap?.height ?: draft.source.height.takeIf { it > 0 } ?: 16
         val turns = ((crop.quarterTurns % 4) + 4) % 4
         if (turns == 1 || turns == 3) h.toFloat() / w.coerceAtLeast(1) else w.toFloat() / h.coerceAtLeast(1)
     }
 
-    val colorMatrixFilter = remember(tune) {
-        if (tune.isModified) {
-            ColorFilter.colorMatrix(ColorMatrix(MediaEditorMath.buildTuneColorMatrixValues(tune)))
-        } else null
+    val latestTransform by rememberUpdatedState(crop.copy(left = 0f, top = 0f, right = 1f, bottom = 1f))
+    val latestTune by rememberUpdatedState(tune)
+    val latestBlur by rememberUpdatedState(blur)
+    var preview by remember(displayBitmap) { mutableStateOf(displayBitmap) }
+    LaunchedEffect(displayBitmap) {
+        val original = displayBitmap ?: return@LaunchedEffect
+        // At most one render and one pending state, even during fast slider gestures.
+        snapshotFlow { Triple(latestTransform, latestTune, latestBlur) }.conflate().collect { (transform, settings, region) ->
+            preview = withContext(Dispatchers.Default) {
+                MediaBitmapRenderer.renderViewport(original, transform, settings, region)
+            }
+        }
     }
+    val videoEffect = remember(draft.source.id) { EditorVideoEffect(tune, blur) }
+    if (draft.source.isVideo) SideEffect { videoEffect.update(tune, blur) }
 
     var eyedropperNormPos by remember { mutableStateOf<Offset?>(null) }
     var eyedropperPreviewColor by remember { mutableStateOf<Color?>(null) }
@@ -132,23 +144,24 @@ fun MediaEditorCanvasViewport(
                 )
         ) {
             // 1. Media Base Layer (Photo or Video)
+            val swapped = crop.quarterTurns % 2 != 0
             val transformModifier = Modifier
-                .fillMaxSize()
+                .align(Alignment.Center)
+                .requiredSize(if (swapped) frameHeightDp else frameWidthDp, if (swapped) frameWidthDp else frameHeightDp)
                 .graphicsLayer {
-                    val turns = ((crop.quarterTurns % 4) + 4) % 4
-                    rotationZ = turns * 90f + crop.straightenerDegrees
-                    scaleX = if (crop.flipHorizontal) -1f else 1f
-                    if (kotlin.math.abs(crop.straightenerDegrees) > 0.05f) {
-                        val s = 1f + (kotlin.math.abs(crop.straightenerDegrees) / 45f) * 0.42f
-                        scaleX *= s
-                        scaleY = s
-                    }
+                    rotationZ = crop.quarterTurns * 90f + crop.straightenerDegrees
+                    val angle = Math.toRadians(kotlin.math.abs(crop.straightenerDegrees).toDouble())
+                    val zoom = (kotlin.math.cos(angle) + max(aspectRatio, 1f / aspectRatio) * kotlin.math.sin(angle)).toFloat()
+                    scaleX = if (crop.flipHorizontal) -zoom else zoom
+                    scaleY = zoom
                 }
 
             if (draft.source.isVideo) {
                 VideoPlayerView(
                     videoUri = draft.source.uri.toString(),
                     modifier = transformModifier,
+                    videoEffect = videoEffect,
+                    effectRefreshKey = tune to blur,
                     autoPlay = true,
                     isLooping = true,
                     isMuted = draft.videoState.isMuted,
@@ -161,88 +174,20 @@ fun MediaEditorCanvasViewport(
                         onVideoPlaybackProgress(playing, pos, dur)
                     }
                 )
-            } else if (displayBitmap != null && !displayBitmap.isRecycled) {
-                val sharpImg = remember(displayBitmap) { displayBitmap.asImageBitmap() }
+            } else if (preview != null) {
                 Image(
-                    bitmap = sharpImg,
+                    bitmap = requireNotNull(preview).asImageBitmap(),
                     contentDescription = draft.source.displayName,
                     contentScale = ContentScale.Fit,
-                    colorFilter = colorMatrixFilter,
-                    modifier = transformModifier
+                    modifier = Modifier.fillMaxSize()
                 )
-
-                // Live Gradient Blur Overlay
-                if (blur.isActive && blurredBitmap != null && !blurredBitmap.isRecycled) {
-                    val blurImg = remember(blurredBitmap) { blurredBitmap.asImageBitmap() }
-                    Canvas(
-                        modifier = transformModifier.graphicsLayer {
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                    ) {
-                        drawImage(
-                            image = blurImg,
-                            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                            colorFilter = colorMatrixFilter
-                        )
-                        val cx = blur.centerX * size.width
-                        val cy = blur.centerY * size.height
-                        val minDim = min(size.width, size.height)
-                        if (blur.mode == GradientBlurMode.RADIAL) {
-                            val outerR = (blur.outerRadius * minDim).coerceAtLeast(36f)
-                            val innerStop = (blur.innerRadius / blur.outerRadius.coerceAtLeast(0.05f)).coerceIn(0.05f, 0.9f)
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    0f to Color.White,
-                                    innerStop to Color.White,
-                                    1f to Color.Transparent,
-                                    center = Offset(cx, cy),
-                                    radius = outerR
-                                ),
-                                blendMode = BlendMode.DstOut
-                            )
-                        } else {
-                            val bandHalf = (blur.innerRadius * minDim * 0.8f).coerceAtLeast(16f)
-                            val outerHalf = (blur.outerRadius * minDim * 1.2f).coerceAtLeast(bandHalf + 24f)
-                            val innerFrac = (bandHalf / outerHalf).coerceIn(0.05f, 0.85f)
-                            val halfBandRatio = innerFrac * 0.5f
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    0f to Color.Transparent,
-                                    (0.5f - halfBandRatio) to Color.White,
-                                    (0.5f + halfBandRatio) to Color.White,
-                                    1f to Color.Transparent,
-                                    start = Offset(cx, (cy - outerHalf).coerceAtLeast(0f)),
-                                    end = Offset(cx, (cy + outerHalf).coerceAtMost(size.height))
-                                ),
-                                blendMode = BlendMode.DstOut
-                            )
-                        }
-                    }
-                }
             } else {
                 AsyncImage(
                     model = draft.source.uri,
                     contentDescription = draft.source.displayName,
                     contentScale = ContentScale.Fit,
-                    colorFilter = colorMatrixFilter,
                     modifier = transformModifier
                 )
-            }
-
-            // Vignette live preview
-            if (tune.vignette > 0.5f) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val alpha = (tune.vignette / 100f * 0.78f).coerceIn(0f, 0.85f)
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            0.45f to Color.Transparent,
-                            0.82f to Color.Black.copy(alpha = alpha * 0.45f),
-                            1f to Color.Black.copy(alpha = alpha),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = max(size.width, size.height) * 0.72f
-                        )
-                    )
-                }
             }
 
             // 2. Non-destructive Crop dimming preview when NOT actively cropping
@@ -345,19 +290,22 @@ fun MediaEditorCanvasViewport(
 
             // 5. Placed Stickers (Draggable + Pinch-scalable)
             snapshot.stickers.forEach { sticker ->
+                val latestSticker by rememberUpdatedState(sticker)
+                val halfSticker = with(density) { 42.dp.toPx() }
                 val pxX = sticker.centerNorm.x * fitSize.width
                 val pxY = sticker.centerNorm.y * fitSize.height
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset((pxX - 42f).roundToInt(), (pxY - 42f).roundToInt()) }
+                        .offset { IntOffset((pxX - halfSticker).roundToInt(), (pxY - halfSticker).roundToInt()) }
                         .size(84.dp)
                         .graphicsLayer {
                             scaleX = sticker.scale
                             scaleY = sticker.scale
                             rotationZ = sticker.rotationDegrees
                         }
-                        .pointerInput(sticker.id) {
+                        .pointerInput(sticker.id, fitSize) {
                             detectTransformGestures { _, pan, zoom, rotation ->
+                                val sticker = latestSticker
                                 val dx = pan.x / fitSize.width.coerceAtLeast(1f)
                                 val dy = pan.y / fitSize.height.coerceAtLeast(1f)
                                 onMoveSticker(
@@ -379,6 +327,8 @@ fun MediaEditorCanvasViewport(
 
             // 6. Placed Text Overlays (Draggable, Scalable, Tap to Re-Edit)
             snapshot.texts.forEach { txt ->
+                var textSize by remember(txt.id) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+                val latestText by rememberUpdatedState(txt)
                 val pxX = txt.centerNorm.x * fitSize.width
                 val pxY = txt.centerNorm.y * fitSize.height
                 val txtColor = Color(txt.colorArgb)
@@ -397,17 +347,19 @@ fun MediaEditorCanvasViewport(
                     shape = RoundedCornerShape(10.dp),
                     color = bgColor,
                     modifier = Modifier
-                        .offset { IntOffset((pxX - 90f).roundToInt(), (pxY - 36f).roundToInt()) }
+                        .offset { IntOffset((pxX - textSize.width / 2f).roundToInt(), (pxY - textSize.height / 2f).roundToInt()) }
+                        .onSizeChanged { textSize = it }
                         .graphicsLayer {
                             scaleX = txt.scale
                             scaleY = txt.scale
                             rotationZ = txt.rotationDegrees
                         }
-                        .pointerInput(txt.id) {
-                            detectTapGestures { onTapTextForEdit(txt) }
+                        .pointerInput(txt.id, fitSize) {
+                            detectTapGestures { onTapTextForEdit(latestText) }
                         }
-                        .pointerInput(txt.id) {
+                        .pointerInput(txt.id, fitSize) {
                             detectTransformGestures { _, pan, zoom, rotation ->
+                                val txt = latestText
                                 val dx = pan.x / fitSize.width.coerceAtLeast(1f)
                                 val dy = pan.y / fitSize.height.coerceAtLeast(1f)
                                 onMoveText(
@@ -462,17 +414,17 @@ fun MediaEditorCanvasViewport(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(displayBitmap) {
+                        .pointerInput(displayBitmap, preview) {
                             detectTapGestures { offset ->
                                 val norm = Offset(
                                     (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f),
                                     (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                 )
-                                val sampled = MediaBitmapRenderer.samplePixelColor(displayBitmap, norm) ?: Color.White
+                                val sampled = MediaBitmapRenderer.samplePixelColor(preview, norm) ?: Color.White
                                 onEyedropperSampled(sampled)
                             }
                         }
-                        .pointerInput(displayBitmap) {
+                        .pointerInput(displayBitmap, preview) {
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     val norm = Offset(
@@ -480,7 +432,7 @@ fun MediaEditorCanvasViewport(
                                         (offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     )
                                     eyedropperNormPos = norm
-                                    eyedropperPreviewColor = MediaBitmapRenderer.samplePixelColor(displayBitmap, norm)
+                                    eyedropperPreviewColor = MediaBitmapRenderer.samplePixelColor(preview, norm)
                                 },
                                 onDrag = { change, _ ->
                                     change.consume()
@@ -489,7 +441,7 @@ fun MediaEditorCanvasViewport(
                                         (change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     )
                                     eyedropperNormPos = norm
-                                    eyedropperPreviewColor = MediaBitmapRenderer.samplePixelColor(displayBitmap, norm)
+                                    eyedropperPreviewColor = MediaBitmapRenderer.samplePixelColor(preview, norm)
                                 },
                                 onDragEnd = {
                                     eyedropperPreviewColor?.let { onEyedropperSampled(it) }
@@ -690,6 +642,7 @@ private fun ShapeInteractionHandles(
     onSelect: () -> Unit,
     onUpdate: (EditorShapeItem) -> Unit
 ) {
+    val latestShape by rememberUpdatedState(shape)
     val cx = shape.centerNorm.x * frameSize.width
     val cy = shape.centerNorm.y * frameSize.height
     val w = (shape.widthNorm * frameSize.width).coerceAtLeast(24f)
@@ -703,18 +656,18 @@ private fun ShapeInteractionHandles(
                 with(LocalDensity.current) { w.toDp() },
                 with(LocalDensity.current) { h.toDp() }
             )
-            .pointerInput(shape.id) {
+            .pointerInput(shape.id, frameSize) {
                 detectTapGestures { onSelect() }
             }
-            .pointerInput(shape.id) {
+            .pointerInput(shape.id, frameSize) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
                     onSelect()
                     onUpdate(
-                        shape.copy(
+                        latestShape.copy(
                             centerNorm = Offset(
-                                (shape.centerNorm.x + dragAmount.x / frameSize.width.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f),
-                                (shape.centerNorm.y + dragAmount.y / frameSize.height.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                                (latestShape.centerNorm.x + dragAmount.x / frameSize.width.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f),
+                                (latestShape.centerNorm.y + dragAmount.y / frameSize.height.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
                             )
                         )
                     )
@@ -741,15 +694,15 @@ private fun ShapeInteractionHandles(
                 .clip(CircleShape)
                 .background(Color(0xFF0A84FF))
                 .border(2.dp, Color.White, CircleShape)
-                .pointerInput(shape.id, idx) {
+                .pointerInput(shape.id, idx, frameSize) {
                     detectDragGestures { change, drag ->
                         change.consume()
                         val dw = (drag.x * sx * 2f) / frameSize.width.coerceAtLeast(1f)
                         val dh = (drag.y * sy * 2f) / frameSize.height.coerceAtLeast(1f)
                         onUpdate(
-                            shape.copy(
-                                widthNorm = (shape.widthNorm + dw).coerceIn(0.08f, 0.95f),
-                                heightNorm = (shape.heightNorm + dh).coerceIn(0.08f, 0.95f)
+                            latestShape.copy(
+                                widthNorm = (latestShape.widthNorm + dw).coerceIn(0.08f, 0.95f),
+                                heightNorm = (latestShape.heightNorm + dh).coerceIn(0.08f, 0.95f)
                             )
                         )
                     }
@@ -765,10 +718,10 @@ private fun ShapeInteractionHandles(
             .clip(CircleShape)
             .background(Color(0xFF32D74B))
             .border(2.dp, Color.White, CircleShape)
-            .pointerInput(shape.id) {
+            .pointerInput(shape.id, frameSize) {
                 detectDragGestures { change, drag ->
                     change.consume()
-                    onUpdate(shape.copy(rotationDegrees = (shape.rotationDegrees + drag.x * 0.6f) % 360f))
+                    onUpdate(latestShape.copy(rotationDegrees = (latestShape.rotationDegrees + drag.x * 0.6f) % 360f))
                 }
             }
     )
@@ -784,17 +737,20 @@ private fun GradientBlurGuideOverlay(
     val cy = blur.centerY * frameSize.height
     val minDim = min(frameSize.width, frameSize.height)
 
+    val currentBlur by rememberUpdatedState(blur)
+    val updateRegion by rememberUpdatedState(onUpdateBlur)
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(blur.mode) {
+                .pointerInput(blur.mode, frameSize) {
                     detectTransformGestures { _, pan, zoom, _ ->
+                        val blur = currentBlur
                         val dx = pan.x / frameSize.width.coerceAtLeast(1f)
                         val dy = pan.y / frameSize.height.coerceAtLeast(1f)
                         val nextInner = (blur.innerRadius * zoom).coerceIn(0.08f, 0.45f)
                         val nextOuter = (blur.outerRadius * zoom).coerceIn(nextInner + 0.08f, 0.78f)
-                        onUpdateBlur(
+                        updateRegion(
                             blur.copy(
                                 centerX = (blur.centerX + dx).coerceIn(0.05f, 0.95f),
                                 centerY = (blur.centerY + dy).coerceIn(0.05f, 0.95f),
@@ -850,6 +806,9 @@ private fun InteractiveCropOverlay(
     val r = crop.right * frameSize.width
     val b = crop.bottom * frameSize.height
 
+    val currentCrop by rememberUpdatedState(crop)
+    val updateCrop by rememberUpdatedState(onUpdateCrop)
+    val halfHandle = with(LocalDensity.current) { 24.dp.toPx() }
     Box(modifier = Modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             // Dimmed outer crop mask
@@ -894,10 +853,11 @@ private fun InteractiveCropOverlay(
         handleOffsets.forEachIndexed { idx, pt ->
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((pt.x - 36f).roundToInt(), (pt.y - 36f).roundToInt()) }
+                    .offset { IntOffset((pt.x - halfHandle).roundToInt(), (pt.y - halfHandle).roundToInt()) }
                     .size(48.dp)
-                    .pointerInput(idx, crop) {
+                    .pointerInput(idx, frameSize) {
                         detectDragGestures { change, drag ->
+                            val crop = currentCrop
                             change.consume()
                             val dx = drag.x / frameSize.width.coerceAtLeast(1f)
                             val dy = drag.y / frameSize.height.coerceAtLeast(1f)
@@ -919,7 +879,7 @@ private fun InteractiveCropOverlay(
                                     bottom = (crop.bottom + dy).coerceIn(crop.top + 0.15f, 1f)
                                 )
                             }
-                            onUpdateCrop(next)
+                            updateCrop(next)
                         }
                     }
             )

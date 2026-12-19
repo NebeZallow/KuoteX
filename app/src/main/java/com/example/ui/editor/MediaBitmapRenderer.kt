@@ -207,44 +207,31 @@ object MediaBitmapRenderer {
     ): Uri? = withContext(Dispatchers.IO) {
         val base = loadDisplayBitmap(context, sourceUri, maxDimension) ?: return@withContext null
         try {
-            val transformed = applyCropAndTransform(base, snapshot.crop)
-            if (transformed != base) base.recycle()
-
-            val colorAdjusted = applyTuneAndCurves(transformed, snapshot.tune)
-            if (colorAdjusted != transformed) transformed.recycle()
-
-            val blurred = if (snapshot.blur.isActive) {
-                applyGradientBlur(colorAdjusted, snapshot.blur).also {
-                    if (it != colorAdjusted) colorAdjusted.recycle()
-                }
-            } else {
-                colorAdjusted
+            val adjusted = renderViewport(base, snapshot.crop, snapshot.tune, snapshot.blur)
+            if (adjusted !== base) base.recycle()
+            val frame = if (adjusted.isMutable) adjusted else {
+                adjusted.copy(Bitmap.Config.ARGB_8888, true).also { adjusted.recycle() }
             }
-
-            val finalBitmap = blurred.copy(Bitmap.Config.ARGB_8888, true)
-            if (finalBitmap != blurred) blurred.recycle()
-
-            val canvas = Canvas(finalBitmap)
-            if (snapshot.tune.vignette > 0.5f) {
-                drawVignette(canvas, finalBitmap.width.toFloat(), finalBitmap.height.toFloat(), snapshot.tune.vignette / 100f)
-            }
-
-            drawMarkupLayers(
-                canvas = canvas,
-                width = finalBitmap.width.toFloat(),
-                height = finalBitmap.height.toFloat(),
-                snapshot = snapshot
-            )
+            // Overlays and blur guides use normalized coordinates on the untrimmed frame.
+            drawMarkupLayers(Canvas(frame), frame.width.toFloat(), frame.height.toFloat(), snapshot)
+            val finalBitmap = cropFrame(frame, snapshot.crop)
+            if (finalBitmap !== frame) frame.recycle()
 
             val outDir = File(context.filesDir, "edited_media").apply { mkdirs() }
             val outFile = File(outDir, "edited_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(70, 100), fos)
-                fos.flush()
+            try {
+                FileOutputStream(outFile).use { fos ->
+                    check(finalBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(70, 100), fos))
+                }
+                Uri.fromFile(outFile)
+            } catch (failure: Exception) {
+                outFile.delete()
+                throw failure
+            } finally {
+                finalBitmap.recycle()
             }
-            finalBitmap.recycle()
-            Uri.fromFile(outFile)
-        } catch (_: Throwable) {
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
             if (!base.isRecycled) base.recycle()
             null
         }
@@ -258,7 +245,7 @@ object MediaBitmapRenderer {
         val downH = (source.height / 4).coerceAtLeast(32)
         val small = Bitmap.createScaledBitmap(source, downW, downH, true)
         val blurredSmall = stackBlur(small, radius.coerceIn(4, 28))
-        if (blurredSmall != small) small.recycle()
+        if (blurredSmall !== small && small !== source) small.recycle()
         val result = Bitmap.createScaledBitmap(blurredSmall, source.width, source.height, true)
         if (result != blurredSmall) blurredSmall.recycle()
         return result
@@ -327,7 +314,9 @@ object MediaBitmapRenderer {
         return out
     }
 
-    private fun applyCropAndTransform(src: Bitmap, crop: MediaCropState): Bitmap {
+    internal fun renderViewport(
+        src: Bitmap, crop: MediaCropState, tune: MediaTuneState, blur: BlurRegionState
+    ): Bitmap {
         var current = src
         val turns = ((crop.quarterTurns % 4) + 4) % 4
         if (turns != 0 || crop.flipHorizontal) {
@@ -342,7 +331,7 @@ object MediaBitmapRenderer {
             val h = current.height.toFloat()
             val rad = kotlin.math.abs(Math.toRadians(crop.straightenerDegrees.toDouble()))
             // Auto-zoom scale so straightener rotation never leaves black corners inside the frame
-            val zoomScale = ((w * cos(rad) + h * sin(rad)) / w.coerceAtLeast(1.0.toFloat())).toFloat().coerceAtLeast(1f)
+            val zoomScale = (cos(rad) + max(w / h, h / w) * sin(rad)).toFloat()
             val rotated = Bitmap.createBitmap(current.width, current.height, Bitmap.Config.ARGB_8888)
             val c = Canvas(rotated)
             c.translate(w / 2f, h / 2f)
@@ -353,20 +342,29 @@ object MediaBitmapRenderer {
             current = rotated
         }
 
-        val l = (crop.left.coerceIn(0f, 0.9f) * current.width).roundToInt()
-        val t = (crop.top.coerceIn(0f, 0.9f) * current.height).roundToInt()
-        val r = (crop.right.coerceIn(crop.left + 0.05f, 1f) * current.width).roundToInt().coerceAtMost(current.width)
-        val b = (crop.bottom.coerceIn(crop.top + 0.05f, 1f) * current.height).roundToInt().coerceAtMost(current.height)
-        val cropW = (r - l).coerceAtLeast(16)
-        val cropH = (b - t).coerceAtLeast(16)
+        val adjusted = renderAdjustments(current, tune, blur)
+        if (adjusted !== current && current !== src) current.recycle()
+        return adjusted
+    }
 
-        return if (l > 1 || t > 1 || cropW < current.width - 2 || cropH < current.height - 2) {
-            val cropped = Bitmap.createBitmap(current, l, t, cropW, cropH)
-            if (current != src) current.recycle()
-            cropped
-        } else {
-            current
+    private fun cropFrame(frame: Bitmap, crop: MediaCropState): Bitmap {
+        val x = (crop.left * frame.width).roundToInt().coerceIn(0, frame.width - 1)
+        val y = (crop.top * frame.height).roundToInt().coerceIn(0, frame.height - 1)
+        val right = (crop.right * frame.width).roundToInt().coerceIn(x + 1, frame.width)
+        val bottom = (crop.bottom * frame.height).roundToInt().coerceIn(y + 1, frame.height)
+        if (x == 0 && y == 0 && right == frame.width && bottom == frame.height) return frame
+        return Bitmap.createBitmap(frame, x, y, right - x, bottom - y)
+    }
+
+    // The caller owns src. Do not recycle it: preview may still be drawing the original.
+    internal fun renderAdjustments(src: Bitmap, tune: MediaTuneState, blur: BlurRegionState): Bitmap {
+        val toned = applyTuneAndCurves(src, tune)
+        val adjusted = if (blur.isActive) applyGradientBlur(toned, blur) else toned
+        if (toned !== src && toned !== adjusted) toned.recycle()
+        if (tune.vignette > 0f) {
+            drawVignette(Canvas(adjusted), adjusted.width.toFloat(), adjusted.height.toFloat(), tune.vignette / 100f)
         }
+        return adjusted
     }
 
     private fun applyTuneAndCurves(src: Bitmap, tune: MediaTuneState): Bitmap {
@@ -381,17 +379,15 @@ object MediaBitmapRenderer {
         canvas.drawBitmap(src, 0f, 0f, paint)
 
         val needsPixelPass = tune.curves.isModified ||
-            kotlin.math.abs(tune.highlights) > 0.5f ||
-            kotlin.math.abs(tune.shadows) > 0.5f ||
+            kotlin.math.abs(tune.highlights) > 0f ||
+            kotlin.math.abs(tune.shadows) > 0f ||
             tune.shadowsTintColor != 0 ||
             tune.highlightsTintColor != 0 ||
-            tune.grain > 0.5f ||
-            tune.sharpen > 0.5f
+            tune.grain > 0f ||
+            tune.sharpen > 0f
 
         if (needsPixelPass) {
-            val rLut = if (tune.curves.isModified) MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.red) else null
-            val gLut = if (tune.curves.isModified) MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.green) else null
-            val bLut = if (tune.curves.isModified) MediaEditorMath.buildCombinedChannelLut(tune.curves.all, tune.curves.blue) else null
+            val table = if (tune.curves.isModified) EditorCurves.table(tune.curves) else null
 
             val w = out.width
             val h = out.height
@@ -416,14 +412,14 @@ object MediaBitmapRenderer {
                 var g = (p ushr 8) and 0xFF
                 var b = p and 0xFF
 
-                if (rLut != null && gLut != null && bLut != null) {
-                    r = rLut[r]
-                    g = gLut[g]
-                    b = bLut[b]
+                if (table != null) {
+                    r = (table[r] ushr 16) and 255
+                    g = (table[g] ushr 8) and 255
+                    b = table[b] and 255
                 }
 
                 val lumNorm = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
-                if (kotlin.math.abs(hiAdj) > 0.2f || kotlin.math.abs(shAdj) > 0.2f) {
+                if (kotlin.math.abs(hiAdj) > 0f || kotlin.math.abs(shAdj) > 0f) {
                     val hiWeight = lumNorm * lumNorm
                     val shWeight = (1f - lumNorm) * (1f - lumNorm)
                     val delta = (hiAdj * hiWeight + shAdj * shWeight).roundToInt()
@@ -445,7 +441,7 @@ object MediaBitmapRenderer {
                     b += (hiTintB * wHigh).roundToInt()
                 }
 
-                if (grainAmp > 0.2f) {
+                if (grainAmp > 0f) {
                     seed = seed xor (seed shl 13)
                     seed = seed xor (seed ushr 17)
                     seed = seed xor (seed shl 5)
@@ -459,7 +455,7 @@ object MediaBitmapRenderer {
                 pixels[i] = (a shl 24) or (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
             }
 
-            if (tune.sharpen > 0.5f && w >= 3 && h >= 3) {
+            if (tune.sharpen > 0f && w >= 3 && h >= 3) {
                 val sharpStrength = (tune.sharpen / 100f) * 0.9f
                 val copyPx = pixels.copyOf()
                 for (y in 1 until h - 1) {
@@ -647,7 +643,7 @@ object MediaBitmapRenderer {
         canvas.drawRect(0f, 0f, w, h, paint)
     }
 
-    private fun drawMarkupLayers(
+    internal fun drawMarkupLayers(
         canvas: Canvas,
         width: Float,
         height: Float,

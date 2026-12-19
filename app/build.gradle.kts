@@ -27,6 +27,10 @@ fun clientSetting(name: String): String {
 
 android {
   namespace = "com.example"
+  // Optional for local builds. The editor also runs without a native toolchain.
+  if (providers.gradleProperty("rustCurves").orNull == "true") {
+    sourceSets.getByName("main").jniLibs.srcDir(rootProject.file(".gradle/editor-jni"))
+  }
   // The Android preview and the payment service ship the same public price table.
   sourceSets.getByName("main").assets.srcDir(rootProject.file("functions/catalog"))
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -138,6 +142,8 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
+  implementation("androidx.media3:media3-effect:${libs.versions.media3.get()}")
+  implementation("androidx.media3:media3-transformer:${libs.versions.media3.get()}")
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)

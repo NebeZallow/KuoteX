@@ -7,6 +7,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -165,15 +170,19 @@ private fun StraightenerTickRuler(
     degrees: Float,
     onDegreesChange: (Float) -> Unit
 ) {
+    val currentDegrees by rememberUpdatedState(degrees)
+    val update by rememberUpdatedState(onDegreesChange)
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(28.dp)
-            .pointerInput(degrees) {
-                detectDragGestures { change, drag ->
+            .height(40.dp)
+            .testTag("straighten_ruler")
+            .pointerInput(Unit) {
+                var angle = 0f
+                detectDragGestures(onDragStart = { angle = currentDegrees }) { change, drag ->
                     change.consume()
-                    val deltaDeg = (drag.x / size.width.coerceAtLeast(1)) * 90f
-                    onDegreesChange((degrees - deltaDeg).coerceIn(-45f, 45f))
+                    angle = (angle - drag.x * 90f / size.width.coerceAtLeast(1)).coerceIn(-45f, 45f)
+                    update(angle)
                 }
             }
     ) {
@@ -221,7 +230,9 @@ fun InteractiveCurvesCanvasOverlay(
 ) {
     val activePoints = curves.pointsFor(selectedChannel)
     val curveColor = selectedChannel.dotColor
-    var draggedAnchorIndex by remember { mutableIntStateOf(-1) }
+    val latestCurves by rememberUpdatedState(curves)
+    val update by rememberUpdatedState(onUpdateCurves)
+    var draggedAnchorIndex by remember(selectedChannel) { mutableIntStateOf(-1) }
 
     Box(
         modifier = modifier
@@ -232,24 +243,29 @@ fun InteractiveCurvesCanvasOverlay(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(selectedChannel, activePoints) {
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            draggedAnchorIndex = (nx * 4f).roundToInt().coerceIn(0, 4)
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            if (draggedAnchorIndex in 0..4) {
-                                val ny = (1f - change.position.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                val updated = activePoints.toMutableList()
-                                updated[draggedAnchorIndex] = ny
-                                onUpdateCurves(curves.withChannelPoints(selectedChannel, updated))
+                .testTag("curve_graph")
+                .pointerInput(selectedChannel) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        val index = (down.position.x * 4f / size.width.coerceAtLeast(1)).roundToInt().coerceIn(0, 4)
+                        draggedAnchorIndex = index
+                        fun move(y: Float) {
+                            val state = latestCurves
+                            val points = state.pointsFor(selectedChannel).toMutableList()
+                            points[index] = (1f - y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            update(state.withChannelPoints(selectedChannel, points))
+                        }
+                        try {
+                            move(down.position.y)
+                            drag(down.id) { change ->
+                                change.consume()
+                                move(change.position.y)
                             }
-                        },
-                        onDragEnd = { draggedAnchorIndex = -1 },
-                        onDragCancel = { draggedAnchorIndex = -1 }
-                    )
+                        } finally {
+                            draggedAnchorIndex = -1
+                        }
+                    }
                 }
         ) {
             val w = size.width
@@ -294,6 +310,9 @@ fun InteractiveCurvesCanvasOverlay(
             activePoints.forEachIndexed { idx, yVal ->
                 val ax = (idx / 4f) * w
                 val ay = (1f - yVal) * h
+                if (idx == draggedAnchorIndex) {
+                    drawCircle(curveColor.copy(alpha = 0.35f), 15.dp.toPx(), Offset(ax, ay))
+                }
                 drawCircle(color = curveColor, radius = 6.dp.toPx(), center = Offset(ax, ay))
                 drawCircle(color = Color.Black.copy(alpha = 0.5f), radius = 6.dp.toPx(), center = Offset(ax, ay), style = Stroke(1.5.dp.toPx()))
             }
@@ -354,7 +373,7 @@ fun TuneToolBottomBar(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 198.dp)
+                            .heightIn(max = minOf(198.dp, androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * 0.32f))
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -502,7 +521,7 @@ fun TuneToolBottomBar(
                     Text("ОТМЕНА", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = { onSubTabChange(TuneSubTab.SLIDERS) },
                         modifier = Modifier.size(44.dp)
@@ -565,14 +584,20 @@ private fun TuneSliderRow(
         )
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { onValueChange(it.roundToInt().toFloat()) },
             valueRange = range,
             colors = SliderDefaults.colors(
                 thumbColor = Color.White,
                 activeTrackColor = Color.White,
                 inactiveTrackColor = Color.White.copy(alpha = 0.24f)
             ),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).testTag("tune_$label")
+                .semantics { contentDescription = label }
+        )
+        Text(
+            value.roundToInt().toString(), color = Color.White, fontSize = 13.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.width(42.dp).clickable { onValueChange(0f.coerceIn(range)) }
         )
     }
 }
@@ -648,9 +673,11 @@ fun VideoTrimAndMuteControls(
     onTrimChanged: (Long, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val totalMs = videoState.durationMs.coerceAtLeast(1000L)
-    val startFrac = (videoState.trimStartMs.toFloat() / totalMs).coerceIn(0f, 0.92f)
-    val endFrac = (videoState.trimEndMs.coerceAtLeast(videoState.trimStartMs + 500L).toFloat() / totalMs).coerceIn(startFrac + 0.05f, 1f)
+    val latestVideo by rememberUpdatedState(videoState)
+    val updateTrim by rememberUpdatedState(onTrimChanged)
+    val totalMs = videoState.durationMs.coerceAtLeast(1L)
+    val startFrac = (videoState.trimStartMs.toFloat() / totalMs).coerceIn(0f, 1f)
+    val endFrac = (videoState.trimEndMs.takeIf { it > 0 } ?: totalMs).toFloat().div(totalMs).coerceIn(startFrac, 1f)
     val playFrac = (currentPlayheadMs.toFloat() / totalMs).coerceIn(startFrac, endFrac)
 
     Column(
@@ -715,18 +742,21 @@ fun VideoTrimAndMuteControls(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(totalMs, startFrac, endFrac) {
-                        detectDragGestures { change, _ ->
-                            change.consume()
-                            val xFrac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            val distStart = abs(xFrac - startFrac)
-                            val distEnd = abs(xFrac - endFrac)
-                            if (distStart <= distEnd) {
-                                val nextStart = (xFrac * totalMs).toLong().coerceIn(0L, (videoState.trimEndMs - 500L).coerceAtLeast(0L))
-                                onTrimChanged(nextStart, videoState.trimEndMs)
-                            } else {
-                                val nextEnd = (xFrac * totalMs).toLong().coerceIn((videoState.trimStartMs + 500L).coerceAtMost(totalMs), totalMs)
-                                onTrimChanged(videoState.trimStartMs, nextEnd)
+                    .testTag("video_trim")
+                    .pointerInput(totalMs) {
+                        if (totalMs <= 500L) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val start = latestVideo.trimStartMs.coerceIn(0L, totalMs - 500L)
+                            val end = (latestVideo.trimEndMs.takeIf { it > 0L } ?: totalMs).coerceIn(start + 500L, totalMs)
+                            val initial = down.position.x / size.width * totalMs
+                            val left = abs(initial - start) <= abs(initial - end)
+                            down.consume()
+                            drag(down.id) { change ->
+                                change.consume()
+                                val time = (change.position.x / size.width * totalMs).toLong()
+                                if (left) updateTrim(time.coerceIn(0L, end - 500L), end)
+                                else updateTrim(start, time.coerceIn(start + 500L, totalMs))
                             }
                         }
                     }
@@ -811,11 +841,16 @@ fun VideoQualityPopoverSheet(
                 Text("Высокое качество", color = Color.White, fontSize = 14.sp)
             }
             Spacer(Modifier.height(6.dp))
+            Text(
+                text = "До ${VideoEditState(qualityLevel = quality).targetShortSide}p по короткой стороне",
+                color = Color.White, fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
             Slider(
                 value = quality,
                 onValueChange = { quality = it },
                 valueRange = 0f..1f,
-                steps = 1,
+                modifier = Modifier.testTag("video_quality"),
                 colors = SliderDefaults.colors(
                     thumbColor = StraightenerBlue,
                     activeTrackColor = StraightenerBlue,

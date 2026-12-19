@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -50,7 +51,6 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.roundToInt
 
 private val AccentViolet = Color(0xFF9E7BFF)
@@ -60,7 +60,7 @@ private val FloatingCapsuleBg = Color(0xFF1A1B20).copy(alpha = 0.94f)
  * Full-Screen Telegram-style Photo & Video Media Preview and Editor Dialog.
  * Supports non-destructive Crop/Rotate/Flip, Draw (Pen/Arrow/Marker/Neon/Blur/Eraser/Shapes),
  * 3-Tab Color Picker + Eyedropper, Stickers/Emoji/GIF, Styled Text, Adjustments/RGB Curves/Gradient Blur,
- * Video Trim + Mute + Quality (SD 480 / HD), Undo, Clear All, Discard Confirmation, and Export/Send.
+ * Video Trim + Mute + Quality, Undo, Clear All, Discard Confirmation, and Export/Send.
  */
 @Composable
 fun MediaPreviewAndEditorDialog(
@@ -132,7 +132,10 @@ fun MediaPreviewAndEditorDialog(
     // Metadata + Bitmap + Video filmstrip cache for the current item
     var enrichedSource by remember(currentSource.id) { mutableStateOf(currentSource) }
     var displayBitmap by remember(currentSource.id) { mutableStateOf<Bitmap?>(null) }
-    var blurredBitmap by remember(currentSource.id) { mutableStateOf<Bitmap?>(null) }
+    var toolBarHeight by remember { mutableIntStateOf(0) }
+    val toolInset = with(androidx.compose.ui.platform.LocalDensity.current) {
+        if (mainTab == EditorMainTab.TUNE || mainTab == EditorMainTab.CROP) toolBarHeight.toDp() else 0.dp
+    }
     var filmstripFrames by remember(currentSource.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
     var currentVideoPlayheadMs by remember(currentSource.id) { mutableLongStateOf(0L) }
 
@@ -151,9 +154,6 @@ fun MediaPreviewAndEditorDialog(
         } else {
             val bmp = MediaBitmapRenderer.loadDisplayBitmap(context, meta.uri, maxDimension = 1280)
             displayBitmap = bmp
-            if (bmp != null) {
-                blurredBitmap = MediaBitmapRenderer.createFastBlurredCopy(bmp, radius = 20)
-            }
         }
     }
 
@@ -180,7 +180,7 @@ fun MediaPreviewAndEditorDialog(
         }
     }
 
-    BackHandler {
+    fun closeCurrentTool() {
         when {
             showTextOverlay -> showTextOverlay = false
             isEyedropperActive -> isEyedropperActive = false
@@ -194,14 +194,14 @@ fun MediaPreviewAndEditorDialog(
         }
     }
 
+    BackHandler { closeCurrentTool() }
+
     val effectiveDraft = currentDraft.copy(source = enrichedSource)
     val selectedIndexInBatch = selectedIds.indexOf(currentSource.id)
     val isCurrentSelected = selectedIndexInBatch >= 0
 
     Dialog(
-        onDismissRequest = {
-            if (mainTab == EditorMainTab.MARKUP) requestCancelMarkup() else onDismiss()
-        },
+        onDismissRequest = { closeCurrentTool() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -217,7 +217,7 @@ fun MediaPreviewAndEditorDialog(
             HorizontalPager(
                 state = pagerState,
                 userScrollEnabled = mainTab == EditorMainTab.NONE && !isEyedropperActive,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize().padding(bottom = toolInset)
             ) { page ->
                 val pageSource = sources[page]
                 val pageDraft = draftMap[pageSource.id] ?: MediaItemDraft(source = pageSource)
@@ -230,7 +230,6 @@ fun MediaPreviewAndEditorDialog(
                     MediaEditorCanvasViewport(
                         draft = if (isCurrentPage) effectiveDraft else pageDraft,
                         displayBitmap = if (isCurrentPage) displayBitmap else null,
-                        blurredBitmap = if (isCurrentPage) blurredBitmap else null,
                         mainTab = if (isCurrentPage) mainTab else EditorMainTab.NONE,
                         markupSubTab = markupSubTab,
                         isBlurGuideVisible = isCurrentPage &&
@@ -561,14 +560,16 @@ fun MediaPreviewAndEditorDialog(
                                     )
                                 }
 
-                                // 3. Quality Toggle (HD / SD 480)
+                                // 3. Export quality
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable {
                                             if (enrichedSource.isVideo) {
-                                                showQualityPopover = true
+                                                if (sendOptions.sendWithoutCompression) {
+                                                Toast.makeText(context, "Выключите «Без сжатия», чтобы изменить качество", Toast.LENGTH_SHORT).show()
+                                            } else showQualityPopover = true
                                             } else {
                                                 val nextHd = !effectiveDraft.isHdPhoto
                                                 updateCurrentDraft { it.copy(isHdPhoto = nextHd) }
@@ -578,35 +579,20 @@ fun MediaPreviewAndEditorDialog(
                                         .testTag("editor_tool_quality"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val isHdActive = if (enrichedSource.isVideo) effectiveDraft.videoState.isHdQuality else effectiveDraft.isHdPhoto
-                                    if (enrichedSource.isVideo && !isHdActive) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Color.Transparent,
-                                            border = BorderStroke(1.5.dp, Color.White)
-                                        ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                            ) {
-                                                Text("480", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold, lineHeight = 8.sp)
-                                                Text("SD", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 10.sp)
-                                            }
-                                        }
-                                    } else {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = if (isHdActive) AccentViolet.copy(alpha = 0.28f) else Color.Transparent,
-                                            border = BorderStroke(1.5.dp, if (isHdActive) AccentViolet else Color.White)
-                                        ) {
-                                            Text(
-                                                text = "HD",
-                                                color = if (isHdActive) AccentViolet else Color.White,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                            )
-                                        }
+                                    val video = effectiveDraft.videoState
+                                    val adjusted = if (enrichedSource.isVideo) video.qualitySelected else effectiveDraft.isHdPhoto
+                                    val label = when {
+                                        !enrichedSource.isVideo -> "HD"
+                                        sendOptions.sendWithoutCompression || !video.qualitySelected -> "Авто"
+                                        else -> "${video.targetShortSide}p"
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (adjusted) AccentViolet.copy(alpha = 0.28f) else Color.Transparent,
+                                        border = BorderStroke(1.dp, if (adjusted) AccentViolet else Color.White)
+                                    ) {
+                                        Text(label, color = Color.White, fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold, modifier = Modifier.padding(4.dp))
                                     }
                                 }
 
@@ -644,42 +630,14 @@ fun MediaPreviewAndEditorDialog(
                                         } else {
                                             listOf(currentSource)
                                         }
-                                        val groupId = if (itemsToSend.size > 1 && !sendOptions.sendWithoutGrouping) {
-                                            "album_${UUID.randomUUID().toString().take(8)}"
-                                        } else null
-
-                                        val payloads = itemsToSend.mapIndexed { idx, src ->
-                                            val d = draftMap[src.id] ?: MediaItemDraft(source = src)
-                                            val renderedUri = if (!src.isVideo && d.snapshot.hasVisualEdits) {
-                                                val maxDim = if (sendOptions.sendWithoutCompression) 3200 else if (d.isHdPhoto) 1920 else 1440
-                                                MediaBitmapRenderer.renderEditedBitmapToFile(
-                                                    context = context,
-                                                    sourceUri = src.uri,
-                                                    snapshot = d.snapshot,
-                                                    maxDimension = maxDim
-                                                ) ?: src.uri
-                                            } else {
-                                                src.uri
-                                            }
-                                            EditedMediaAttachmentPayload(
-                                                originalUri = src.uri,
-                                                renderedUri = renderedUri,
-                                                displayName = src.displayName,
-                                                isVideo = src.isVideo,
-                                                caption = if (idx == 0) caption else "",
-                                                isHd = if (src.isVideo) d.videoState.isHdQuality else d.isHdPhoto,
-                                                sendWithoutCompression = sendOptions.sendWithoutCompression,
-                                                hideWithSpoiler = sendOptions.hideWithSpoiler,
-                                                groupId = groupId,
-                                                trimStartMs = d.videoState.trimStartMs,
-                                                trimEndMs = d.videoState.trimEndMs,
-                                                videoMuted = d.videoState.isMuted,
-                                                videoQualityLevel = d.videoState.qualityLevel,
-                                                hasVisualEdits = d.hasAnyChanges
+                                        try {
+                                            exportAndSendMedia(
+                                                context, itemsToSend.map { draftMap[it.id] ?: MediaItemDraft(source = it) },
+                                                caption, sendOptions, false, onSendBatch
                                             )
+                                        } finally {
+                                            isExporting = false
                                         }
-                                        isExporting = false
-                                        onSendBatch(payloads, sendOptions)
                                     }
                                 },
                                 shape = CircleShape,
@@ -750,7 +708,7 @@ fun MediaPreviewAndEditorDialog(
                         }
                         mainTab = EditorMainTab.NONE
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { toolBarHeight = it.height }
                 )
             }
 
@@ -851,7 +809,7 @@ fun MediaPreviewAndEditorDialog(
                         }
                         mainTab = EditorMainTab.NONE
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { toolBarHeight = it.height }
                 )
             }
 
@@ -868,7 +826,7 @@ fun MediaPreviewAndEditorDialog(
                         onCancel = { showQualityPopover = false },
                         onConfirm = { q ->
                             updateCurrentDraft { d ->
-                                d.copy(videoState = d.videoState.copy(qualityLevel = q))
+                            d.copy(videoState = d.videoState.copy(qualityLevel = q, qualitySelected = true))
                             }
                             showQualityPopover = false
                         },
@@ -1222,34 +1180,14 @@ fun MediaBatchPreviewDialog(
                                     if (isExporting || selectedItems.isEmpty()) return@FloatingActionButton
                                     isExporting = true
                                     scope.launch {
-                                        val groupId = if (selectedItems.size > 1 && !sendOptions.sendWithoutGrouping) {
-                                            "album_${UUID.randomUUID().toString().take(8)}"
-                                        } else null
-                                        val payloads = selectedItems.mapIndexed { idx, src ->
-                                            val d = draftMap[src.id] ?: MediaItemDraft(source = src)
-                                            val renderedUri = if (!src.isVideo && d.snapshot.hasVisualEdits) {
-                                                val maxDim = if (sendOptions.sendWithoutCompression) 3200 else if (d.isHdPhoto) 1920 else 1440
-                                                MediaBitmapRenderer.renderEditedBitmapToFile(context, src.uri, d.snapshot, maxDim) ?: src.uri
-                                            } else src.uri
-                                            EditedMediaAttachmentPayload(
-                                                originalUri = src.uri,
-                                                renderedUri = renderedUri,
-                                                displayName = src.displayName,
-                                                isVideo = src.isVideo,
-                                                caption = if (idx == 0) caption else "",
-                                                isHd = if (src.isVideo) d.videoState.isHdQuality else d.isHdPhoto,
-                                                sendWithoutCompression = sendOptions.sendWithoutCompression,
-                                                hideWithSpoiler = sendOptions.hideWithSpoiler,
-                                                groupId = groupId,
-                                                trimStartMs = d.videoState.trimStartMs,
-                                                trimEndMs = d.videoState.trimEndMs,
-                                                videoMuted = d.videoState.isMuted,
-                                                videoQualityLevel = d.videoState.qualityLevel,
-                                                hasVisualEdits = d.hasAnyChanges
+                                        try {
+                                            exportAndSendMedia(
+                                                context, selectedItems.map { draftMap[it.id] ?: MediaItemDraft(source = it) },
+                                                caption, sendOptions, false, onSendAll
                                             )
+                                        } finally {
+                                            isExporting = false
                                         }
-                                        isExporting = false
-                                        onSendAll(payloads, sendOptions)
                                     }
                                 },
                                 shape = CircleShape,

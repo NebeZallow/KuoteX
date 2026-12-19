@@ -1,0 +1,16 @@
+[package]
+name = "kuotex-curves"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21.1"
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = "thin"

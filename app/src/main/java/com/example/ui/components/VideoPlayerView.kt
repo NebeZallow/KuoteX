@@ -85,6 +85,8 @@ fun VideoPlayerView(
     seekRequestMs: Long? = null,
     externalIsPlaying: Boolean? = null,
     retryTrigger: Int = 0,
+    videoEffect: androidx.media3.common.Effect? = null,
+    effectRefreshKey: Any? = null,
     onSeekHandled: (() -> Unit)? = null,
     onBufferingChanged: ((Boolean) -> Unit)? = null,
     onErrorChanged: ((Boolean, String?) -> Unit)? = null,
@@ -133,9 +135,10 @@ fun VideoPlayerView(
     }
 
     // Initialize ExoPlayer instance
-    val exoPlayer = remember(context, resolvedUri) {
+    val exoPlayer = remember(context, resolvedUri, videoEffect) {
         ExoPlayer.Builder(context).build().apply {
             val mediaItem = MediaItem.fromUri(resolvedUri)
+            if (videoEffect != null) setVideoEffects(listOf(videoEffect))
             setMediaItem(mediaItem)
             repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             volume = if (playerMuted) 0f else 1f
@@ -276,6 +279,14 @@ fun VideoPlayerView(
         }
     }
 
+    LaunchedEffect(exoPlayer, effectRefreshKey) {
+        if (videoEffect != null && !exoPlayer.playWhenReady) {
+            // A paused decoder otherwise never submits a frame with the updated uniforms.
+            delay(55)
+            exoPlayer.seekTo(exoPlayer.currentPosition.coerceAtLeast(trimStartMs))
+        }
+    }
+
     LaunchedEffect(trimStartMs, trimEndMs, exoPlayer) {
         if (trimStartMs > 0L && exoPlayer.currentPosition < trimStartMs) {
             exoPlayer.seekTo(trimStartMs)
@@ -303,7 +314,7 @@ fun VideoPlayerView(
         modifier = modifier
             .clip(shape)
             .background(Color.Black)
-            .pointerInput(Unit) {
+            .pointerInput(exoPlayer, showControls) {
                 detectTapGestures(
                     onTap = {
                         if (showControls) {
