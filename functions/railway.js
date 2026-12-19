@@ -80,11 +80,16 @@ function createApp({ db, auth, phone, vip, gemini }) {
 function start(env) {
   const { port, database, account, phone, vip, gemini } = settings(env);
   const firebase = initializeApp({ credential: cert(account), projectId: account.project_id });
-  const app = createApp({ db: getFirestore(firebase, database), auth: getAuth(firebase), phone, vip, gemini });
+  const db = getFirestore(firebase, database);
+  const stopStories = env.STORY_PUSH_ENABLED === "true"
+    ? require("./story-push").watchStories(db, require("firebase-admin/messaging").getMessaging(firebase))
+    : null;
+  const app = createApp({ db, auth: getAuth(firebase), phone, vip, gemini });
   const server = app.listen(port, "0.0.0.0", () => console.log("KuoteX API listening on port", port));
   server.requestTimeout = 45000;
   server.headersTimeout = 15000;
   const stop = () => {
+    stopStories?.();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 30000).unref();
   };

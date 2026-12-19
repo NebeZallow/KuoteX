@@ -127,7 +127,7 @@ internal fun StoryTile(story: DocumentSnapshot) {
 }
 
 @Composable
-private fun StoryDetails(story: DocumentSnapshot, prefs: VipPreferences?, close: () -> Unit) {
+internal fun StoryDetails(story: DocumentSnapshot, prefs: VipPreferences?, close: () -> Unit) {
     val user = LocalActiveAccount.current ?: return
     val mine = user.id == story.getString("owner")
     val uri = LocalUriHandler.current

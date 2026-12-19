@@ -788,7 +788,13 @@ fun ProfileScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                // Distinct visual separation between Header and User Information
+                if (!isMe && !chat.isBlocked && !chat.isBot) item {
+                StoryAlbums(viewModel, navController, userId, "profile")
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    StoryPreferenceRow(viewModel, "profile:$userId")
+                }
+            }
+            // Distinct visual separation between Header and User Information
                 item {
                     Spacer(modifier = Modifier.height(10.dp))
                 }

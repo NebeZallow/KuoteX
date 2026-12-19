@@ -64,9 +64,12 @@ service cloud.firestore {
                'mediaUrl', 'mediaType', 'caption', 'privacy', 'audienceUserIds',
                'stickers', 'musicUrl', 'oneView', 'durationHours', 'expiresAt',
                'archiveAt', 'createdAt', 'editedAt', 'allowScreenshots',
-               'reactionsCount', 'reactionEmoji', 'viewersCount'
-             ]) &&
-             isValidId(data.id) && isValidId(data.owner) && isValidId(data.publisherId) &&
+               'reactionsCount', 'reactionEmoji', 'viewersCount', 'showOnProfile', 'album'
+        ]) &&
+        data.get('showOnProfile', false) is bool &&
+        (!data.oneView || !data.get('showOnProfile', false)) &&
+        isBoundedString(data.get('album', ''), 0, 48) &&
+        isValidId(data.id) && isValidId(data.owner) && isValidId(data.publisherId) &&
              data.ownerType in ['profile', 'channel'] &&
              isBoundedString(data.ownerName, 1, 100) &&
              isBoundedString(data.ownerAvatar, 0, 2000) &&
@@ -98,7 +101,7 @@ service cloud.firestore {
     function storyVisible(data) {
       return isSignedIn() && (
         storyManager(data) ||
-        (data.expiresAt > request.time &&
+        ((data.expiresAt > request.time || data.get('showOnProfile', false) == true) &&
           (data.privacy == 'everyone' ||
            (data.privacy in ['contacts', 'close_friends', 'selected'] &&
              request.auth.uid in data.audienceUserIds)))
@@ -1406,8 +1409,24 @@ service cloud.firestore {
     }
 
     // 11. Telegram-style profile and channel stories.
+    match /storySubscriptions/{uid} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+        incoming().keys().hasOnly(['owners']) && incoming().owners is list &&
+        incoming().owners.size() <= 5000;
+    }
+
+    match /storyReports/{reportId} {
+      allow create: if isSignedIn() && isValidId(reportId) &&
+        incoming().keys().hasOnly(['storyId', 'reporter', 'reason', 'createdAt']) &&
+        incoming().reporter == request.auth.uid && isValidId(incoming().storyId) &&
+        isBoundedString(incoming().reason, 1, 128) && incoming().createdAt == request.time &&
+        storyVisible(get(/databases/$(database)/documents/stories/$(incoming().storyId)).data);
+    }
+
     match /stories/{storyId} {
-      allow get, list: if isValidId(storyId) && storyVisible(existing());
+      allow get: if isValidId(storyId) && storyVisible(existing());
+      allow list: if request.query.limit <= 200 && storyVisible(existing());
 
       allow create: if isSignedIn() && isValidId(storyId) &&
         isValidStoryDocument(incoming()) && incoming().id == storyId &&
@@ -1421,7 +1440,7 @@ service cloud.firestore {
           canManageChannelStories(incoming().owner)));
 
       // The owner/admin can edit captions and audience settings.  Expiry can
-      // only move to the current time, which is the archive operation.
+      // only move to the past. Manual archiving uses epoch expiry and a server archive time.
       allow update: if isValidId(storyId) && isValidStoryDocument(incoming()) &&
         (
           (storyManager(existing()) &&
@@ -1432,10 +1451,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'ownerName', 'ownerAvatar', 'mediaUrl', 'mediaType', 'caption', 'privacy',
               'audienceUserIds', 'stickers', 'musicUrl', 'oneView', 'expiresAt',
-              'archiveAt', 'editedAt', 'allowScreenshots'
+              'archiveAt', 'editedAt', 'allowScreenshots', 'showOnProfile', 'album'
             ]) && incoming().editedAt == request.time &&
             ((incoming().expiresAt == existing().expiresAt && incoming().archiveAt == existing().archiveAt) ||
-             (incoming().expiresAt <= request.time && incoming().archiveAt == incoming().expiresAt))) ||
+             (incoming().expiresAt <= request.time && incoming().archiveAt == incoming().expiresAt) ||
+             (incoming().expiresAt == timestamp.value(0) && incoming().archiveAt == request.time &&
+              incoming().get('showOnProfile', false) == false))) ||
           storyViewCounterUpdate(storyId, existing(), incoming()) ||
           storyReactionCounterUpdate(storyId, existing(), incoming())
         );

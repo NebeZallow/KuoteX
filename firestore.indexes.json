@@ -51,7 +51,76 @@
         { "fieldPath": "owner", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "stories",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "ownerType", "order": "ASCENDING"},
+        {"fieldPath": "createdAt", "order": "DESCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "stories",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "privacy", "order": "ASCENDING"},
+        {"fieldPath": "expiresAt", "order": "DESCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "stories",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "audienceUserIds", "arrayConfig": "CONTAINS"},
+        {"fieldPath": "privacy", "order": "ASCENDING"},
+        {"fieldPath": "expiresAt", "order": "DESCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "stories",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "ownerType", "order": "ASCENDING"},
+        {"fieldPath": "showOnProfile", "order": "ASCENDING"},
+        {"fieldPath": "privacy", "order": "ASCENDING"},
+        {"fieldPath": "createdAt", "order": "DESCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "stories",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "ownerType", "order": "ASCENDING"},
+        {"fieldPath": "showOnProfile", "order": "ASCENDING"},
+        {"fieldPath": "privacy", "order": "ASCENDING"},
+        {"fieldPath": "audienceUserIds", "arrayConfig": "CONTAINS"},
+        {"fieldPath": "createdAt", "order": "DESCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "stories",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "owner", "order": "ASCENDING"},
+        {"fieldPath": "ownerType", "order": "ASCENDING"},
+        {"fieldPath": "showOnProfile", "order": "ASCENDING"},
+        {"fieldPath": "createdAt", "order": "DESCENDING"}
+      ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "reactions",
+      "fieldPath": "updatedAt",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION" },
+        { "order": "DESCENDING", "queryScope": "COLLECTION" },
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    }
+  ]
 }

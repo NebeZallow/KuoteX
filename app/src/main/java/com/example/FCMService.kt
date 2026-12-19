@@ -38,6 +38,19 @@ class FCMService : FirebaseMessagingService() {
         Log.d("FCMService", "FCM Message received from: ${remoteMessage.from}")
 
         val data = remoteMessage.data
+        if (data["type"] == "story" || data["type"] == "story_reaction") {
+            // Complete the bounded read before Android tears down the FCM service.
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(7000) {
+                    try {
+                        com.example.notifications.notifyStory(applicationContext, data)
+                    } catch (e: Exception) {
+                        Log.w("FCMService", "Story unavailable", e)
+                    }
+                }
+            }
+            return
+        }
 
         val rawChatId = (data["chat_id"] ?: data["chatId"])?.takeIf { it.isNotBlank() } ?: return
         val rawSenderId = (data["sender_id"] ?: data["senderId"])?.takeIf { it.isNotBlank() } ?: return

@@ -9,6 +9,8 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -45,7 +47,9 @@ data class StoryRecord(
     val musicUrl: String? = null,
     val oneView: Boolean = false,
     val isViewed: Boolean = false,
-    val viewerReaction: String? = null
+    val viewerReaction: String? = null,
+    val showOnProfile: Boolean = false,
+    val album: String = ""
 )
 
 object StoryPrivacy {
@@ -69,68 +73,62 @@ class StoryRepository {
         }
     private val stories get() = database.collection(COLLECTION)
 
-    fun observeFeed(uid: String, contactIds: Set<String> = emptySet()): Flow<List<StoryRecord>> = callbackFlow {
+    suspend fun loadActive(id: String): StoryRecord? {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val record = stories.document(id).get(com.google.firebase.firestore.Source.SERVER).await().toStoryRecord()
+        val now = System.currentTimeMillis()
+        return record?.takeIf { it.expiresAt > now && !it.isArchived(now) }
+    }
+
+    fun observeFeed(uid: String): Flow<List<StoryRecord>> = callbackFlow {
         if (uid.isBlank()) {
-            trySend(emptyList())
             close()
             return@callbackFlow
         }
-        val values = linkedMapOf<String, StoryRecord>()
-        val registrations = mutableListOf<ListenerRegistration>()
-
-        fun emit() {
+        // A document can occur in multiple snapshots. Replace each complete result so
+        // removals, revocations and changes of audience cannot leave stale stories.
+        val snapshots = mutableMapOf<String, List<StoryRecord>>()
+        val registrations = java.util.concurrent.CopyOnWriteArrayList<ListenerRegistration>()
+        fun emitActive() = synchronized(snapshots) {
             val now = System.currentTimeMillis()
-            val result = values.values
-                .filter { story ->
-                    story.expiresAt > now && !story.isArchived(now) &&
-                        (story.privacy == StoryPrivacy.EVERYONE ||
-                            story.owner == uid ||
-                            (story.privacy == StoryPrivacy.CONTACTS &&
-                                (story.owner in contactIds || uid in story.audienceUserIds)))
-                }
-                .sortedBy { it.createdAt }
-            trySend(result)
+            trySend(snapshots.values.flatten().distinctBy { it.id }
+                .filter { it.expiresAt > now && !it.isArchived(now) }
+                .sortedBy { it.createdAt })
         }
-
-        fun attach(query: Query) {
-            registrations += query.addSnapshotListener { snapshot, error ->
+        fun attach(key: String, query: Query, activeOnly: Boolean = true) {
+            // A lower bound derived from the device clock has to be ahead of server
+            // request.time. Refresh it if Firestore reevaluates a long-lived listener.
+            val since = System.currentTimeMillis()
+            val bounded = if (activeOnly) query.whereGreaterThan("expiresAt", Timestamp(Date(since + 90_000L)))
+                .orderBy("expiresAt", Query.Direction.DESCENDING).limit(MAX_FEED) else query
+            registrations += bounded.addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
-                    return@addSnapshotListener
+                    android.util.Log.w("StoryFeed", "Story query failed: $key", error)
+                    if (activeOnly && System.currentTimeMillis() - since >= 80_000L) {
+                        launch { attach(key, query) }
+                    }
                 }
-                snapshot?.documents?.forEach { document ->
-                    document.toStoryRecord()?.let { values[it.id] = it.withViewed(uid) }
+                synchronized(snapshots) {
+                    snapshots[key] = snapshot?.documents.orEmpty().mapNotNull { it.toStoryRecord() }
+                    emitActive()
                 }
-                emit()
             }
         }
-
-        try {
-            attach(
-                stories.whereEqualTo("privacy", StoryPrivacy.EVERYONE)
-                    .whereGreaterThan("expiresAt", Timestamp.now())
-                    .orderBy("expiresAt", Query.Direction.ASCENDING)
-                    .limit(MAX_FEED)
-            )
-            // The owner must always be able to see their own active story, including a
-            // contacts-only story. Rules enforce access to this owner query.
-            attach(
-                stories.whereEqualTo("owner", uid)
-                    .whereEqualTo("ownerType", "profile")
-                    .limit(MAX_OWNER)
-            )
-            if (contactIds.isNotEmpty()) {
-                attach(
-                    stories.whereArrayContains("audienceUserIds", uid)
-                        .whereEqualTo("privacy", StoryPrivacy.CONTACTS)
-                        .whereGreaterThan("expiresAt", Timestamp.now())
-                        .limit(MAX_FEED)
-                )
+        attach("everyone", stories.whereEqualTo("privacy", StoryPrivacy.EVERYONE))
+        attach("mine", stories.whereEqualTo("owner", uid).whereEqualTo("ownerType", "profile")
+            .orderBy("createdAt", Query.Direction.DESCENDING).limit(MAX_OWNER), activeOnly = false)
+        attach("audience", stories.whereArrayContains("audienceUserIds", uid)
+            .whereIn("privacy", listOf(StoryPrivacy.CONTACTS, StoryPrivacy.CLOSE_FRIENDS, StoryPrivacy.SELECTED)))
+        val clock = launch {
+            while (true) {
+                delay(15_000)
+                emitActive()
             }
-        } catch (error: Throwable) {
-            close(error)
         }
-        awaitClose { registrations.forEach { it.remove() } }
+        awaitClose {
+            clock.cancel()
+            registrations.forEach { it.remove() }
+        }
     }.conflate().catch { error ->
         if (error is CancellationException) throw error
         emit(emptyList())
@@ -161,6 +159,26 @@ class StoryRepository {
         emit(emptyList())
     }.flowOn(Dispatchers.IO)
 
+    fun profileStories(owner: String, ownerType: String, uid: String): Flow<List<StoryRecord>> = callbackFlow {
+        val base = stories.whereEqualTo("owner", owner).whereEqualTo("ownerType", ownerType)
+            .whereEqualTo("showOnProfile", true)
+        val queries = if (owner == uid && ownerType == "profile") listOf(base) else listOf(
+            base.whereEqualTo("privacy", StoryPrivacy.EVERYONE),
+            base.whereIn("privacy", listOf(StoryPrivacy.CONTACTS, StoryPrivacy.CLOSE_FRIENDS, StoryPrivacy.SELECTED))
+                .whereArrayContains("audienceUserIds", uid)
+        )
+        val results = mutableMapOf<Int, List<StoryRecord>>()
+        val listeners = queries.mapIndexed { key, query ->
+            query.orderBy("createdAt", Query.Direction.DESCENDING).limit(MAX_OWNER)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) android.util.Log.w("StoryFeed", "Profile unavailable", error)
+                    results[key] = snapshot?.documents.orEmpty().mapNotNull { it.toStoryRecord() }
+                    trySend(results.values.flatten().distinctBy { it.id }.sortedByDescending { it.createdAt })
+                }
+        }
+        awaitClose { listeners.forEach { it.remove() } }
+    }.conflate().flowOn(Dispatchers.IO)
+
     suspend fun publish(
         owner: String,
         ownerType: String,
@@ -176,6 +194,8 @@ class StoryRepository {
         stickers: List<String> = emptyList(),
         musicUrl: String? = null,
         oneView: Boolean = false,
+        showOnProfile: Boolean = false,
+        album: String = "",
         actorId: String = currentUid()
     ): StoryRecord = withContext(Dispatchers.IO) {
         validateActor(actorId)
@@ -211,7 +231,9 @@ class StoryRepository {
             "reactionEmoji" to "",
             "viewersCount" to 0L
         )
-        document.set(fields).await()
+        require(album.length <= 48 && !(oneView && showOnProfile))
+        val profileFields = if (showOnProfile) mapOf("showOnProfile" to true, "album" to album.trim()) else emptyMap()
+        document.set(fields + profileFields).await()
         StoryRecord(
             id = document.id, owner = owner, publisherId = actorId, ownerType = ownerType,
             ownerName = ownerName.trim(), ownerAvatar = ownerAvatar.trim(),
@@ -221,7 +243,7 @@ class StoryRepository {
             allowScreenshots = allowScreenshots, reactionsCount = 0, reactionEmoji = null,
             viewersCount = 0,
             audienceUserIds = audienceUserIds.distinct().take(500), stickers = stickers.take(16),
-            musicUrl = musicUrl, oneView = oneView
+            musicUrl = musicUrl, oneView = oneView, showOnProfile = showOnProfile, album = album
         )
     }
 
@@ -252,9 +274,9 @@ class StoryRepository {
         val document = stories.document(storyId)
         val current = document.get().await()
         require(current.exists() && (current.getString("owner") == actorId || current.getString("publisherId") == actorId))
-        val now = Timestamp.now()
+        val now = FieldValue.serverTimestamp()
         document.update(
-            mapOf("expiresAt" to now, "archiveAt" to now, "editedAt" to FieldValue.serverTimestamp())
+            mapOf("expiresAt" to Timestamp(0L, 0), "archiveAt" to now, "editedAt" to now, "showOnProfile" to false)
         ).await()
         Unit
     }
@@ -360,14 +382,14 @@ class StoryRepository {
             reactionEmoji = getString("reactionEmoji")?.takeIf { it.isNotBlank() },
             viewersCount = getLong("viewersCount") ?: 0L,
             publisherId = getString("publisherId").orEmpty(),
-            audienceUserIds = get("audienceUserIds") as? List<String> ?: emptyList(),
-            stickers = get("stickers") as? List<String> ?: emptyList(),
+            audienceUserIds = (get("audienceUserIds") as? List<*>)?.filterIsInstance<String>().orEmpty(),
+            stickers = (get("stickers") as? List<*>)?.filterIsInstance<String>().orEmpty(),
             musicUrl = getString("musicUrl")?.takeIf { it.isNotBlank() },
-            oneView = getBoolean("oneView") ?: false
+            oneView = getBoolean("oneView") ?: false,
+            showOnProfile = getBoolean("showOnProfile") ?: false, album = getString("album").orEmpty()
         )
     }
 
-    private fun StoryRecord.withViewed(uid: String): StoryRecord = this
 
     private fun StoryRecord.isArchived(now: Long): Boolean = archiveAt > 0L && archiveAt <= now
 

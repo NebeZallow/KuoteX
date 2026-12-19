@@ -5,6 +5,7 @@ functions/**
 !functions/package.json
 !functions/package-lock.json
 !functions/railway.js
+!functions/story-push.js
 !functions/gemini.js
 !functions/delivery.js
 !functions/phone-change.js

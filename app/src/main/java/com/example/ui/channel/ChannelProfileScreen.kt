@@ -938,7 +938,12 @@ fun ChannelProfileScreen(
                     Spacer(Modifier.height(4.dp))
                 }
 
-            // --- INFO CARD (Description & Link) ---
+            if (isChannel) item {
+                    com.example.ui.StoryPreferenceRow(viewModel, "channel:$chatId")
+                    com.example.ui.StoryAlbums(viewModel, navController, chatId, "channel")
+                }
+
+                // --- INFO CARD (Description & Link) ---
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),

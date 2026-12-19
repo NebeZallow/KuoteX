@@ -318,7 +318,7 @@ fun MainAppNavigation(
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var showCreateSecretChatDialog by remember { mutableStateOf(false) }
-    var isStoryExpanded by remember { mutableStateOf(false) }
+    var isStoryExpanded by remember { mutableStateOf(true) }
     var isSearchCollapsed by remember { mutableStateOf(false) }
     var requestSearchFocus by remember { mutableStateOf(false) }
     var isThemeBgPaused by remember { mutableStateOf(false) }
@@ -538,6 +538,9 @@ fun MainAppNavigation(
                 // Floating PiP Live Stream Player (renders over chats & other screens with spring physics transition)
                 val pipStreamSession by viewModel.pipStreamSession.collectAsStateWithLifecycle()
                 val isPipMuted by viewModel.isPipMuted.collectAsStateWithLifecycle()
+
+                StorySubscriptionSync(viewModel)
+                StoryNotificationTarget(viewModel, mainNavController)
 
                 // Pending navigation from persistent notification click
                 val pendingStreamHostId by viewModel.pendingOpenStreamHostId.collectAsStateWithLifecycle()
@@ -1093,27 +1096,15 @@ fun ChatListScreen(
     val activeAccount = LocalActiveAccount.current
     val currentUserId = activeAccount?.id ?: "1"
 
-    // Persisted Telegram-style stories are kept separate from the existing live/VIP
-    // StoriesPanel below. This lets the legacy panel continue to render live streams
-    // while profile and channel stories come from Firestore.
     val persistedStories by viewModel.storyFeed.collectAsStateWithLifecycle()
-    var locallyViewedStoryIds by remember(currentUserId) { mutableStateOf<Set<String>>(emptySet()) }
-    val displayPersistedStories = remember(persistedStories, locallyViewedStoryIds) {
-        persistedStories.map { story ->
-            if (story.id in locallyViewedStoryIds) story.copy(isViewed = true) else story
-        }
+    val storySettings = rememberStorySettings(viewModel)
+    val displayPersistedStories = remember(persistedStories, storySettings) {
+        persistedStories.filterNot { it.authorKey() in storySettings.hidden ||
+            it.oneView && it.owner != currentUserId && it.id in storySettings.viewed }
+            .map { story -> if (story.id in storySettings.viewed) story.copy(isViewed = true) else story }
     }
-    // Telegram shows one avatar per author in the strip. Keep the newest
-    // unviewed item as the representative while the viewer still receives all
-    // stories from that author.
-    val storyStripItems = remember(displayPersistedStories) {
-        displayPersistedStories.groupBy { it.owner }.values.mapNotNull { ownerStories ->
-            ownerStories.firstOrNull { !it.isViewed }
-                ?: ownerStories.maxByOrNull { it.createdAt }
-        }
-    }
-    var selectedPersistedStory by remember { mutableStateOf<StoryRecord?>(null) }
-    var showPersistedStoryComposer by remember { mutableStateOf(false) }
+    var selectedPersistedStory by remember(currentUserId) { mutableStateOf<StoryRecord?>(null) }
+    var showPersistedStoryComposer by remember(currentUserId) { mutableStateOf(false) }
 
     var tabSearchQueries by rememberSaveable(currentUserId) { mutableStateOf(mapOf<String, String>()) }
 
@@ -1160,11 +1151,9 @@ fun ChatListScreen(
     val currentQuery = tabSearchQueries[currentTab.key] ?: ""
 
     val density = LocalDensity.current
-    // The persisted row and the existing live/VIP row share the expanded stories
-    // header. Keep enough room for both rows while preserving the pull-to-reveal UX.
-    val storiesHeightDp = 190.dp
+    val storiesHeightDp = 92.dp
     val searchBarHeightDp = 66.dp
-    val maxHeaderHeightDp = storiesHeightDp + searchBarHeightDp // 256.dp
+    val maxHeaderHeightDp = storiesHeightDp + searchBarHeightDp
 
     val maxHeaderHeightPx = with(density) { maxHeaderHeightDp.toPx() }
     val storiesHeightPx = with(density) { storiesHeightDp.toPx() }
@@ -1395,9 +1384,14 @@ fun ChatListScreen(
     val totalQueuedCount by viewModel.totalQueuedMessagesCount.collectAsStateWithLifecycle()
     val isSyncingQueue by viewModel.isSyncingQueue.collectAsStateWithLifecycle()
     val activeStreams by viewModel.activeStreams.collectAsStateWithLifecycle()
-    val isSelfStreaming = activeAccount?.let { viewModel.isUserStreaming(it.id) } ?: false
-    val headerStories = remember(activeAccount, activeStreams, isSelfStreaming) {
-        getEffectiveStories(activeAccount, activeStreams, isSelfStreaming)
+    val headerStories = remember(displayPersistedStories, activeStreams, currentUserId) {
+        val live = activeStreams.values.filter { it.isLive && it.hostUserId != currentUserId }
+            .map { Story(it.hostUserId, it.hostDisplayName, it.hostAvatarUrl, "", isLive = true) }
+        val authors = storyGroups(displayPersistedStories).filter { it.first().owner != currentUserId }.map { group ->
+            val story = group.last()
+            Story(story.owner, story.ownerName, story.ownerAvatar, "", group.all { it.isViewed })
+        }
+        (live + authors).distinctBy { it.id }
     }
 
     val currentTheme by viewModel.theme.collectAsStateWithLifecycle()
@@ -1668,26 +1662,15 @@ fun ChatListScreen(
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                 ) {
-                    val storiesScale = (0.35f + 0.65f * ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)).coerceIn(0.35f, 1f)
                     StoryStrip(
-                        stories = storyStripItems,
-                        showCreate = true,
-                        ownerName = activeAccount?.displayName?.ifBlank { "Моя история" } ?: "Моя история",
+                        stories = displayPersistedStories,
+                        uid = currentUserId,
                         ownerAvatar = activeAccount?.profilePicUrl,
+                        streams = activeStreams,
+                        settings = storySettings,
                         onCreate = { showPersistedStoryComposer = true },
+                        onLive = { navController.navigate("broadcast/$it") },
                         onStoryClick = { selectedPersistedStory = it }
-                    )
-                    StoriesPanel(
-                        onStorySwipe = { onStoryExpandedChange(it) },
-                        onAvatarClick = { story ->
-                            viewModel.addBot(Chat(story.id, story.author, isGroup = false, isChannel = false, isBot = false, lastMessage = ""))
-                            navController.navigate("profile/${story.id}")
-                        },
-                        onLiveClick = { streamId ->
-                            navController.navigate("broadcast/$streamId")
-                        },
-                        viewModel = viewModel,
-                        avatarScale = storiesScale
                     )
                 }
             }
@@ -2662,40 +2645,16 @@ fun ChatListScreen(
                 ownerId = currentUserId,
                 ownerType = "profile",
                 ownerName = activeAccount?.displayName?.ifBlank { "Моя история" } ?: "Моя история",
-                onDismiss = { showPersistedStoryComposer = false }
+                onLive = { showPersistedStoryComposer = false; navController.navigateSafe("broadcast") },
+            onDismiss = { showPersistedStoryComposer = false }
             )
         }
 
-        selectedPersistedStory?.let { selected ->
-            val ownerStories = remember(displayPersistedStories, selected.owner) {
-                displayPersistedStories.filter { it.owner == selected.owner }
-                    .sortedBy { it.createdAt }
-            }
-            val initialIndex = ownerStories.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
-            StoryViewerScreen(
-                stories = ownerStories.ifEmpty { listOf(selected) },
-                initialIndex = initialIndex,
-                isOwner = selected.owner == currentUserId,
-                onDismiss = { selectedPersistedStory = null },
-                onViewed = { story ->
-                    locallyViewedStoryIds = locallyViewedStoryIds + story.id
-                    viewModel.markStoryViewed(story.id, activeAccount?.displayName.orEmpty())
-                },
-                onReact = { story, emoji -> viewModel.reactToStory(story.id, emoji) },
-                onOpenOwner = { story ->
-                    selectedPersistedStory = null
-                    navController.navigateSafe("profile/${story.owner}")
-                },
-                onArchive = { story ->
-                    viewModel.archiveStory(story.id)
-                    selectedPersistedStory = null
-                },
-                onDelete = { story ->
-                    viewModel.deleteStory(story.id)
-                    selectedPersistedStory = null
-                }
-            )
+    selectedPersistedStory?.let { selected ->
+        StoryPlayback(viewModel, navController, selected, displayPersistedStories, storySettings) {
+            selectedPersistedStory = null
         }
+    }
     }
 }
 

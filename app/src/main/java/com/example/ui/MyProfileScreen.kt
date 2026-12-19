@@ -426,7 +426,9 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-            // Pinned Exclusive Gifts in Profile Section
+            item { StoryAlbums(viewModel, navController, activeAccount.id, "profile") }
+
+                // Pinned Exclusive Gifts in Profile Section
             item {
                 com.example.ui.gifts.PinnedGiftsHeader(
                     gifts = displayedPinnedGifts,
@@ -619,7 +621,8 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 viewModel = viewModel,
                 ownerId = activeAccount.id,
                 ownerName = activeAccount.displayName,
-                onDismiss = { showStoryComposer = false }
+                onLive = { showStoryComposer = false; navController.navigateSafe("broadcast") },
+            onDismiss = { showStoryComposer = false }
             )
         }
         if (showStoryArchive) {
@@ -636,7 +639,8 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 initialIndex = ownerStories.indexOfFirst { it.id == selected.id }.coerceAtLeast(0),
                 isOwner = true,
                 onDismiss = { selectedProfileStory = null },
-                onViewed = { viewModel.markStoryViewed(it.id, activeAccount.displayName) },
+                onViewed = { storyPrefs(context, activeAccount.id).edit().putStringSet("viewed",
+                storyPrefs(context, activeAccount.id).getStringSet("viewed", emptySet()).orEmpty() + it.id).apply() },
                 onReact = { story, emoji -> viewModel.reactToStory(story.id, emoji) },
                 onArchive = { viewModel.archiveStory(it.id); selectedProfileStory = null },
                 onDelete = { viewModel.deleteStory(it.id); selectedProfileStory = null }

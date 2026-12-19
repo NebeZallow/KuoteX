@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
         com.example.utils.CrashReporter.init(this)
         com.example.utils.CrashReporter.logLifecycleEvent("onCreate")
 
+        val pendingStoryId = intent?.getStringExtra("OPEN_STORY_ID")
         val pendingChatId = intent?.getStringExtra("OPEN_CHAT_ID")
         val pendingStreamHostId = intent?.getStringExtra("OPEN_STREAM_HOST_ID")
         val launchIntent = intent
@@ -293,6 +294,7 @@ class MainActivity : ComponentActivity() {
                 val isInitiallyOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
                 withContext(Dispatchers.Main) {
+                    pendingStoryId?.let { viewModel.pendingStory.value = it; launchIntent.removeExtra("OPEN_STORY_ID") }
                     pendingChatId?.let {
                         com.example.notifications.NotificationHelper.cancelChatNotifications(appCtx, it)
                         viewModel.setPendingOpenChatId(it)
@@ -368,6 +370,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        intent.getStringExtra("OPEN_STORY_ID")?.let {
+            viewModel.pendingStory.value = it
+            intent.removeExtra("OPEN_STORY_ID")
+        }
         intent.getStringExtra("OPEN_CHAT_ID")?.let { chatId ->
             try {
                 com.example.notifications.NotificationHelper.cancelChatNotifications(applicationContext, chatId)

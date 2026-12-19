@@ -1857,3 +1857,77 @@ test("Profile photos: a legacy chat needs verified ownership and private chats k
   await assertSucceeds(alice.doc(path).get());
   await assertFails(bob.doc(path).get());
 });
+
+test("Story subscriptions are private and limited to their recipient", async () => {
+  const me = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const other = testEnv.authenticatedContext(BOB_UID).firestore();
+  const path = "storySubscriptions/" + ALICE_UID;
+  await assertSucceeds(me.doc(path).set({ owners: ["profile:" + BOB_UID, "channel:news"] }));
+  await assertFails(other.doc(path).get());
+  await assertFails(other.doc(path).set({ owners: [] }));
+  await assertFails(me.doc(path).set({ owners: [], token: "invalid" }));
+  await assertFails(me.collection("storySubscriptions").get());
+  await assertFails(me.doc("storyDeliveries/fake").set({}));
+});
+
+test("Story feed author, public and audience queries enforce access without mutual contacts", async () => {
+  const { serverTimestamp, Timestamp } = require("firebase/firestore");
+  const me = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const other = testEnv.authenticatedContext(BOB_UID).firestore();
+  const third = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const expiresAt = Timestamp.fromMillis(Date.now() + 3600000);
+  const privateModes = ["selected", "close_friends", "contacts"];
+  for (const privacy of [...privateModes, "everyone"]) {
+    await assertSucceeds(me.doc("stories/" + privacy).set({
+      id: privacy, owner: ALICE_UID, publisherId: ALICE_UID, ownerType: "profile", ownerAvatar: "",
+      ownerName: "Alice", mediaUrl: "", mediaType: "text", caption: "Hello", privacy,
+      audienceUserIds: privacy === "everyone" ? [] : [BOB_UID], stickers: [], musicUrl: "",
+      durationHours: 6, expiresAt, archiveAt: expiresAt, createdAt: serverTimestamp(),
+      editedAt: serverTimestamp(), oneView: false, allowScreenshots: true,
+      reactionsCount: 0, reactionEmoji: "", viewersCount: 0
+    }));
+  }
+  const from = Timestamp.fromMillis(Date.now() + 300000);
+  const active = other.collection("stories").where("expiresAt", ">", from).orderBy("expiresAt", "desc").limit(100);
+  const result = await assertSucceeds(active.where("privacy", "in", privateModes)
+    .where("audienceUserIds", "array-contains", BOB_UID).get());
+  assert.equal(result.size, 3);
+  assert.equal((await assertSucceeds(active.where("privacy", "==", "everyone").get())).size, 1);
+  await assertSucceeds(me.collection("stories").where("owner", "==", ALICE_UID)
+    .where("ownerType", "==", "profile").orderBy("createdAt", "desc").limit(100).get());
+  await assertFails(third.doc("stories/selected").get());
+  const pinned = me.doc("stories/close_friends");
+  await assertSucceeds(pinned.update({
+    showOnProfile: true, album: "Travel", expiresAt: Timestamp.fromMillis(1000), archiveAt: Timestamp.fromMillis(1000),
+    editedAt: serverTimestamp()
+  }));
+  await assertSucceeds(other.doc("stories/close_friends").get());
+  await assertFails(third.doc("stories/close_friends").get());
+  const profile = other.collection("stories").where("owner", "==", ALICE_UID)
+    .where("ownerType", "==", "profile").where("showOnProfile", "==", true)
+    .orderBy("createdAt", "desc").limit(100);
+  const albums = await assertSucceeds(profile.where("privacy", "in", privateModes)
+    .where("audienceUserIds", "array-contains", BOB_UID).get());
+  assert.equal(albums.size, 1);
+  await assertSucceeds(profile.where("privacy", "==", "everyone").get());
+  await assertSucceeds(pinned.update({ showOnProfile: false, editedAt: serverTimestamp() }));
+  const archived = (await pinned.get({ source: "server" })).data();
+  assert.equal(archived.showOnProfile, false);
+  assert.ok(archived.expiresAt.toMillis() <= Date.now(), String(archived.expiresAt.toMillis() - Date.now()));
+  await assertFails(other.doc("stories/close_friends").get({ source: "server" }));
+  await assertSucceeds(me.doc("stories/contacts").update({
+    showOnProfile: false, expiresAt: Timestamp.fromMillis(0), archiveAt: serverTimestamp(), editedAt: serverTimestamp()
+  }));
+  const actual = (await me.doc("stories/contacts").get({ source: "server" })).data();
+  assert.equal(actual.expiresAt.toMillis(), 0);
+  assert.equal(actual.archiveAt.toMillis(), actual.editedAt.toMillis());
+  assert.equal(actual.showOnProfile, false);
+  await assertFails(other.doc("stories/contacts").get({ source: "server" }));
+  await assertFails(active.get());
+  await assertSucceeds(other.collection("storyReports").add({
+    storyId: "selected", reporter: BOB_UID, reason: "Spam", createdAt: serverTimestamp()
+  }));
+  await assertFails(third.collection("storyReports").add({
+    storyId: "selected", reporter: CHARLIE_UID, reason: "Spam", createdAt: serverTimestamp()
+  }));
+});

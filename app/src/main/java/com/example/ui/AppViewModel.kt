@@ -1092,10 +1092,9 @@ class AppViewModel(
     private val locallyViewedStories = MutableStateFlow<Set<String>>(emptySet())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private val rawStoryFeed: StateFlow<List<StoryRecord>> = combine(activeFirebaseUid, contacts) { uid, saved ->
-        uid to saved.filter { it.isRegistered }.mapTo(hashSetOf()) { it.id }
-    }.flatMapLatest { (uid, contactIds) ->
-        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeFeed(uid, contactIds)
+    private val rawStoryFeed: StateFlow<List<StoryRecord>> = activeFirebaseUid.flatMapLatest { uid ->
+        locallyViewedStories.value = emptySet()
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeFeed(uid)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
 
     val storyFeed: StateFlow<List<StoryRecord>> = combine(rawStoryFeed, locallyViewedStories) { stories, viewed ->
@@ -1122,6 +1121,8 @@ class AppViewModel(
         stickers: List<String> = emptyList(),
         musicUrl: String? = null,
         oneView: Boolean = false,
+        showOnProfile: Boolean = false,
+        album: String = "",
         onResult: (Result<StoryRecord>) -> Unit = {}
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1132,7 +1133,7 @@ class AppViewModel(
                     ownerAvatar = ownerAvatar, mediaUrl = mediaUrl, mediaType = mediaType,
                     caption = caption, privacy = privacy, durationHours = durationHours,
                     allowScreenshots = allowScreenshots, audienceUserIds = audienceUserIds,
-                    stickers = stickers, musicUrl = musicUrl, oneView = oneView, actorId = actor
+                    stickers = stickers, musicUrl = musicUrl, oneView = oneView, showOnProfile = showOnProfile, album = album, actorId = actor
                 )
             }
             withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
@@ -4388,6 +4389,8 @@ class AppViewModel(
 
     private val _isPipMuted = MutableStateFlow(false)
     val isPipMuted: StateFlow<Boolean> = _isPipMuted.asStateFlow()
+
+    internal val pendingStory = MutableStateFlow<String?>(null)
 
     private val _pendingOpenChatId = MutableStateFlow<String?>(null)
     val pendingOpenChatId: StateFlow<String?> = _pendingOpenChatId.asStateFlow()
