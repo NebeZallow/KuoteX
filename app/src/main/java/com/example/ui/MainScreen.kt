@@ -66,7 +66,6 @@ import androidx.compose.ui.zIndex
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.shouldShowRationale
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.navigation.NavDestination
 import coil.compose.AsyncImage
 import kotlinx.coroutines.flow.first
@@ -115,6 +114,7 @@ import com.example.ui.navigation.AppDestinations
 import com.example.data.authStateFlow
 import com.example.data.DirectoryStatus
 import com.google.firebase.auth.FirebaseAuth
+import com.example.data.story.StoryRecord
 
 val LocalActiveAccount = compositionLocalOf<UserAccount?> { null }
 
@@ -350,7 +350,7 @@ fun MainAppNavigation(
                     AppTheme.NEON_CONFETTI -> NeonConfettiBackground(isStatic = shouldPauseThemeBg, isBatterySaver = isBatterySaver, opacity = 1f)
                     AppTheme.NEON_MOON -> NeonMoonBackground(isStatic = shouldPauseThemeBg, opacity = 1f)
                     AppTheme.NEON_ROOM_FOG -> NeonRoomFogBackground(isStatic = shouldPauseThemeBg, opacity = 1f)
-                    AppTheme.DEFAULT -> ElegantDarkBackground(opacity = 1f)
+                    AppTheme.DEFAULT -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                 }
             }
             // ParticleOverlay(theme)
@@ -425,6 +425,9 @@ fun MainAppNavigation(
                 val currentBackStackEntry by mainNavController.currentBackStackEntryAsState()
                 val currentRoute = currentBackStackEntry?.destination?.route?.substringBefore("/")
                 val fullRoute = currentBackStackEntry?.destination?.route
+                val activeMiniAppSession by viewModel.activeMiniAppSession.collectAsStateWithLifecycle()
+                val showSections = isMainSection(fullRoute) && activeMiniAppSession == null &&
+                    WindowInsets.ime.getBottom(LocalDensity.current) == 0
 
                 LaunchedEffect(currentRoute) {
                     isThemeBgPaused = currentRoute != null && currentRoute != AppDestinations.CHAT_LIST
@@ -497,10 +500,13 @@ fun MainAppNavigation(
                     }
                 )
             }
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize()) {
                         MainAppNavGraph(
                             navController = mainNavController,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxWidth().weight(1f).then(
+                                if (showSections) Modifier.consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                                else Modifier
+                            ),
                             viewModel = viewModel,
                             isStoryExpanded = isStoryExpanded,
                             onStoryExpandedChange = { isStoryExpanded = it },
@@ -514,6 +520,18 @@ fun MainAppNavigation(
                             onCreateGroupClick = { showCreateGroupDialog = true },
                             onCreateChannelClick = { showCreateChannelDialog = true }
                         )
+                        if (showSections && fullRoute != null) {
+                            val inbox by viewModel.chats.collectAsStateWithLifecycle()
+                            val unread = remember(inbox) {
+                                inbox.sumOf { if (it.isArchived || it.isBlocked || it.isMuted) 0 else it.unreadCount }
+                            }
+                            val photo = activeAccount?.let {
+                                rememberAccountPhotos(it.id, it.profilePicUrl, thumbnail = true).firstOrNull()
+                            }
+                            KuoteXNavigation(fullRoute, unread, photo) { target ->
+                                mainNavController.navigateToTopLevel(target)
+                            }
+                        }
                     }
                 }
 
@@ -801,7 +819,6 @@ fun MainAppNavigation(
                 }
 
                 // Persistent Mini App Overlay (kept alive when minimized downward)
-                val activeMiniAppSession by viewModel.activeMiniAppSession.collectAsStateWithLifecycle()
                 activeMiniAppSession?.let { miniApp ->
                     val clipboardManager = LocalClipboardManager.current
                     key(miniApp.sessionKey) {
@@ -1012,23 +1029,23 @@ sealed interface ChatTabItem {
 
     data object All : ChatTabItem {
         override val key = "all"
-        override val title = "All"
+        override val title = "Все"
     }
     data object Personal : ChatTabItem {
         override val key = "personal"
-        override val title = "Personal"
+        override val title = "Личные"
     }
     data object Groups : ChatTabItem {
         override val key = "groups"
-        override val title = "Groups"
+        override val title = "Группы"
     }
     data object Channels : ChatTabItem {
         override val key = "channels"
-        override val title = "Channels"
+        override val title = "Каналы"
     }
     data object Bots : ChatTabItem {
         override val key = "bots"
-        override val title = "Bots"
+        override val title = "Боты"
     }
     data class Custom(val folder: ChatFolder) : ChatTabItem {
         override val key = folder.id
@@ -1076,6 +1093,28 @@ fun ChatListScreen(
     val activeAccount = LocalActiveAccount.current
     val currentUserId = activeAccount?.id ?: "1"
 
+    // Persisted Telegram-style stories are kept separate from the existing live/VIP
+    // StoriesPanel below. This lets the legacy panel continue to render live streams
+    // while profile and channel stories come from Firestore.
+    val persistedStories by viewModel.storyFeed.collectAsStateWithLifecycle()
+    var locallyViewedStoryIds by remember(currentUserId) { mutableStateOf<Set<String>>(emptySet()) }
+    val displayPersistedStories = remember(persistedStories, locallyViewedStoryIds) {
+        persistedStories.map { story ->
+            if (story.id in locallyViewedStoryIds) story.copy(isViewed = true) else story
+        }
+    }
+    // Telegram shows one avatar per author in the strip. Keep the newest
+    // unviewed item as the representative while the viewer still receives all
+    // stories from that author.
+    val storyStripItems = remember(displayPersistedStories) {
+        displayPersistedStories.groupBy { it.owner }.values.mapNotNull { ownerStories ->
+            ownerStories.firstOrNull { !it.isViewed }
+                ?: ownerStories.maxByOrNull { it.createdAt }
+        }
+    }
+    var selectedPersistedStory by remember { mutableStateOf<StoryRecord?>(null) }
+    var showPersistedStoryComposer by remember { mutableStateOf(false) }
+
     var tabSearchQueries by rememberSaveable(currentUserId) { mutableStateOf(mapOf<String, String>()) }
 
     val tabs: List<ChatTabItem> = remember(customFolders) {
@@ -1121,9 +1160,11 @@ fun ChatListScreen(
     val currentQuery = tabSearchQueries[currentTab.key] ?: ""
 
     val density = LocalDensity.current
-    val storiesHeightDp = 104.dp
+    // The persisted row and the existing live/VIP row share the expanded stories
+    // header. Keep enough room for both rows while preserving the pull-to-reveal UX.
+    val storiesHeightDp = 190.dp
     val searchBarHeightDp = 66.dp
-    val maxHeaderHeightDp = storiesHeightDp + searchBarHeightDp // 170.dp
+    val maxHeaderHeightDp = storiesHeightDp + searchBarHeightDp // 256.dp
 
     val maxHeaderHeightPx = with(density) { maxHeaderHeightDp.toPx() }
     val storiesHeightPx = with(density) { storiesHeightDp.toPx() }
@@ -1359,8 +1400,10 @@ fun ChatListScreen(
         getEffectiveStories(activeAccount, activeStreams, isSelfStreaming)
     }
 
+    val currentTheme by viewModel.theme.collectAsStateWithLifecycle()
+    val inboxSurface = if (currentTheme == AppTheme.DEFAULT) MaterialTheme.colorScheme.surface else Color.Transparent
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = inboxSurface,
         topBar = {
             TopAppBar(
                 title = {
@@ -1463,7 +1506,8 @@ fun ChatListScreen(
                                         Text(
                                             text = "KuoteX",
                                             fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            style = MaterialTheme.typography.titleLarge,
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Clip
@@ -1480,7 +1524,8 @@ fun ChatListScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color(0xFF18181B).copy(alpha = 0.4f),
+                containerColor = inboxSurface,
+                scrolledContainerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 actions = {
@@ -1582,11 +1627,11 @@ fun ChatListScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { navController.navigateSafe("contacts") },
-                containerColor = Color(0xFFDB2777),
-                contentColor = Color.White,
-                shape = RoundedCornerShape(24.dp)
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = CircleShape
             ) {
-                Icon(Icons.Filled.Edit, "New Chat")
+                Icon(Icons.Filled.Edit, "Новый чат")
             }
         }
     ) { scaffoldPadding ->
@@ -1624,6 +1669,14 @@ fun ChatListScreen(
                         .align(Alignment.BottomCenter)
                 ) {
                     val storiesScale = (0.35f + 0.65f * ((headerOffsetPxState.floatValue + storiesHeightPx) / storiesHeightPx).coerceIn(0f, 1f)).coerceIn(0.35f, 1f)
+                    StoryStrip(
+                        stories = storyStripItems,
+                        showCreate = true,
+                        ownerName = activeAccount?.displayName?.ifBlank { "Моя история" } ?: "Моя история",
+                        ownerAvatar = activeAccount?.profilePicUrl,
+                        onCreate = { showPersistedStoryComposer = true },
+                        onStoryClick = { selectedPersistedStory = it }
+                    )
                     StoriesPanel(
                         onStorySwipe = { onStoryExpandedChange(it) },
                         onAvatarClick = { story ->
@@ -1662,12 +1715,12 @@ fun ChatListScreen(
                     }
             ) {
                 val searchPlaceholder = when (currentTab) {
-                    is ChatTabItem.All -> "Поиск по всем чатам, каналам, ботам, людям..."
-                    is ChatTabItem.Personal -> "Поиск личных чатов и пользователей..."
-                    is ChatTabItem.Groups -> "Поиск групп по названию..."
-                    is ChatTabItem.Channels -> "Поиск каналов по названию..."
-                    is ChatTabItem.Bots -> "Поиск ботов по @username или названию..."
-                    is ChatTabItem.Custom -> "Поиск в папке «${currentTab.title}»..."
+                    is ChatTabItem.All -> "Поиск чатов и людей"
+                    is ChatTabItem.Personal -> "Поиск личных чатов"
+                    is ChatTabItem.Groups -> "Поиск групп"
+                    is ChatTabItem.Channels -> "Поиск каналов"
+                    is ChatTabItem.Bots -> "Поиск ботов"
+                    is ChatTabItem.Custom -> "Поиск в папке «${currentTab.title}»"
                 }
 
                 Row(
@@ -1700,7 +1753,7 @@ fun ChatListScreen(
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
                         if (currentQuery.isNotEmpty()) {
-                            IconButton(onClick = { tabSearchQueries = tabSearchQueries - currentTab.key }, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = { tabSearchQueries = tabSearchQueries - currentTab.key }) {
                                 Icon(Icons.Filled.Close, contentDescription = "Очистить поиск", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -1711,13 +1764,8 @@ fun ChatListScreen(
                         .semantics {
                             contentDescription = "Поиск в папке ${tabs.getOrNull(safeTabIndex)?.title ?: "Все"}"
                         },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary
-                    ),
-                    shape = RoundedCornerShape(24.dp),
+                        colors = kuoteXSearchColors(),
+                        shape = CircleShape,
                     singleLine = true
                 )
             }
@@ -1728,17 +1776,10 @@ fun ChatListScreen(
             selectedTabIndex = safeTabIndex,
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            edgePadding = 16.dp,
-            divider = { HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)) },
-            indicator = { tabPositions ->
-                if (safeTabIndex in tabPositions.indices) {
-                    TabRowDefaults.SecondaryIndicator(
-                        modifier = Modifier.tabIndicatorOffset(tabPositions[safeTabIndex]),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
+            edgePadding = 10.dp,
+            divider = {},
+            indicator = {},
+            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
         ) {
             tabs.forEachIndexed { index, tabItem ->
                 val isSelected = safeTabIndex == index
@@ -1777,11 +1818,14 @@ fun ChatListScreen(
                             scaleX = tabScale
                             scaleY = tabScale
                         }
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (isPressing) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                            else Color.Transparent
-                        )
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 2.dp, vertical = 5.dp)
+                        .clip(CircleShape)
+                        .background(when {
+                            isPressing -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            else -> Color.Transparent
+                        })
                         .pointerInput(tabItem, index) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1851,11 +1895,15 @@ fun ChatListScreen(
                                 }
                             }
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .semantics {
                             role = Role.Tab
                             selected = isSelected
                             contentDescription = "Вкладка $tabSemanticLabel"
+                            onClick {
+                                coroutineScope.launch { pagerState.animateScrollToPage(index) }
+                                true
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1879,7 +1927,8 @@ fun ChatListScreen(
                             }
                             Text(
                                 text = tabItem.title,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (tabUnreadCount > 0) {
@@ -1982,13 +2031,14 @@ fun ChatListScreen(
             ) {
                 LazyColumn(
                     state = pageListState,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 84.dp)
                 ) {
                     if (pageQuery.isBlank() && page == 0 && archivedCount > 0) {
                         item(key = "archived_chats_row", contentType = "archived_header") {
                             ListItem(
-                                headlineContent = { Text("Archived Chats", fontWeight = FontWeight.Bold) },
-                                supportingContent = { Text("$archivedCount chat${if (archivedCount > 1) "s" else ""}") },
+                                headlineContent = { Text("Архив", fontWeight = FontWeight.Bold) },
+                                supportingContent = { Text("Чатов в архиве: $archivedCount") },
                                 leadingContent = {
                                     Box(
                                         modifier = Modifier
@@ -2603,7 +2653,49 @@ fun ChatListScreen(
                 }
             )
         }
+
     }
+
+        if (showPersistedStoryComposer) {
+            StoryComposerSheet(
+                viewModel = viewModel,
+                ownerId = currentUserId,
+                ownerType = "profile",
+                ownerName = activeAccount?.displayName?.ifBlank { "Моя история" } ?: "Моя история",
+                onDismiss = { showPersistedStoryComposer = false }
+            )
+        }
+
+        selectedPersistedStory?.let { selected ->
+            val ownerStories = remember(displayPersistedStories, selected.owner) {
+                displayPersistedStories.filter { it.owner == selected.owner }
+                    .sortedBy { it.createdAt }
+            }
+            val initialIndex = ownerStories.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
+            StoryViewerScreen(
+                stories = ownerStories.ifEmpty { listOf(selected) },
+                initialIndex = initialIndex,
+                isOwner = selected.owner == currentUserId,
+                onDismiss = { selectedPersistedStory = null },
+                onViewed = { story ->
+                    locallyViewedStoryIds = locallyViewedStoryIds + story.id
+                    viewModel.markStoryViewed(story.id, activeAccount?.displayName.orEmpty())
+                },
+                onReact = { story, emoji -> viewModel.reactToStory(story.id, emoji) },
+                onOpenOwner = { story ->
+                    selectedPersistedStory = null
+                    navController.navigateSafe("profile/${story.owner}")
+                },
+                onArchive = { story ->
+                    viewModel.archiveStory(story.id)
+                    selectedPersistedStory = null
+                },
+                onDelete = { story ->
+                    viewModel.deleteStory(story.id)
+                    selectedPersistedStory = null
+                }
+            )
+        }
     }
 }
 
@@ -2728,7 +2820,8 @@ fun ChatListItem(
     val messageStatusLabel = when {
         isTyping -> "Печатает..."
         !draftText.isNullOrBlank() -> "Черновик: $draftText"
-        !chat.lastMessageSenderName.isNullOrEmpty() && (chat.isGroup || chat.lastMessageSenderName == "You") -> "${chat.lastMessageSenderName}: ${chat.lastMessage}"
+        !chat.lastMessageSenderName.isNullOrEmpty() && (chat.isGroup || chat.lastMessageSenderName == "You") ->
+            "${if (chat.lastMessageSenderName == "You") "Вы" else chat.lastMessageSenderName}: ${chat.lastMessage}"
         chat.lastMessage.isNotEmpty() -> chat.lastMessage
         else -> "Нет сообщений"
     }
@@ -2754,23 +2847,8 @@ fun ChatListItem(
         ).joinToString(", ")
     }
 
-    // Highlighted card container for pinned chats
-    val rowModifier = if (chat.isPinned) {
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        Color(0xFF2AABEE).copy(alpha = 0.10f),
-                        Color(0xFF2AABEE).copy(alpha = 0.04f)
-                    )
-                )
-            )
-            .border(1.dp, Color(0xFF2AABEE).copy(alpha = 0.22f), RoundedCornerShape(14.dp))
-    } else {
-        Modifier.fillMaxWidth()
-    }
+    val rowModifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
+        .background(if (chat.isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.065f) else Color.Transparent)
 
     Row(
         modifier = rowModifier
@@ -2783,7 +2861,7 @@ fun ChatListItem(
                 contentDescription = chatItemAccessibilityDescription
                 role = Role.Button
             }
-            .padding(vertical = 10.dp, horizontal = 10.dp),
+            .padding(vertical = 8.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Avatar (cached lookup + GPU hardware bitmap at list thumbnail size)
@@ -2796,64 +2874,40 @@ fun ChatListItem(
         }
         val avatarUrl = customBotForRow?.botPicUri?.takeIf { it.isNotBlank() } ?: rememberChatAvatar(chat)
 
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .clip(CircleShape)
-                .background(androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant)
-                .border(2.dp, if (chat.isPinned) Color(0xFF2AABEE).copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.8f), CircleShape)
-                .clickable(
-                    onClick = { onAvatarClick() },
-                    onClickLabel = "Посмотреть профиль ${chat.title}"
-                )
-                .semantics {
-                    contentDescription = "Аватар ${chat.title}"
-                    role = Role.Button
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                chat.isSecret && secretPeer != null -> {
-                    com.example.ui.secret.SecretAvatar(secretPeer, chat.title, Modifier.fillMaxSize())
-                }
-                isBotFatherChat -> {
-                    com.example.ui.bot.BotFatherAvatar(size = 54.dp)
-                }
-                avatarUrl != null -> {
-                    val letter = remember(chat.title) { chat.title.take(1).uppercase() }
-                    Text(letter, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.align(Alignment.Center))
-                    AsyncImage(
-                        model = remember(avatarUrl, context) {
-                            ImageRequest.Builder(context)
-                                .data(avatarUrl)
-                                .size(144)
-                                .crossfade(120)
-                                .build()
-                        },
-                        contentDescription = null,
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape)
-                    )
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Brush.linearGradient(listOf(Color(0xFF2AABEE), Color(0xFF1E6DE8)))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = chat.title.take(1).uppercase().ifBlank { "B" },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+        Box(Modifier.size(54.dp)) {
+            Box(
+                modifier = Modifier.fillMaxSize().clip(CircleShape)
+                    .clickable(onClickLabel = "Посмотреть профиль ${chat.title}", onClick = onAvatarClick)
+                    .semantics {
+                        contentDescription = "Аватар ${chat.title}"
+                        role = Role.Button
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    chat.isSecret && secretPeer != null ->
+                        com.example.ui.secret.SecretAvatar(secretPeer, chat.title, Modifier.fillMaxSize())
+                    isBotFatherChat -> com.example.ui.bot.BotFatherAvatar(size = 54.dp)
+                    chat.id == "saved_messages" -> {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.BookmarkBorder, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                    else -> {
+                        ProfileInitials(chat.title, Modifier.fillMaxSize())
+                        if (avatarUrl != null) AsyncImage(
+                            model = remember(avatarUrl, context) {
+                                ImageRequest.Builder(context).data(avatarUrl).size(144).crossfade(120).build()
+                            },
+                            contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
             }
+            if (presence?.online == true) OnlineAvatarDot(Modifier.align(Alignment.BottomEnd))
         }
         
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2867,7 +2921,7 @@ fun ChatListItem(
                     Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.secondary)
                     Spacer(Modifier.width(4.dp))
                 } else if (chat.isBot && !isBotFatherChat) {
-                    Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF00D4FF))
+                    Icon(Icons.Filled.SmartToy, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(4.dp))
                 }
                 Text(
@@ -2879,6 +2933,10 @@ fun ChatListItem(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (chat.isMuted) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Filled.VolumeOff, "Уведомления выключены", Modifier.size(15.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (isBotFatherChat) {
                     Spacer(Modifier.width(5.dp))
                     com.example.ui.bot.TelegramVerifiedBadge(size = 16.dp)
@@ -2905,25 +2963,18 @@ fun ChatListItem(
                     }
                 }
             }
-            if (presence != null && !isTyping) {
-                PresenceLabel(
-                    text = presence.label,
-                    online = presence.online,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                )
-            }
+            Spacer(Modifier.height(2.dp))
             if (isTyping) {
                 Text(
-                    text = "typing...",
+                    text = "печатает…",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1
                 )
             } else if (!draftText.isNullOrBlank()) {
                 val annotatedDraft = buildAnnotatedString {
-                    withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = Color(0xFFE53935))) {
-                        append("Draft: ")
+                    withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)) {
+                    append("Черновик: ")
                     }
                     append(draftText)
                 }
@@ -2938,7 +2989,7 @@ fun ChatListItem(
                 if (!chat.lastMessageSenderName.isNullOrEmpty() && (chat.isGroup || chat.lastMessageSenderName == "You")) {
                     val annotatedText = buildAnnotatedString {
                         withStyle(style = SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)) {
-                            append("${chat.lastMessageSenderName}: ")
+                        append(if (chat.lastMessageSenderName == "You") "Вы: " else "${chat.lastMessageSenderName}: ")
                         }
                         append(chat.lastMessage)
                     }
@@ -2959,7 +3010,7 @@ fun ChatListItem(
                     )
                 } else {
                     Text(
-                        text = "",
+                    text = presenceLabel ?: "Нет сообщений",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -2981,22 +3032,8 @@ fun ChatListItem(
                 horizontalArrangement = Arrangement.End
             ) {
                 if (chat.isPinned) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF2AABEE).copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PushPin,
-                            contentDescription = "Закреплен",
-                            tint = Color(0xFF2AABEE),
-                            modifier = Modifier
-                                .size(13.dp)
-                                .graphicsLayer(rotationZ = 45f)
-                        )
-                    }
+                    Icon(Icons.Filled.PushPin, "Закреплен", Modifier.size(14.dp).graphicsLayer(rotationZ = 45f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(4.dp))
                 }
 
@@ -3007,30 +3044,16 @@ fun ChatListItem(
                     Text(
                         text = timeStr,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (chat.isPinned) Color(0xFF2AABEE) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        fontSize = 11.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp
                     )
                 }
             }
 
+            Spacer(Modifier.height(4.dp))
             if (chat.unreadCount > 0) {
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = chat.unreadCount.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+                UnreadCounter(chat.unreadCount, chat.isMuted)
+            } else Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -4163,7 +4186,8 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
         },
         floatingActionButton = {
             if (query.isEmpty()) {
-                FloatingActionButton(onClick = { showAddContactDialog = true }, shape = CircleShape) {
+                FloatingActionButton(onClick = { showAddContactDialog = true }, shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
                     Icon(Icons.Filled.PersonAdd, "Новый контакт")
                 }
             }
@@ -4181,11 +4205,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
                     }
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(searchFocus),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                ),
+                colors = kuoteXSearchColors(),
                 shape = CircleShape,
                 singleLine = true
             )
@@ -4199,7 +4219,7 @@ fun ContactsScreen(viewModel: AppViewModel, navController: NavController) {
                     item {
                         Column(
                             Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                        .background(MaterialTheme.colorScheme.surface)
                         ) {
                             ContactAction(Icons.Filled.PersonAdd, "Новый контакт") { showAddContactDialog = true }
                             ContactAction(Icons.Filled.Lock, "Новый секретный чат") { showSecretPicker = true }
@@ -4645,7 +4665,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
                         if (accounts.size < 5) {
                             NavigationDrawerItem(
                                 icon = { Icon(Icons.Filled.Add, "Add Account") },
-                                label = { Text("Add Account") },
+                                label = { Text("Добавить аккаунт") },
                                 selected = false,
                                 onClick = { 
                                     viewModel.startAddAccount()
@@ -4661,7 +4681,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.Person, "Profile") },
-                    label = { Text("Profile") },
+                    label = { Text("Мой профиль") },
                     selected = false,
                     onClick = { 
                         navController.navigateToTopLevel("my_profile")
@@ -4672,7 +4692,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.SmartToy, "Discover Bots") },
-                    label = { Text("Discover Bots") },
+                    label = { Text("Каталог ботов") },
                     selected = false,
                     onClick = { 
                         navController.navigateToTopLevel("discover_bots")
@@ -4683,7 +4703,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.Group, "New Group") },
-                    label = { Text("New Group") },
+                    label = { Text("Создать группу") },
                     selected = false,
                     onClick = { onCreateGroupClick(); onCloseDrawer() }
                 )
@@ -4699,7 +4719,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.PersonOutline, "Contacts") },
-                    label = { Text("Contacts") },
+                    label = { Text("Контакты") },
                     selected = false,
                     onClick = { navController.navigateToTopLevel("contacts"); onCloseDrawer() }
                 )
@@ -4707,7 +4727,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.Call, "Calls") },
-                    label = { Text("Calls") },
+                    label = { Text("Звонки") },
                     selected = false,
                     onClick = { navController.navigateToTopLevel("calls"); onCloseDrawer() }
                 )
@@ -4715,7 +4735,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.Bookmark, "Saved Messages") },
-                    label = { Text("Saved Messages") },
+                    label = { Text("Избранное") },
                     selected = false,
                     onClick = { onCloseDrawer() }
                 )
@@ -4734,7 +4754,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.Settings, "Settings") },
-                    label = { Text("Settings") },
+                    label = { Text("Настройки") },
                     selected = false,
                     onClick = { 
                         navController.navigateToTopLevel("settings")
@@ -4746,7 +4766,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.PersonAdd, "Invite Friends") },
-                    label = { Text("Invite Friends") },
+                    label = { Text("Пригласить друзей") },
                     selected = false,
                     onClick = { onCloseDrawer() }
                 )
@@ -4754,7 +4774,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
             item {
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Filled.Help, "KuoteX Features") },
-                    label = { Text("KuoteX Features") },
+                    label = { Text("Возможности KuoteX") },
                     selected = false,
                     onClick = { onCloseDrawer() }
                 )

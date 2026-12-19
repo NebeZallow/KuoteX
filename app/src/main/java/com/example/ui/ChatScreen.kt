@@ -913,6 +913,7 @@ fun ChatScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (activeTheme == AppTheme.DEFAULT) Modifier.background(chatBackdrop()) else Modifier)
             .graphicsLayer {
                 translationX = edgeSwipeOffset.value
             }
@@ -1038,8 +1039,8 @@ fun ChatScreen(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = Color.Transparent
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                        scrolledContainerColor = MaterialTheme.colorScheme.surface
                     )
                 )
             } else {
@@ -1366,8 +1367,8 @@ fun ChatScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                        scrolledContainerColor = MaterialTheme.colorScheme.surface
                 )
             )
             }
@@ -2040,9 +2041,9 @@ fun ChatScreen(
                                 )
                                 .testTag("unified_composer_capsule"),
                             shape = RoundedCornerShape(26.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.09f)),
-                            tonalElevation = 4.dp
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                shadowElevation = 3.dp
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 AnimatedVisibility(
@@ -2301,7 +2302,7 @@ fun ChatScreen(
                                                     }
                                                 },
                                                 shape = RoundedCornerShape(actionCircleSize / 2),
-                                                color = Color(0xFF3E88F7),
+                                        color = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier
                                                     .defaultMinSize(minWidth = actionCircleSize)
                                                     .height(actionCircleSize)
@@ -7029,13 +7030,8 @@ fun MessageBubble(
                     }
                 }
                 .background(
-                    if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    RoundedCornerShape(
-                        topStart = 16.dp, 
-                        topEnd = 16.dp, 
-                        bottomStart = if (isMe) 16.dp else 0.dp, 
-                        bottomEnd = if (isMe) 0.dp else 16.dp
-                    )
+                    if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    messageShape(isMe)
                 )
                 .telegramMessageGestures(
                     onClick = if (lightboxItem != null) {
@@ -7051,7 +7047,7 @@ fun MessageBubble(
                     onLongClick3s = onLongClick3s,
                     onDoubleClick = onDoubleClick
                 )
-                .padding(12.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             if (!channelBgEmoji.isNullOrBlank()) {
                 com.example.ui.channel.EmojiWatermarkScatterLayer(
@@ -7082,7 +7078,7 @@ fun MessageBubble(
                                 text = senderName,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else Color(0xFFFF8A50),
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else Color(0xFFFF8A50),
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                             )
@@ -7096,7 +7092,7 @@ fun MessageBubble(
                             Text(
                                 text = senderCustomTag,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                 maxLines = 1
                             )
                         }
@@ -7124,7 +7120,7 @@ fun MessageBubble(
                         Text(
                             text = "Переслано от ",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.width(2.dp))
                         Box(
@@ -7132,7 +7128,7 @@ fun MessageBubble(
                                 .size(16.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f)
+                                    if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.25f)
                                     else MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
                                 ),
                             contentAlignment = Alignment.Center
@@ -7142,7 +7138,7 @@ fun MessageBubble(
                                 text = initialLetter,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
                             )
                         }
                         Spacer(Modifier.width(5.dp))
@@ -7152,7 +7148,7 @@ fun MessageBubble(
                                 fontSize = 11.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                             ),
-                            color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
@@ -7187,7 +7183,7 @@ fun MessageBubble(
                                     modifier = Modifier
                                         .width(3.5.dp)
                                         .fillMaxHeight()
-                                        .background(if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                                        .background(if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
@@ -7201,7 +7197,7 @@ fun MessageBubble(
                                         text = replyAuthorName?.takeIf { it.isNotBlank() }
                                             ?: if (channelAccentScheme != null && !senderName.isNullOrBlank()) senderName else "Ответ",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = channelAccentScheme?.accentColor ?: if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                        color = channelAccentScheme?.accentColor ?: if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -7212,7 +7208,7 @@ fun MessageBubble(
                                         Icon(
                                             imageVector = Icons.Filled.FormatQuote,
                                             contentDescription = "Цитата",
-                                            tint = (channelAccentScheme?.accentColor ?: if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary).copy(alpha = 0.85f),
+                                            tint = (channelAccentScheme?.accentColor ?: if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary).copy(alpha = 0.85f),
                                             modifier = Modifier.size(13.dp)
                                         )
                                     }
@@ -7220,7 +7216,7 @@ fun MessageBubble(
                                 Text(
                                     text = message.replyToMessageText,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.85f),
+                                    color = (if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.85f),
                                     maxLines = if (message.replyIsFragmentQuote) 4 else 2,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
@@ -7289,7 +7285,7 @@ fun MessageBubble(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = lightboxItem.caption,
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
@@ -7379,14 +7375,14 @@ fun MessageBubble(
                         ) {
                             BotFormattedMessageText(
                                 text = message.text,
-                                textColor = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                linkColor = if (isMe) MaterialTheme.colorScheme.onPrimary else Color(0xFF64B5F6),
+                                textColor = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                linkColor = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                                 isMe = isMe,
                                 onCommandClick = onCommandClick,
                                 onLinkClick = onBotLinkClick
                             )
                         } else {
-                            Text(vipTranslation ?: message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+                            Text(vipTranslation ?: message.text, color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
                         }
                         if (hasInviteLink && onOpenInviteUrl != null) {
                             val extractedUrl = remember(message.text) {
@@ -7413,7 +7409,7 @@ fun MessageBubble(
                 
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.align(Alignment.End)) {
-                    val metaTint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    val metaTint = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     if (message.senderIdentityType == "CHANNEL") {
                         Icon(
                             imageVector = Icons.Outlined.Visibility,
@@ -7445,16 +7441,16 @@ fun MessageBubble(
                     )
                     if (message.expiresAt != null) {
                         Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Filled.Timer, contentDescription = "Disappearing", modifier = Modifier.size(12.dp), tint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha=0.7f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.7f))
+                        Icon(Icons.Filled.Timer, contentDescription = "Disappearing", modifier = Modifier.size(12.dp), tint = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha=0.7f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.7f))
                     }
                     if (isMe) {
                         Spacer(Modifier.width(4.dp))
                         if (message.isRead) {
-                            Icon(Icons.Filled.DoneAll, contentDescription = "Read", modifier = Modifier.size(14.dp), tint = Color(0xFF4CAF50))
+                            Icon(Icons.Filled.DoneAll, contentDescription = "Прочитано", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.tertiary)
                         } else if (message.isDelivered) {
-                            Icon(Icons.Filled.DoneAll, contentDescription = "Delivered", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary.copy(alpha=0.7f))
+                            Icon(Icons.Filled.DoneAll, contentDescription = "Доставлено", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha=0.7f))
                         } else {
-                            Icon(Icons.Filled.Schedule, contentDescription = "В очереди", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary.copy(alpha=0.7f))
+                            Icon(Icons.Filled.Schedule, contentDescription = "В очереди", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha=0.7f))
                         }
                     }
                 }
@@ -7462,7 +7458,7 @@ fun MessageBubble(
                 if (showChannelCommentFooter && onCommentClick != null) {
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider(
-                        color = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.16f)
+                        color = (if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.16f)
                     )
                     Row(
                         modifier = Modifier
@@ -7475,7 +7471,7 @@ fun MessageBubble(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val footerTint = channelAccentScheme?.accentColor
-                            ?: if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                            ?: if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = "Прокомментировать",
@@ -7871,9 +7867,9 @@ fun GroupedMediaAlbumBubble(
         }.distinct().joinToString("\n")
     }
 
-    val bubbleBg = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-    val primaryTextColor = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    val metaTint = if (isMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+    val bubbleBg = if (isMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+    val primaryTextColor = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+    val metaTint = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
 
     @Composable
     fun AlbumTile(item: LightboxMediaItem, modifier: Modifier) {
@@ -7934,12 +7930,7 @@ fun GroupedMediaAlbumBubble(
                 .widthIn(min = 230.dp, max = 310.dp)
                 .background(
                     bubbleBg,
-                    RoundedCornerShape(
-                        topStart = 16.dp,
-                        topEnd = 16.dp,
-                        bottomStart = if (isMe) 16.dp else 4.dp,
-                        bottomEnd = if (isMe) 4.dp else 16.dp
-                    )
+                messageShape(isMe)
                 )
                 .telegramMessageGestures(
                     onClick = onBubbleClick,
@@ -7979,7 +7970,7 @@ fun GroupedMediaAlbumBubble(
                                 text = senderName,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimary else (channelAccentScheme?.accentColor ?: Color(0xFFFF8A50)),
+                                color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else (channelAccentScheme?.accentColor ?: Color(0xFFFF8A50)),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -8024,7 +8015,7 @@ fun GroupedMediaAlbumBubble(
                                 fontSize = 11.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                             ),
-                            color = if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -8263,7 +8254,7 @@ fun GroupedMediaAlbumBubble(
                 if (showChannelCommentFooter && onCommentClick != null) {
                     Spacer(Modifier.height(4.dp))
                     HorizontalDivider(
-                        color = (if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.16f)
+                        color = (if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.16f)
                     )
                     Row(
                         modifier = Modifier
@@ -8276,7 +8267,7 @@ fun GroupedMediaAlbumBubble(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val footerTint = channelAccentScheme?.accentColor
-                            ?: if (isMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                            ?: if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = "Прокомментировать",

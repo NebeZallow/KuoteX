@@ -8,6 +8,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -18,6 +24,14 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+
+private val KuoteXShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
 
 private val DarkColorScheme = darkColorScheme(
     primary = md_theme_dark_primary,
@@ -43,6 +57,14 @@ private val DarkColorScheme = darkColorScheme(
     surfaceVariant = md_theme_dark_surfaceVariant,
     onSurfaceVariant = md_theme_dark_onSurfaceVariant,
     outline = md_theme_dark_outline,
+    outlineVariant = Color(0xFF2A3C50),
+    surfaceContainerLowest = Color(0xFF0B131D),
+    surfaceContainerLow = Color(0xFF131F2D),
+    surfaceContainer = Color(0xFF19283A),
+    surfaceContainerHigh = Color(0xFF213246),
+    surfaceContainerHighest = Color(0xFF293E53),
+    surfaceDim = Color(0xFF101B29),
+    surfaceBright = Color(0xFF30445B),
     inverseOnSurface = md_theme_dark_inverseOnSurface,
     inverseSurface = md_theme_dark_inverseSurface,
     inversePrimary = md_theme_dark_inversePrimary,
@@ -72,10 +94,54 @@ private val LightColorScheme = lightColorScheme(
     surfaceVariant = md_theme_light_surfaceVariant,
     onSurfaceVariant = md_theme_light_onSurfaceVariant,
     outline = md_theme_light_outline,
+    outlineVariant = Color(0xFFDCE4ED),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF6F9FC),
+    surfaceContainer = Color(0xFFF0F5FA),
+    surfaceContainerHigh = Color(0xFFE9F0F6),
+    surfaceContainerHighest = Color(0xFFE1EBF3),
+    surfaceDim = Color(0xFFDCE7F0),
+    surfaceBright = Color(0xFFFFFFFF),
     inverseOnSurface = md_theme_light_inverseOnSurface,
     inverseSurface = md_theme_light_inverseSurface,
     inversePrimary = md_theme_light_inversePrimary,
 )
+
+internal fun kuoteXPalette(
+    darkTheme: Boolean,
+    customPrimary: Color? = null,
+    customSecondary: Color? = null,
+    themeOpacity: Float = 1f,
+    context: android.content.Context? = null
+): ColorScheme {
+    val baseColorScheme = when {
+        context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
+    }
+
+    val p = customPrimary ?: baseColorScheme.primary
+    val s = customSecondary ?: baseColorScheme.secondary
+
+    fun adjusted(color: Color) = Color(
+        color.red * themeOpacity.coerceIn(0f, 1f),
+        color.green * themeOpacity.coerceIn(0f, 1f),
+        color.blue * themeOpacity.coerceIn(0f, 1f),
+        color.alpha
+    )
+    fun foreground(color: Color) = if (color.luminance() > 0.18f) Color.Black else Color.White
+    val primary = adjusted(p)
+    val secondary = adjusted(s)
+    return baseColorScheme.copy(
+        primary = primary,
+        onPrimary = if (primary == baseColorScheme.primary) baseColorScheme.onPrimary else foreground(primary),
+        secondary = secondary,
+        onSecondary = if (secondary == baseColorScheme.secondary) baseColorScheme.onSecondary else foreground(secondary),
+        surfaceTint = primary
+    )
+}
 
 @Composable
 fun KuoteXTheme(
@@ -87,30 +153,9 @@ fun KuoteXTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val baseColorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
-    val p = customPrimary ?: baseColorScheme.primary
-    val s = customSecondary ?: baseColorScheme.secondary
-
-    val colorScheme = baseColorScheme.copy(
-        primary = androidx.compose.ui.graphics.Color(
-            red = (p.red * themeOpacity).coerceIn(0f, 1f),
-            green = (p.green * themeOpacity).coerceIn(0f, 1f),
-            blue = (p.blue * themeOpacity).coerceIn(0f, 1f),
-            alpha = p.alpha
-        ),
-        secondary = androidx.compose.ui.graphics.Color(
-            red = (s.red * themeOpacity).coerceIn(0f, 1f),
-            green = (s.green * themeOpacity).coerceIn(0f, 1f),
-            blue = (s.blue * themeOpacity).coerceIn(0f, 1f),
-            alpha = s.alpha
-        )
+    val colorScheme = kuoteXPalette(
+        darkTheme, customPrimary, customSecondary, themeOpacity,
+        context = if (dynamicColor) context else null
     )
 
     val view = LocalView.current
@@ -156,6 +201,7 @@ fun KuoteXTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
+        shapes = KuoteXShapes,
         content = content
     )
 }

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.emitAll
 import com.example.data.secret.SecretInbox
 import com.example.data.secret.SecretChatRepository
 import com.example.data.secret.SECRET_PREFIX
+import com.example.data.story.StoryRecord
+import com.example.data.story.StoryRepository
 import kotlinx.coroutines.delay
 
 import com.example.auth.FirebaseAuthManager
@@ -1084,7 +1086,123 @@ class AppViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
     internal val secretRepository by lazy { SecretChatRepository(com.example.di.Injector.get().context.applicationContext) }
+    /** Stories use their own Firestore collection and never enter chat history or Room. */
+    internal val storyRepository by lazy { StoryRepository() }
     internal val signedInUid: StateFlow<String?> get() = activeFirebaseUid
+    private val locallyViewedStories = MutableStateFlow<Set<String>>(emptySet())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val rawStoryFeed: StateFlow<List<StoryRecord>> = combine(activeFirebaseUid, contacts) { uid, saved ->
+        uid to saved.filter { it.isRegistered }.mapTo(hashSetOf()) { it.id }
+    }.flatMapLatest { (uid, contactIds) ->
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeFeed(uid, contactIds)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+
+    val storyFeed: StateFlow<List<StoryRecord>> = combine(rawStoryFeed, locallyViewedStories) { stories, viewed ->
+        stories.map { story -> if (story.id in viewed) story.copy(isViewed = true) else story }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val myStories: StateFlow<List<StoryRecord>> = activeFirebaseUid.flatMapLatest { uid ->
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeOwner(uid, includeArchived = true)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+
+    fun publishStory(
+        ownerId: String,
+        ownerType: String = "profile",
+        ownerName: String,
+        ownerAvatar: String = "",
+        mediaUrl: String = "",
+        mediaType: String = "text",
+        caption: String = "",
+        privacy: String = com.example.data.story.StoryPrivacy.EVERYONE,
+        durationHours: Int = 24,
+        allowScreenshots: Boolean = true,
+        audienceUserIds: List<String> = emptyList(),
+        stickers: List<String> = emptyList(),
+        musicUrl: String? = null,
+        oneView: Boolean = false,
+        onResult: (Result<StoryRecord>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result: Result<StoryRecord> = storyResult {
+                val actor = activeFirebaseUid.value ?: error("Войдите в аккаунт KuoteX")
+                storyRepository.publish(
+                    owner = ownerId, ownerType = ownerType, ownerName = ownerName,
+                    ownerAvatar = ownerAvatar, mediaUrl = mediaUrl, mediaType = mediaType,
+                    caption = caption, privacy = privacy, durationHours = durationHours,
+                    allowScreenshots = allowScreenshots, audienceUserIds = audienceUserIds,
+                    stickers = stickers, musicUrl = musicUrl, oneView = oneView, actorId = actor
+                )
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    fun editStory(
+        storyId: String,
+        caption: String,
+        privacy: String? = null,
+        allowScreenshots: Boolean? = null,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = storyResult {
+                storyRepository.edit(storyId, caption, privacy, allowScreenshots, activeFirebaseUid.value ?: error("Войдите в аккаунт KuoteX"))
+                Unit
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    fun archiveStory(storyId: String, onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result: Result<Unit> = storyResult {
+                storyRepository.archive(storyId, activeFirebaseUid.value ?: error("Войдите в аккаунт KuoteX"))
+                Unit
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    fun deleteStory(storyId: String, onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result: Result<Unit> = storyResult {
+                storyRepository.delete(storyId, activeFirebaseUid.value ?: error("Войдите в аккаунт KuoteX"))
+                Unit
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    fun markStoryViewed(storyId: String, displayName: String = "", onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result: Result<Unit> = storyResult {
+                storyRepository.markViewed(storyId, activeFirebaseUid.value ?: error("Войдите в аккаунт KuoteX"), displayName)
+                Unit
+            }
+            if (result.isSuccess) locallyViewedStories.update { it + storyId }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    fun reactToStory(storyId: String, emoji: String?, onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result: Result<Unit> = storyResult {
+                storyRepository.react(storyId, emoji, activeFirebaseUid.value ?: error("Войдите в аккаунт KuoteX"))
+                Unit
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) { onResult(result) }
+        }
+    }
+
+    private suspend fun <T> storyResult(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     internal val secretInbox = activeFirebaseUid.flatMapLatest { uid ->

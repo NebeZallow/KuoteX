@@ -87,6 +87,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val vipOptions = com.example.ui.vip.rememberVipPreferences()
     val phone = currentAccountPhone(activeAccount.id)
     val chats by viewModel.chats.collectAsStateWithLifecycle()
+    val myStories by viewModel.myStories.collectAsStateWithLifecycle()
     val isQrSnowflakesEnabled by viewModel.isQrSnowflakesEnabled.collectAsState()
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -118,6 +119,9 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     var showAvatarViewer by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showAddPublicationSheet by androidx.compose.runtime.saveable.rememberSaveable(activeAccount.id) { mutableStateOf(false) }
+    var showStoryComposer by androidx.compose.runtime.saveable.rememberSaveable(activeAccount.id) { mutableStateOf(false) }
+    var showStoryArchive by remember { mutableStateOf(false) }
+    var selectedProfileStory by remember { mutableStateOf<com.example.data.story.StoryRecord?>(null) }
     var showRatingSheet by remember { mutableStateOf(false) }
 
     val ownRatingState by remember(activeAccount.id) {
@@ -155,7 +159,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F0F12))
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Column(
             modifier = Modifier
@@ -164,9 +168,9 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
         ) {
             SpringProfileHeader(
                 state = headerState,
-                backgroundColor = Color(0xFF0F0F12),
-                collapsedTopBarColor = Color(0xFF14151B).copy(alpha = 0.96f),
-                heroBottomGradientColor = Color(0xFF0F0F12),
+                backgroundColor = MaterialTheme.colorScheme.background,
+                collapsedTopBarColor = Color(0xFF102639).copy(alpha = 0.96f),
+                heroBottomGradientColor = Color(0xFF102639),
                 avatarCount = actualAvatarCount,
                 currentAvatarIndex = currentAvatarIndex,
                 avatarContent = { _, _ ->
@@ -212,7 +216,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                     ) {
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
-                                color = Color(0xFF673AB7).copy(alpha = 0.95f),
+                                color = Color(0xFF166FB2),
                                 shadowElevation = 8.dp,
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
                             ) {
@@ -249,6 +253,15 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 },
                 topBarActions = {
                     IconButton(
+                        onClick = { showStoryComposer = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(Color.Black.copy(alpha = 0.35f), CircleShape)
+                            .testTag("my_profile_new_story_button")
+                    ) {
+                        Icon(Icons.Filled.AddCircleOutline, contentDescription = "Новая история", tint = Color.White)
+                    }
+                    IconButton(
                         onClick = { showQrDialog = true },
                         modifier = Modifier
                             .size(48.dp)
@@ -278,6 +291,17 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                     showMoreMenu = false
                                     navController.navigate("settings/profile")
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Новая история") },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showStoryComposer = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Архив историй") },
+                                onClick = { showMoreMenu = false; showStoryArchive = true }
                             )
                             DropdownMenuItem(
                                 text = { Text("Изменить цвет профиля") },
@@ -310,7 +334,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         LiquidGlassNameBubble(
                             name = listOf(activeAccount.displayName, vipOptions?.badge(), vipOptions?.get("motif"))
                                 .filterNot { it.isNullOrBlank() }.joinToString(" "),
-                            accentColor = vipOptions?.let { Color(com.example.ui.vip.vipColors[it.color()]) } ?: Color(0xFFB57EDC),
+                            accentColor = vipOptions?.let { Color(com.example.ui.vip.vipColors[it.color()]) } ?: MaterialTheme.colorScheme.primary,
                             isCompact = isCompactTopBar,
                             testTag = "my_profile_name_bubble"
                         )
@@ -345,7 +369,8 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                             statusText = statusLabel,
                             isOnline = presence?.online == true && activeAccount.customStatus.isBlank(),
                             isSolidShield = true,
-                            statusColor = Color.White.copy(alpha = 0.78f),
+                            statusColor = if (expandFraction > 0.5f || isCompactTopBar) Color.White
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                             onClick = { showRatingSheet = true },
                             testTag = "my_profile_rating_badge"
                         )
@@ -424,10 +449,8 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1D23)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(modifier = Modifier.padding(vertical = 6.dp)) {
                         InfoItem(
@@ -465,7 +488,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 )
                             }
                         )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = 0.07f))
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         InfoItem(
                             title = activeAccount.bio.ifBlank { "Добавить описание" },
                             subtitle = "О себе",
@@ -475,7 +498,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 DropdownMenuItem(text = { Text("Изменить") }, onClick = { showEditBioDialog = true; closeMenu() })
                             }
                         )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = 0.07f))
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         InfoItem(
                             title = if (activeAccount.username.startsWith("@")) activeAccount.username else "@${activeAccount.username}",
                             subtitle = "Имя пользователя",
@@ -484,7 +507,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 DropdownMenuItem(text = { Text("Копировать") }, onClick = { clipboardManager.setText(AnnotatedString(activeAccount.username)); closeMenu() })
                             }
                         )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = Color.White.copy(alpha = 0.07f))
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         InfoItem(
                             title = formatBirthDateWithAge(activeAccount.dateOfBirth),
                             subtitle = "День рождения",
@@ -540,11 +563,11 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                     Surface(
                         onClick = { selectedTab = 0 },
                         shape = RoundedCornerShape(20.dp),
-                        color = if (selectedTab == 0) Color(0xFF2C223C) else Color.Transparent
+                        color = if (selectedTab == 0) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
                     ) {
                         Text(
                             text = "Публикации",
-                            color = if (selectedTab == 0) Color(0xFFD8B4FE) else Color.Gray,
+                            color = if (selectedTab == 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
@@ -554,11 +577,11 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                     Surface(
                         onClick = { selectedTab = 1 },
                         shape = RoundedCornerShape(20.dp),
-                        color = if (selectedTab == 1) Color(0xFF2C223C) else Color.Transparent
+                        color = if (selectedTab == 1) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
                     ) {
                         Text(
                             text = "Архив публикаций",
-                            color = if (selectedTab == 1) Color(0xFFD8B4FE) else Color.Gray,
+                            color = if (selectedTab == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
@@ -576,7 +599,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
             enabled = !isUploadingAvatars,
             onClick = { showAddPublicationSheet = true },
             shape = RoundedCornerShape(24.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB57EDC)),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
             elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -585,12 +608,40 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 .height(48.dp)
                 .testTag("my_profile_add_publication_button")
         ) {
-            Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+            Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Добавить", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text("Добавить", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
 
         // Dialogs
+        if (showStoryComposer) {
+            StoryComposerSheet(
+                viewModel = viewModel,
+                ownerId = activeAccount.id,
+                ownerName = activeAccount.displayName,
+                onDismiss = { showStoryComposer = false }
+            )
+        }
+        if (showStoryArchive) {
+            StoryArchiveSheet(
+                viewModel = viewModel,
+                onOpen = { selectedProfileStory = it; showStoryArchive = false },
+                onDismiss = { showStoryArchive = false }
+            )
+        }
+        selectedProfileStory?.let { selected ->
+            val ownerStories = myStories.sortedBy { it.createdAt }
+            StoryViewerScreen(
+                stories = ownerStories.ifEmpty { listOf(selected) },
+                initialIndex = ownerStories.indexOfFirst { it.id == selected.id }.coerceAtLeast(0),
+                isOwner = true,
+                onDismiss = { selectedProfileStory = null },
+                onViewed = { viewModel.markStoryViewed(it.id, activeAccount.displayName) },
+                onReact = { story, emoji -> viewModel.reactToStory(story.id, emoji) },
+                onArchive = { viewModel.archiveStory(it.id); selectedProfileStory = null },
+                onDelete = { viewModel.deleteStory(it.id); selectedProfileStory = null }
+            )
+        }
         if (selectedGiftForDetail != null) {
             com.example.ui.gifts.PinnedGiftDetailBottomSheet(
                 gift = selectedGiftForDetail,
@@ -1116,10 +1167,8 @@ fun TelegramProfileButton(
     Surface(
         onClick = onClick,
         modifier = modifier.height(64.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF1E2128).copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        shadowElevation = 3.dp
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column(
             modifier = Modifier
@@ -1130,14 +1179,14 @@ fun TelegramProfileButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = text,
-                tint = Color.White,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = text,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.primary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,

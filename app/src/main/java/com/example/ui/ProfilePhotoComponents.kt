@@ -78,7 +78,7 @@ internal fun rememberChatAvatar(chat: Chat): String? {
 @Composable
 internal fun ProfileInitials(name: String, modifier: Modifier = Modifier, large: Boolean = false) {
     Box(
-        modifier.background(Brush.linearGradient(listOf(Color(0xFF4978CC), Color(0xFF584099)))),
+        modifier.background(remember(name) { portraitBrush(name) }),
         contentAlignment = Alignment.Center
     ) {
         Text(name.trim().take(1).uppercase().ifEmpty { "?" }, color = Color.White,

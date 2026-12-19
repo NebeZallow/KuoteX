@@ -104,6 +104,8 @@ fun ChannelProfileScreen(
     val activeAccount by viewModel.activeAccount.collectAsStateWithLifecycle()
     val currentMember = findCurrentChannelMember(members, activeAccount)
     val isAdmin = isChannelAdminOrCreator(members, activeAccount)
+    val canPostStories = isAdmin && (currentMember?.role == "creator" || currentMember?.canPostStories == true) &&
+        com.example.ui.vip.vipActive(activeAccount?.id)
     val canChangePhoto = isAdmin && (currentMember?.role == "creator" || currentMember?.canChangeChannelInfo == true)
     val adminsCount = members.count {
         it.isAdmin || it.role == "creator" || it.role == "admin"
@@ -436,13 +438,16 @@ fun ChannelProfileScreen(
         )
     }
 
-    // --- STORIES ARCHIVE DIALOG ---
+    // --- STORY COMPOSER ---
     if (showStoriesArchive) {
-        TelegramStoriesArchiveDialog(
-            onDismissRequest = { showStoriesArchive = false },
-            onAddNewStory = {
-                Toast.makeText(context, "Открытие камеры для публикации истории...", Toast.LENGTH_SHORT).show()
-            }
+        com.example.ui.StoryComposerSheet(
+            viewModel = viewModel,
+            ownerId = chatId,
+            ownerType = "channel",
+            ownerName = chat?.title ?: "Канал",
+            ownerAvatar = customization.avatarUrl,
+            canPublish = canPostStories,
+            onDismiss = { showStoriesArchive = false }
         )
     }
 
@@ -467,17 +472,17 @@ fun ChannelProfileScreen(
         listOf(
             headerScheme.headerGradient.first(),
             headerScheme.headerGradient.last().copy(alpha = 0.65f),
-            Color(0xFF0B0E14)
+            MaterialTheme.colorScheme.background
         )
     } else {
-        listOf(Color(0xFF0F141C), Color(0xFF141A25), Color(0xFF0B0E14))
+        listOf(MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)
     }
-    val headerBaseColor = headerScheme?.headerGradient?.firstOrNull() ?: Color(0xFF0F141C)
+    val headerBaseColor = headerScheme?.headerGradient?.firstOrNull() ?: Color(0xFF102639)
     val channelListState = rememberLazyListState()
     val headerState = rememberSpringProfileHeaderState(listState = channelListState)
 
     Scaffold(
-        containerColor = Color(0xFF0B0E14),
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Column(
@@ -491,7 +496,7 @@ fun ChannelProfileScreen(
                 state = headerState,
                 backgroundColor = Color.Transparent,
                 collapsedTopBarColor = headerBaseColor.copy(alpha = 0.96f),
-                heroBottomGradientColor = Color(0xFF0F141C),
+                heroBottomGradientColor = Color(0xFF102639),
                 heroBackgroundContent = { _, collapseFraction ->
                     if (!customization.profileEmojiPattern.isNullOrBlank()) {
                         EmojiWatermarkScatterLayer(
@@ -783,7 +788,8 @@ fun ChannelProfileScreen(
                         Text(
                             text = subtitleText,
                             style = if (isCompactTopBar) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = if (expandFraction > 0.5f || isCompactTopBar || headerScheme != null) Color.White
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("channel_profile_subtitle")
@@ -893,7 +899,7 @@ fun ChannelProfileScreen(
                                     Text(
                                         text = "Обсуждение",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.8f),
+                                        color = if (headerScheme != null) Color.White else MaterialTheme.colorScheme.onSurface,
                                         fontSize = 11.sp
                                     )
                                 }
@@ -924,6 +930,7 @@ fun ChannelProfileScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .background(MaterialTheme.colorScheme.background)
                     .padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -935,9 +942,9 @@ fun ChannelProfileScreen(
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF161E2E),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         // Description
@@ -945,7 +952,7 @@ fun ChannelProfileScreen(
                             Text(
                                 text = customization.description,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 lineHeight = 20.sp,
                                 maxLines = if (isDescExpanded) Int.MAX_VALUE else 2,
                                 overflow = TextOverflow.Ellipsis
@@ -953,7 +960,7 @@ fun ChannelProfileScreen(
                             if (customization.description.length > 70) {
                                 Text(
                                     text = if (isDescExpanded) "скрыть" else "ещё",
-                                    color = Color(0xFF2AABEE),
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
@@ -965,13 +972,13 @@ fun ChannelProfileScreen(
                             Text(
                                 text = "Описание",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.45f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
                         if (customization.description.isNotBlank()) {
                             Spacer(Modifier.height(14.dp))
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Spacer(Modifier.height(14.dp))
                         }
 
@@ -993,7 +1000,7 @@ fun ChannelProfileScreen(
                             ) {
                                 Text(
                                     text = customization.inviteLink,
-                                    color = Color(0xFF2AABEE),
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 15.sp,
                                     maxLines = 1,
@@ -1004,7 +1011,7 @@ fun ChannelProfileScreen(
                                 Text(
                                     text = "Ссылка-приглашение",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.45f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -1018,7 +1025,7 @@ fun ChannelProfileScreen(
                                 Icon(
                                     Icons.Filled.QrCode,
                                     contentDescription = "QR-код",
-                                    tint = Color(0xFF2AABEE),
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -1026,7 +1033,7 @@ fun ChannelProfileScreen(
 
                         if (linkedGroup != null) {
                             Spacer(Modifier.height(14.dp))
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Spacer(Modifier.height(12.dp))
 
                             Row(
@@ -1055,7 +1062,7 @@ fun ChannelProfileScreen(
                                 ) {
                                     Text(
                                         text = linkedGroup.title,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 15.sp,
                                         maxLines = 1,
@@ -1065,7 +1072,7 @@ fun ChannelProfileScreen(
                                     Text(
                                         text = "Привязанная группа обсуждения",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.55f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -1074,7 +1081,7 @@ fun ChannelProfileScreen(
                                 Icon(
                                     imageVector = Icons.Filled.ChevronRight,
                                     contentDescription = "Перейти в группу",
-                                    tint = Color.White.copy(alpha = 0.4f)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -1087,9 +1094,9 @@ fun ChannelProfileScreen(
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF161E2E),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
                             if (isGroup) {
@@ -1103,7 +1110,7 @@ fun ChannelProfileScreen(
                                 )
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 56.dp),
-                                    color = Color.White.copy(alpha = 0.06f)
+                                    color = MaterialTheme.colorScheme.outlineVariant
                                 )
                             }
 
@@ -1119,7 +1126,7 @@ fun ChannelProfileScreen(
 
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = 56.dp),
-                                color = Color.White.copy(alpha = 0.06f)
+                                color = MaterialTheme.colorScheme.outlineVariant
                             )
 
                             if (isGroup && pendingJoinRequests.isNotEmpty()) {
@@ -1133,7 +1140,7 @@ fun ChannelProfileScreen(
                                 )
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 56.dp),
-                                    color = Color.White.copy(alpha = 0.06f)
+                                    color = MaterialTheme.colorScheme.outlineVariant
                                 )
                             }
 
@@ -1149,7 +1156,7 @@ fun ChannelProfileScreen(
 
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = 56.dp),
-                                color = Color.White.copy(alpha = 0.06f)
+                                color = MaterialTheme.colorScheme.outlineVariant
                             )
 
                             // 3. Приглашения
@@ -1164,7 +1171,7 @@ fun ChannelProfileScreen(
 
                             HorizontalDivider(
                                 modifier = Modifier.padding(start = 56.dp),
-                                color = Color.White.copy(alpha = 0.06f)
+                                color = MaterialTheme.colorScheme.outlineVariant
                             )
 
                             // 4. Настройки канала / группы
@@ -1186,16 +1193,16 @@ fun ChannelProfileScreen(
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF161E2E),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Column(modifier = Modifier.padding(vertical = 8.dp)) {
                             Text(
                                 text = "Участники (${members.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF2AABEE),
+                                color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                             )
                             members.forEachIndexed { idx, member ->
@@ -1218,13 +1225,13 @@ fun ChannelProfileScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = member.userName,
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             fontWeight = FontWeight.Medium,
                                             fontSize = 15.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        com.example.ui.MemberPresence(member.userId, Color.White.copy(alpha = 0.65f), 12.sp)
+                                        com.example.ui.MemberPresence(member.userId, MaterialTheme.colorScheme.onSurfaceVariant, 12.sp)
                                     }
                                     val roleLabel = when {
                                         member.customTitle.isNotBlank() -> member.customTitle
@@ -1235,7 +1242,7 @@ fun ChannelProfileScreen(
                                     if (roleLabel.isNotEmpty()) {
                                         Text(
                                             text = roleLabel,
-                                            color = Color(0xFF2AABEE),
+                                            color = MaterialTheme.colorScheme.primary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1244,7 +1251,7 @@ fun ChannelProfileScreen(
                                 if (idx < members.lastIndex) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(start = 68.dp),
-                                        color = Color.White.copy(alpha = 0.06f)
+                                        color = MaterialTheme.colorScheme.outlineVariant
                                     )
                                 }
                             }
@@ -1259,7 +1266,7 @@ fun ChannelProfileScreen(
                     text = "Общие материалы",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
@@ -1276,12 +1283,12 @@ fun ChannelProfileScreen(
                             onClick = { selectedMediaTab = index },
                             label = { Text(mediaTabs[index]) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Color(0xFF2AABEE),
-                                selectedLabelColor = Color.White,
-                                containerColor = Color(0xFF161E2E),
-                                labelColor = Color.White.copy(alpha = 0.7f)
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                             ),
-                            border = null
+                            shape = CircleShape, border = null
                         )
                     }
                 }
@@ -1309,7 +1316,7 @@ fun ChannelProfileScreen(
                                     .padding(28.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("Файлов пока нет", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                                Text("Файлов пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                             }
                         }
                     } else {
@@ -1328,7 +1335,7 @@ fun ChannelProfileScreen(
                                     .padding(28.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("Голосовых сообщений пока нет", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                                Text("Голосовых сообщений пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                             }
                         }
                     } else {
@@ -1347,7 +1354,7 @@ fun ChannelProfileScreen(
                                     .padding(28.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("Ссылок пока нет", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp)
+                                Text("Ссылок пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                             }
                         }
                     } else {
@@ -1372,27 +1379,27 @@ fun ChannelProfileScreen(
                                     modifier = Modifier
                                         .size(56.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.08f)),
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Gif,
                                         contentDescription = null,
-                                        tint = Color(0xFF2AABEE),
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(36.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(12.dp))
                                 Text(
                                     "GIF-анимаций пока нет",
-                                    color = Color.White.copy(alpha = 0.75f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     "Анимированные стикеры и GIF появятся здесь",
-                                    color = Color.White.copy(alpha = 0.45f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 13.sp,
                                     textAlign = TextAlign.Center
                                 )
@@ -1433,14 +1440,14 @@ fun ChannelProfileScreen(
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "Подарки канала",
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Поддержите любимый канал уникальными подарками Telegram Stars",
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 13.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 24.dp)
@@ -1448,7 +1455,7 @@ fun ChannelProfileScreen(
                             Spacer(Modifier.height(16.dp))
                             Button(
                                 onClick = { showSendGiftDialog = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AABEE)),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
                             ) {
@@ -1486,13 +1493,13 @@ private fun TelegramProfileActionButton(
             modifier = Modifier
                 .size(46.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF161E2E)),
+                .background(MaterialTheme.colorScheme.surface),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = title,
-                tint = Color(0xFF2AABEE),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(24.dp)
             )
         }
@@ -1500,7 +1507,7 @@ private fun TelegramProfileActionButton(
         Text(
             text = title,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.8f),
+            color = MaterialTheme.colorScheme.onSurface,
             fontSize = 11.sp
         )
     }
@@ -1523,14 +1530,14 @@ private fun TelegramProfileListRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color(0xFF2AABEE),
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(24.dp)
         )
         Spacer(Modifier.width(12.dp))
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -1541,7 +1548,7 @@ private fun TelegramProfileListRow(
         if (badgeValue.isNotEmpty()) {
             Text(
                 text = badgeValue,
-                color = Color.White.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 14.sp,
                 maxLines = 1,
                 softWrap = false,
@@ -1554,7 +1561,7 @@ private fun TelegramProfileListRow(
         Icon(
             imageVector = Icons.Filled.ChevronRight,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.3f),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -1569,8 +1576,8 @@ private fun TelegramSubscriberActionButton(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF2E343D).copy(alpha = 0.72f),
-        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .width(78.dp)
             .height(58.dp)
@@ -1582,14 +1589,14 @@ private fun TelegramSubscriberActionButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = title,
-                tint = Color.White,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = title,
-                color = Color.White.copy(alpha = 0.9f),
+                color = MaterialTheme.colorScheme.primary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1

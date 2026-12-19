@@ -556,14 +556,14 @@ fun CallsListScreen(
                     Icon(
                         imageVector = Icons.Filled.Call,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(48.dp)
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(72.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape).padding(19.dp)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "История звонков пуста",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -629,8 +629,8 @@ private fun CallHistoryRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -639,16 +639,17 @@ private fun CallHistoryRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AsyncImage(
-                model = doc.callerAvatarUrl.ifBlank {
-                    "https://picsum.photos/seed/${if (isOutgoing) doc.calleeId else doc.callerId}/200"
-                },
-                contentDescription = peerName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-            )
+            Box(Modifier.size(48.dp).clip(CircleShape)) {
+                ProfileInitials(peerName, Modifier.fillMaxSize())
+                if (!isOutgoing && doc.callerAvatarUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = doc.callerAvatarUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

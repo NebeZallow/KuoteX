@@ -3,6 +3,8 @@ package com.example.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -130,17 +132,7 @@ internal fun PresenceLabel(
             enter = fadeIn() + expandHorizontally(expandFrom = Alignment.Start),
             exit = fadeOut() + shrinkHorizontally(shrinkTowards = Alignment.Start)
         ) {
-            val pulse = rememberInfiniteTransition(label = "online")
-            val phase by pulse.animateFloat(
-                initialValue = 0f, targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing)),
-                label = "online halo"
-            )
-            Canvas(Modifier.size(16.dp)) {
-                val radius = size.minDimension / 2
-                drawCircle(accent.copy(alpha = 0.32f * (1f - phase)), radius * (0.46f + 0.54f * phase))
-                drawCircle(accent, radius * 0.42f)
-            }
+            PresenceDot(accent)
         }
         // Keep a single semantics node even when another event interrupts the transition.
         val reveal = remember { Animatable(1f) }
@@ -173,5 +165,28 @@ internal fun MemberPresence(id: String, color: Color, size: TextUnit, fallback: 
     Box(Modifier.fillMaxWidth().onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }) {
         val status = if (visible) rememberPresence(id) else null
         PresenceLabel(status?.label ?: fallback, status?.online == true, TextStyle(fontSize = size), color)
+    }
+}
+
+@Composable
+internal fun OnlineAvatarDot(modifier: Modifier = Modifier) {
+    Box(modifier.size(17.dp).background(MaterialTheme.colorScheme.surface, CircleShape),
+        contentAlignment = Alignment.Center) {
+        PresenceDot(Color(0xFF23BB7A), avatar = true)
+    }
+}
+
+@Composable
+private fun PresenceDot(accent: Color, avatar: Boolean = false) {
+    val pulse = rememberInfiniteTransition(label = "online")
+    val phase by pulse.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing)),
+        label = "online halo"
+    )
+    Canvas(Modifier.size(16.dp)) {
+        val radius = size.minDimension / 2
+        drawCircle(accent.copy(alpha = 0.32f * (1f - phase)), radius * (0.46f + 0.54f * phase))
+        drawCircle(accent, radius * if (avatar) 0.72f else 0.42f)
     }
 }

@@ -235,6 +235,13 @@ fun HighlightedText(text: String, query: String, style: androidx.compose.ui.text
 
 
 @Composable
+private fun SettingsGlyph(icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color) {
+    Box(Modifier.size(36.dp).background(color, MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
 fun SettingsListItem(
     icon: @Composable () -> Unit,
     title: String,
@@ -249,7 +256,7 @@ fun SettingsListItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            modifier = Modifier.size(36.dp),
             contentAlignment = Alignment.Center
         ) {
             icon()
@@ -278,6 +285,7 @@ fun SettingsListItem(
                 )
             }
         }
+        Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -332,20 +340,20 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
     if (showLogoutConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showLogoutConfirmDialog = false },
-            title = { Text("Log Out") },
-            text = { Text("Are you sure you want to log out from this account?") },
+            title = { Text("Выйти") },
+            text = { Text("Выйти из этого аккаунта?") },
             confirmButton = {
                 TextButton(onClick = {
                     showLogoutConfirmDialog = false
                     viewModel.logout(context)
                     navController.popBackStack()
                 }) {
-                    Text("Log Out", color = MaterialTheme.colorScheme.error)
+                    Text("Выйти", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutConfirmDialog = false }) {
-                    Text("Cancel")
+                    Text("Отмена")
                 }
             }
         )
@@ -360,7 +368,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.setSearchQuery(it) },
-                            placeholder = { Text("Search settings...") },
+                            placeholder = { Text("Поиск по настройкам") },
                             modifier = Modifier.fillMaxWidth().padding(end = 16.dp),
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -375,7 +383,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                             isSearchMode = false 
                             viewModel.setSearchQuery("")
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -384,21 +392,21 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 TopAppBar(
                     title = { 
                         Text(
-                            "KuoteX",
+                            "Настройки",
                             modifier = Modifier.alpha(1f - scrollBehavior.state.collapsedFraction)
                         ) 
                     },
                     navigationIcon = {
                         IconButton(onClick = { navController.popBackStack() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
                         }
                     },
                     actions = {
                         IconButton(onClick = { isSearchMode = true }) {
-                            Icon(Icons.Filled.Search, contentDescription = "Search")
+                            Icon(Icons.Filled.Search, contentDescription = "Поиск")
                         }
                         IconButton(onClick = { showLogoutConfirmDialog = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Ещё")
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface, scrolledContainerColor = MaterialTheme.colorScheme.surface),
@@ -455,7 +463,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 if (imageUrl == null) ProfileInitials(activeAccount.displayName, Modifier.size(100.dp).clip(CircleShape))
                 else AsyncImage(
                         model = imageUrl,
-                        contentDescription = "Avatar",
+                        contentDescription = "Аватар",
                         modifier = Modifier.size(100.dp).clip(CircleShape),
                         contentScale = ContentScale.Crop
                     )
@@ -465,17 +473,17 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                             .offset(x = (-4).dp, y = (-4).dp)
                             .size(32.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF3B82F6))
+                            .background(MaterialTheme.colorScheme.primary)
                             .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                             .clickable { navController.navigateSafe("settings/profile") },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Filled.PhotoCamera, contentDescription = "Change photo", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.PhotoCamera, contentDescription = "Изменить фото", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
-                    text = activeAccount.displayName.uppercase() + com.example.ui.vip.rememberVipPreferences()?.badge()?.let { " $it" }.orEmpty(),
+                    text = activeAccount.displayName + com.example.ui.vip.rememberVipPreferences()?.badge()?.let { " $it" }.orEmpty(),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -502,8 +510,8 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
-                shape = RoundedCornerShape(20.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = MaterialTheme.shapes.large
             ) {
                 Column {
                     accounts.forEachIndexed { index, account ->
@@ -524,7 +532,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                     if (accountImageUrl.isBlank()) ProfileInitials(account.displayName, Modifier.size(40.dp).clip(CircleShape))
                     else AsyncImage(
                                 model = accountImageUrl,
-                                contentDescription = "Avatar",
+                                contentDescription = "Аватар",
                                 modifier = Modifier.size(40.dp).clip(CircleShape),
                                 contentScale = ContentScale.Crop
                             )
@@ -541,9 +549,9 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
                             )
                             if (isCurrent) {
-                                Icon(Icons.Filled.Check, contentDescription = "Active", tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Filled.Check, contentDescription = "Текущий аккаунт", tint = MaterialTheme.colorScheme.primary)
                             } else {
-                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Switch", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Переключиться", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -559,7 +567,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                             modifier = Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha=0.5f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = "Add Account", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Filled.Add, contentDescription = "Добавить аккаунт", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
@@ -576,7 +584,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
             
             Spacer(modifier = Modifier.height(24.dp))
             
-            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(20.dp)) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = MaterialTheme.shapes.large) {
                 VipEntry(navController)
                 com.example.ui.stars.StarsEntry(navController)
             }
@@ -586,72 +594,72 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
-                shape = RoundedCornerShape(20.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = MaterialTheme.shapes.large
             ) {
                 Column {
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF3B82F6)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Person, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.Person, Color(0xFF2475D1)) },
                         title = "Аккаунт",
                         subtitle = "Номер, имя пользователя, «О себе»",
                         onClick = { navController.navigateSafe("settings/profile") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFF59E0B)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.ChatBubble, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.ChatBubble, Color(0xFFC26118)) },
                         title = "Настройки чатов",
                         subtitle = "Обои, ночной режим, анимации",
                         onClick = { navController.navigateSafe("settings/themes") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF10B981)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.VpnKey, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.VpnKey, Color(0xFF118467)) },
                         title = "Конфиденциальность",
                         subtitle = "Время захода, устройства, ключи доступа",
                         onClick = { navController.navigateSafe("settings/security") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFEF4444)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Notifications, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.Notifications, Color(0xFFD64654)) },
                         title = "Уведомления",
                         subtitle = "Звуки, звонки, счётчик сообщений",
                         onClick = { navController.navigateSafe("settings/general") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF3B82F6)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.DataUsage, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.DataUsage, Color(0xFF3874C7)) },
                         title = "Данные и память",
                         subtitle = "Настройки загрузки медиафайлов",
                         onClick = { navController.navigateSafe("settings/storage") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF2196F3)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Folder, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.Folder, Color(0xFF167EB7)) },
                         title = "Папки с чатами",
                         subtitle = "Сортировка чатов по папкам",
                         onClick = { navController.navigateSafe(com.example.ui.navigation.AppDestinations.SETTINGS_FOLDERS) }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF9C68FC)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.SentimentSatisfied, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.SentimentSatisfied, Color(0xFF8255CF)) },
                         title = "Стикеры и эмодзи",
                         subtitle = "Наборы стикеров, GIF, быстрая реакция",
                         onClick = { navController.navigateSafe(com.example.ui.navigation.AppDestinations.SETTINGS_STICKERS_EMOJI) }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF00BCD4)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Devices, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.Devices, Color(0xFF00848E)) },
                         title = "Устройства",
                         subtitle = "Управление активными сеансами",
                         onClick = { navController.navigateSafe("settings/devices") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFFFF9800)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.BatterySaver, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.BatterySaver, Color(0xFFBE6215)) },
                         title = "Энергосбережение",
                         subtitle = "Экономия энергии при низком заряде",
                         onClick = { navController.navigateSafe("settings/battery") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF9C27B0)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.Language, null, tint = Color.White, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.Language, Color(0xFF9744B7)) },
                         title = "Язык",
                         subtitle = "Русский",
                         onClick = { navController.navigateSafe("settings/language") }
                     )
                     SettingsListItem(
-                        icon = { Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF00E5FF)), contentAlignment = Alignment.Center) { Icon(Icons.Filled.CloudSync, null, tint = Color.Black, modifier = Modifier.size(20.dp)) } },
+                        icon = { SettingsGlyph(Icons.Filled.CloudSync, Color(0xFF2475AB)) },
                         title = "Remote Config",
                         subtitle = "Динамические флаги возможностей и параметры",
                         onClick = { navController.navigateSafe("settings/remote_config") }

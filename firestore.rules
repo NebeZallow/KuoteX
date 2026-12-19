@@ -20,6 +20,113 @@ service cloud.firestore {
       return request.resource.data;
     }
 
+    // --- Story access helpers ---
+    // Channel administration data is kept in the channel/chat document.  Older
+    // channel records may not contain these fields, therefore missing fields
+    // deliberately deny publishing instead of granting a broad fallback.
+    function canManageChannelStories(channelId) {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/channels/$(channelId)) &&
+          (
+            get(/databases/$(database)/documents/channels/$(channelId)).data.get('ownerId', '') == request.auth.uid ||
+            get(/databases/$(database)/documents/channels/$(channelId)).data.get('creatorId', '') == request.auth.uid ||
+            (get(/databases/$(database)/documents/channels/$(channelId)).data.get('adminIds', []) is list &&
+              request.auth.uid in get(/databases/$(database)/documents/channels/$(channelId)).data.get('adminIds', []))
+          )) ||
+        (exists(/databases/$(database)/documents/chats/$(channelId)) &&
+          (
+            get(/databases/$(database)/documents/chats/$(channelId)).data.get('ownerId', '') == request.auth.uid ||
+            get(/databases/$(database)/documents/chats/$(channelId)).data.get('creatorId', '') == request.auth.uid ||
+            (get(/databases/$(database)/documents/chats/$(channelId)).data.get('adminIds', []) is list &&
+              request.auth.uid in get(/databases/$(database)/documents/chats/$(channelId)).data.get('adminIds', []))
+          )) ||
+        // Profile photo ownership is the durable server-side ownership record
+        // used by KuoteX for channels whose chat document predates adminIds.
+        (exists(/databases/$(database)/documents/chat_photos/$(channelId)) &&
+          (
+            get(/databases/$(database)/documents/chat_photos/$(channelId)).data.get('ownerId', '') == request.auth.uid ||
+            (get(/databases/$(database)/documents/chat_photos/$(channelId)).data.get('editors', []) is list &&
+              request.auth.uid in get(/databases/$(database)/documents/chat_photos/$(channelId)).data.get('editors', []))
+          ))
+      );
+    }
+
+    function isValidStoryDocument(data) {
+      return data.keys().hasAll([
+               'id', 'owner', 'publisherId', 'ownerType', 'ownerName', 'ownerAvatar',
+               'mediaUrl', 'mediaType', 'caption', 'privacy', 'audienceUserIds',
+               'stickers', 'musicUrl', 'oneView', 'durationHours', 'expiresAt',
+               'archiveAt', 'createdAt', 'editedAt', 'allowScreenshots',
+               'reactionsCount', 'reactionEmoji', 'viewersCount'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'owner', 'publisherId', 'ownerType', 'ownerName', 'ownerAvatar',
+               'mediaUrl', 'mediaType', 'caption', 'privacy', 'audienceUserIds',
+               'stickers', 'musicUrl', 'oneView', 'durationHours', 'expiresAt',
+               'archiveAt', 'createdAt', 'editedAt', 'allowScreenshots',
+               'reactionsCount', 'reactionEmoji', 'viewersCount'
+             ]) &&
+             isValidId(data.id) && isValidId(data.owner) && isValidId(data.publisherId) &&
+             data.ownerType in ['profile', 'channel'] &&
+             isBoundedString(data.ownerName, 1, 100) &&
+             isBoundedString(data.ownerAvatar, 0, 2000) &&
+             isBoundedString(data.mediaUrl, 0, 2000) &&
+             (data.mediaUrl == '' || data.mediaUrl.matches('^https://.+')) &&
+             data.mediaType in ['text', 'photo', 'video'] &&
+             isBoundedString(data.caption, 0, 2048) &&
+             data.privacy in ['everyone', 'contacts', 'close_friends', 'selected'] &&
+             data.audienceUserIds is list && data.audienceUserIds.size() <= 500 &&
+             data.stickers is list && data.stickers.size() <= 16 &&
+             data.musicUrl is string && data.musicUrl.size() <= 2000 &&
+             (data.musicUrl == '' || data.musicUrl.matches('^https://.+')) &&
+             data.oneView is bool && data.durationHours in [6, 12, 24, 48] &&
+             data.expiresAt is timestamp && data.archiveAt is timestamp &&
+             data.createdAt is timestamp && data.editedAt is timestamp &&
+             data.createdAt <= request.time && data.editedAt <= request.time &&
+             data.allowScreenshots is bool &&
+             data.reactionsCount is int && data.reactionsCount >= 0 && data.reactionsCount <= 100000000 &&
+             data.reactionEmoji is string && data.reactionEmoji.size() <= 32 &&
+             data.viewersCount is int && data.viewersCount >= 0 && data.viewersCount <= 100000000;
+    }
+
+    function storyManager(data) {
+      return isSignedIn() &&
+        ((data.ownerType == 'profile' && data.owner == request.auth.uid) ||
+         (data.ownerType == 'channel' && canManageChannelStories(data.owner)));
+    }
+
+    function storyVisible(data) {
+      return isSignedIn() && (
+        storyManager(data) ||
+        (data.expiresAt > request.time &&
+          (data.privacy == 'everyone' ||
+           (data.privacy in ['contacts', 'close_friends', 'selected'] &&
+             request.auth.uid in data.audienceUserIds)))
+      );
+    }
+
+    function storyViewCounterUpdate(storyId, before, after) {
+      let viewerPath = /databases/$(database)/documents/stories/$(storyId)/viewers/$(request.auth.uid);
+      return storyVisible(before) &&
+        after.diff(before).affectedKeys().hasOnly(['viewersCount']) &&
+        after.viewersCount == before.viewersCount + 1 &&
+        existsAfter(viewerPath) && getAfter(viewerPath).data.uid == request.auth.uid;
+    }
+
+    function storyReactionCounterUpdate(storyId, before, after) {
+      let reactionPath = /databases/$(database)/documents/stories/$(storyId)/reactions/$(request.auth.uid);
+      return storyVisible(before) &&
+        after.diff(before).affectedKeys().hasOnly(['reactionsCount', 'reactionEmoji', 'editedAt']) &&
+        ((existsAfter(reactionPath) &&
+          getAfter(reactionPath).data.uid == request.auth.uid &&
+          ((after.reactionsCount == before.reactionsCount + 1 &&
+             after.reactionEmoji == getAfter(reactionPath).data.emoji) ||
+           (after.reactionsCount == before.reactionsCount &&
+             after.reactionEmoji == getAfter(reactionPath).data.emoji))) ||
+         (!existsAfter(reactionPath) &&
+          after.reactionsCount == before.reactionsCount - 1 && after.reactionEmoji == ''));
+    }
+
     function existing() {
       return resource.data;
     }
@@ -1298,10 +1405,97 @@ service cloud.firestore {
       }
     }
 
-    // 11. Global Feature Releases (/app_releases/{releaseId}) - client read-only
+    // 11. Telegram-style profile and channel stories.
+    match /stories/{storyId} {
+      allow get, list: if isValidId(storyId) && storyVisible(existing());
+
+      allow create: if isSignedIn() && isValidId(storyId) &&
+        isValidStoryDocument(incoming()) && incoming().id == storyId &&
+        incoming().publisherId == request.auth.uid &&
+        incoming().expiresAt > request.time &&
+        incoming().archiveAt == incoming().expiresAt &&
+        // Allow a small client/server clock skew while keeping the duration bound.
+        incoming().expiresAt.toMillis() <= request.time.toMillis() + 48 * 60 * 60 * 1000 + 10 * 60 * 1000 &&
+        ((incoming().ownerType == 'profile' && incoming().owner == request.auth.uid) ||
+         (incoming().ownerType == 'channel' && vipMember(request.auth.uid) &&
+          canManageChannelStories(incoming().owner)));
+
+      // The owner/admin can edit captions and audience settings.  Expiry can
+      // only move to the current time, which is the archive operation.
+      allow update: if isValidId(storyId) && isValidStoryDocument(incoming()) &&
+        (
+          (storyManager(existing()) &&
+            incoming().id == existing().id &&
+            incoming().owner == existing().owner && incoming().ownerType == existing().ownerType &&
+            incoming().publisherId == existing().publisherId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'ownerAvatar', 'mediaUrl', 'mediaType', 'caption', 'privacy',
+              'audienceUserIds', 'stickers', 'musicUrl', 'oneView', 'expiresAt',
+              'archiveAt', 'editedAt', 'allowScreenshots'
+            ]) && incoming().editedAt == request.time &&
+            ((incoming().expiresAt == existing().expiresAt && incoming().archiveAt == existing().archiveAt) ||
+             (incoming().expiresAt <= request.time && incoming().archiveAt == incoming().expiresAt))) ||
+          storyViewCounterUpdate(storyId, existing(), incoming()) ||
+          storyReactionCounterUpdate(storyId, existing(), incoming())
+        );
+
+      allow delete: if isValidId(storyId) && storyManager(existing());
+
+      match /viewers/{viewerId} {
+        function parentStory() {
+          return get(/databases/$(database)/documents/stories/$(storyId)).data;
+        }
+
+        allow get, list: if isSignedIn() && isValidId(storyId) &&
+          (storyManager(parentStory()) || viewerId == request.auth.uid);
+
+        allow create: if isSignedIn() && isValidId(storyId) && isValidId(viewerId) &&
+          viewerId == request.auth.uid && storyVisible(parentStory()) &&
+          incoming().keys().hasOnly(['uid', 'name', 'viewAt', 'reaction']) &&
+          incoming().uid == request.auth.uid && isBoundedString(incoming().name, 0, 100) &&
+          incoming().viewAt == request.time && isBoundedString(incoming().reaction, 0, 32);
+
+        allow update: if isSignedIn() && isValidId(storyId) && isValidId(viewerId) &&
+          viewerId == request.auth.uid && storyVisible(parentStory()) &&
+          incoming().keys().hasOnly(['uid', 'name', 'viewAt', 'reaction']) &&
+          incoming().uid == existing().uid && incoming().uid == request.auth.uid &&
+          isBoundedString(incoming().name, 0, 100) && incoming().viewAt == existing().viewAt &&
+          isBoundedString(incoming().reaction, 0, 32);
+
+        allow delete: if false;
+      }
+
+      match /reactions/{reactorId} {
+        function parentStory() {
+          return get(/databases/$(database)/documents/stories/$(storyId)).data;
+        }
+
+        allow get, list: if isSignedIn() && isValidId(storyId) &&
+          (storyManager(parentStory()) || reactorId == request.auth.uid);
+
+        allow create: if isSignedIn() && isValidId(storyId) && isValidId(reactorId) &&
+          reactorId == request.auth.uid && storyVisible(parentStory()) &&
+          incoming().keys().hasOnly(['uid', 'emoji', 'updatedAt']) &&
+          incoming().uid == request.auth.uid && isBoundedString(incoming().emoji, 1, 32) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn() && isValidId(storyId) && isValidId(reactorId) &&
+          reactorId == request.auth.uid && storyVisible(parentStory()) &&
+          incoming().keys().hasOnly(['uid', 'emoji', 'updatedAt']) &&
+          incoming().uid == existing().uid && incoming().uid == request.auth.uid &&
+          isBoundedString(incoming().emoji, 1, 32) && incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(reactorId) &&
+          reactorId == request.auth.uid && existing().uid == request.auth.uid;
+      }
+    }
+
+    // 12. Global Feature Releases (/app_releases/{releaseId}) - client read-only
     match /app_releases/{releaseId} {
       allow get: if isSignedIn() && isValidId(releaseId);
       allow list, create, update, delete: if false;
     }
+
   }
 }

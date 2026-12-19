@@ -201,11 +201,11 @@ private fun UserProfileField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-            Text(value, style = MaterialTheme.typography.bodyLarge, color = Color.White)
-            Text(label, style = MaterialTheme.typography.bodySmall, color = Color(0xFFA6AEC1))
+            Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (onQrClick != null) IconButton(onClick = onQrClick) {
-            Icon(Icons.Filled.QrCode, "QR-код профиля", tint = Color.White)
+            Icon(Icons.Filled.QrCode, "QR-код профиля", tint = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -393,11 +393,11 @@ fun ProfileScreen(
     }
 
     Scaffold(
-        containerColor = Color(0xFF181A24),
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (selectedTab == 0 && returnToSecretChat == null) Surface(
-                color = Color(0xFF181A24).copy(alpha = 0.9f),
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.9f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -417,7 +417,7 @@ fun ProfileScreen(
                             .height(52.dp)
                             .testTag("profile_send_gift_cta"),
                         shape = RoundedCornerShape(26.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC084FC))
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         Text(text = "🎁", fontSize = 18.sp)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -425,7 +425,7 @@ fun ProfileScreen(
                             text = "Отправить подарок ${displayName.split(" ").firstOrNull() ?: ""}".trim(),
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -440,9 +440,9 @@ fun ProfileScreen(
         ) {
             SpringProfileHeader(
                 state = headerState,
-                backgroundColor = Color(0xFF181A24),
-                collapsedTopBarColor = Color(0xFF1D202D).copy(alpha = 0.96f),
-                heroBottomGradientColor = Color(0xFF181A24),
+                backgroundColor = MaterialTheme.colorScheme.background,
+                collapsedTopBarColor = Color(0xFF102639).copy(alpha = 0.96f),
+                heroBottomGradientColor = Color(0xFF102639),
                 avatarCount = actualAvatarCount,
                 currentAvatarIndex = currentAvatarIndex,
                 avatarContent = { _, _ ->
@@ -485,7 +485,7 @@ fun ProfileScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = Color(0xFF673AB7).copy(alpha = 0.95f),
+                            color = Color(0xFF166FB2),
                             shadowElevation = 8.dp,
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
                         ) {
@@ -549,11 +549,11 @@ fun ProfileScreen(
                             expanded = showOptionsMenu,
                             onDismissRequest = { showOptionsMenu = false },
                             shape = RoundedCornerShape(20.dp),
-                            containerColor = Color(0xFF232635),
+                            containerColor = MaterialTheme.colorScheme.surface,
                         ) {
                             if (isMe) DropdownMenuItem(
-                                text = { Text("Выбрать фото", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = Color.LightGray) },
+                                text = { Text("Выбрать фото", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = { Icon(Icons.Filled.AddAPhoto, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 onClick = {
                                     showOptionsMenu = false
                                     photoPickerLauncher.launch(
@@ -565,32 +565,32 @@ fun ProfileScreen(
                             )
                             if (canManageContact) {
                                 if (username != null) DropdownMenuItem(
-                                    text = { Text("Поделиться контактом", color = Color.White) },
-                                    leadingIcon = { Icon(Icons.Filled.Share, null, tint = Color.LightGray) },
+                                    text = { Text("Поделиться контактом", color = MaterialTheme.colorScheme.onSurface) },
+                                    leadingIcon = { Icon(Icons.Filled.Share, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = {
                                         showOptionsMenu = false
                                         shareContact()
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(if (chat.isBlocked) "Разблокировать" else "Заблокировать", color = Color.White) },
-                                    leadingIcon = { Icon(Icons.Filled.Block, null, tint = Color.LightGray) },
+                                    text = { Text(if (chat.isBlocked) "Разблокировать" else "Заблокировать", color = MaterialTheme.colorScheme.onSurface) },
+                                    leadingIcon = { Icon(Icons.Filled.Block, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = {
                                         showOptionsMenu = false
                                         dialog = ProfileDialog.Block
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(if (savedContact == null) "Добавить контакт" else "Изменить контакт", color = Color.White) },
-                                    leadingIcon = { Icon(if (savedContact == null) Icons.Filled.PersonAdd else Icons.Filled.Edit, null, tint = Color.LightGray) },
+                                    text = { Text(if (savedContact == null) "Добавить контакт" else "Изменить контакт", color = MaterialTheme.colorScheme.onSurface) },
+                                    leadingIcon = { Icon(if (savedContact == null) Icons.Filled.PersonAdd else Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = {
                                         showOptionsMenu = false
                                         dialog = ProfileDialog.Contact
                                     },
                                 )
                                 if (savedContact != null) DropdownMenuItem(
-                                    text = { Text("Удалить контакт", color = Color.White) },
-                                    leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = Color.LightGray) },
+                                    text = { Text("Удалить контакт", color = MaterialTheme.colorScheme.onSurface) },
+                                    leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     onClick = {
                                         showOptionsMenu = false
                                         dialog = ProfileDialog.Remove
@@ -598,25 +598,25 @@ fun ProfileScreen(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Отправить подарок", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Filled.ShoppingBag, null, tint = Color.LightGray) },
+                                text = { Text("Отправить подарок", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = { Icon(Icons.Filled.ShoppingBag, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 onClick = {
                                     showOptionsMenu = false
                                     navController.navigateSafe(AppDestinations.giftsMarketplace(userId, publicName))
                                 },
                             )
                             if (canManageContact && !chat.isBlocked && returnToSecretChat == null) DropdownMenuItem(
-                                text = { Text("Начать секретный чат", color = Color.White) },
+                                text = { Text("Начать секретный чат", color = MaterialTheme.colorScheme.onSurface) },
                                 modifier = Modifier.testTag("profile_secret_chat"),
-                                leadingIcon = { Icon(Icons.Filled.Lock, null, tint = Color.LightGray) },
+                                leadingIcon = { Icon(Icons.Filled.Lock, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 onClick = {
                                     showOptionsMenu = false
                                     dialog = ProfileDialog.Secret
                                 },
                             )
                             if (canManageContact) DropdownMenuItem(
-                                text = { Text("Пожаловаться", color = Color(0xFFF87171)) },
-                                leadingIcon = { Icon(Icons.Filled.ReportProblem, null, tint = Color(0xFFF87171)) },
+                                text = { Text("Пожаловаться", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Filled.ReportProblem, null, tint = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     showOptionsMenu = false
                                     dialog = ProfileDialog.Report
@@ -632,7 +632,7 @@ fun ProfileScreen(
                     ) {
                         LiquidGlassNameBubble(
                             name = displayName,
-                            accentColor = if (returnToSecretChat == null) Color(0xFFC084FC) else Color(0xFF80D878),
+                            accentColor = if (returnToSecretChat == null) MaterialTheme.colorScheme.primary else Color(0xFF80D878),
                             isCompact = isCompactTopBar,
                             testTag = "profile_name_bubble",
                             trailingContent = pinnedCollectible?.let { col ->
@@ -648,16 +648,18 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(if (isCompactTopBar) 2.dp else 4.dp))
 
                         if (returnToSecretChat != null) {
+                        val secretColor = if (expandFraction > 0.5f || isCompactTopBar) Color(0xFF80D878) else MaterialTheme.colorScheme.tertiary
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Lock, null, Modifier.size(15.dp), tint = Color(0xFF80D878))
-                                Text(" Секретный чат", color = Color(0xFF80D878), fontSize = 14.sp)
+                                Icon(Icons.Filled.Lock, null, Modifier.size(15.dp), tint = secretColor)
+                                Text(" Секретный чат", color = secretColor, fontSize = 14.sp)
                             }
                         } else UserRatingLevelStatusRow(
                             level = profileRatingState.level,
                                 statusText = if (chat.isBot) "бот" else presence?.label.orEmpty(),
                                 isOnline = presence?.online == true,
                             isSolidShield = isMe,
-                            statusColor = Color.White.copy(alpha = 0.78f),
+                            statusColor = if (expandFraction > 0.5f || isCompactTopBar) Color.White
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                             onClick = { showRatingSheet = true },
                             testTag = "profile_rating_badge"
                         )
@@ -797,7 +799,7 @@ fun ProfileScreen(
                         Surface(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                             shape = RoundedCornerShape(18.dp),
-                            color = Color(0xFF202331),
+                            color = MaterialTheme.colorScheme.surface,
                         ) {
                             Column(Modifier.padding(vertical = 4.dp)) {
                                 profile?.bio?.takeIf { it.isNotBlank() }?.let {
@@ -831,7 +833,7 @@ fun ProfileScreen(
                             onClick = { dialog = ProfileDialog.Contact },
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
                                 .testTag("profile_add_contact"),
-                            color = Color(0xFF202331),
+                            color = MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(18.dp),
                         ) {
                             Row(
@@ -839,8 +841,8 @@ fun ProfileScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                             ) {
-                                Icon(Icons.Filled.PersonAdd, null, tint = Color(0xFFA5ACC0))
-                                Text("Добавить в контакты", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                                Icon(Icons.Filled.PersonAdd, null, tint = MaterialTheme.colorScheme.primary)
+                                Text("Добавить в контакты", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyLarge)
                             }
                         }
                     }
@@ -850,12 +852,12 @@ fun ProfileScreen(
                 ScrollableTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = Color.Transparent,
-                    contentColor = Color.White,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     edgePadding = 12.dp,
                     indicator = { tabPositions ->
                         TabRowDefaults.SecondaryIndicator(
                             modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                            color = Color(0xFFC084FC),
+                            color = MaterialTheme.colorScheme.primary,
                             height = 3.dp
                         )
                     }
@@ -866,12 +868,12 @@ fun ProfileScreen(
                         text = {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (selectedTab == 0) Color(0xFF4C1D95).copy(alpha = 0.5f) else Color.Transparent
+                                color = if (selectedTab == 0) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
                             ) {
                                 Text(
                                     text = "Подарки 💕🧸🎁",
                                     fontWeight = FontWeight.Bold,
-                                    color = if (selectedTab == 0) Color(0xFFE9D5FF) else Color.Gray,
+                                    color = if (selectedTab == 0) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -880,12 +882,12 @@ fun ProfileScreen(
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Публикации", color = if (selectedTab == 1) Color.White else Color.Gray) }
+                        text = { Text("Публикации", color = if (selectedTab == 1) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant) }
                     )
                     Tab(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        text = { Text("Ссылки", color = if (selectedTab == 2) Color.White else Color.Gray) }
+                        text = { Text("Ссылки", color = if (selectedTab == 2) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant) }
                     )
                 }
             }
@@ -894,7 +896,7 @@ fun ProfileScreen(
                 if (selectedTab == 0 && userGifts.isEmpty()) {
                     item {
                         Text("Подарков пока нет", Modifier.fillMaxWidth().padding(32.dp),
-                            color = Color.Gray, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 } else if (selectedTab == 0) {
                 item {
@@ -924,14 +926,14 @@ fun ProfileScreen(
                             val isSelected = selectedGiftFilter == filterLabel
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (isSelected) Color.White.copy(alpha = 0.16f) else Color(0xFF181524),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable { selectedGiftFilter = filterLabel }
                             ) {
                                 Text(
                                     text = filterLabel,
-                                    color = if (isSelected) Color.White else Color.Gray,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
