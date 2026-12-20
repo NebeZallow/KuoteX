@@ -154,6 +154,7 @@ class FirestoreChatRepositoryTest {
         assertTrue(chat.isGroup)
         assertEquals("Рабочая группа", chat.title)
         assertEquals(0L, chat.lastMessageTimestamp)
+        assertTrue(firestoreChatRepository.observeUserChatsRealtime("stranger").first().isEmpty())
     }
 
     @Test

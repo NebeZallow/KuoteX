@@ -101,4 +101,29 @@ class DraftPersistenceTest {
         val allDrafts = repository.allDrafts.first()
         assertEquals(0, allDrafts.size)
     }
+
+    @Test
+    fun legacyDraftBelongsOnlyToFirstAccount() = runBlocking {
+        val a = draftPrefix("alice") + "room"
+        val b = draftPrefix("bob") + "room"
+        repository.updateDraft("room", "old")
+        repository.ownLegacyDrafts("alice")
+        repository.ownLegacyDrafts("bob")
+        assertNull(repository.getDraft("room"))
+        assertNull(repository.getDraft(b))
+        repository.updateDraft(b, "new")
+        assertEquals("old", repository.getDraft(a)?.text)
+        repository.updateDraft(a, null)
+        assertEquals("new", repository.getDraft(b)?.text)
+    }
+
+    @Test
+    fun membershipsRequireReadPermissionForThisAccount() = runBlocking {
+        val member = com.example.ui.GroupMember("room", "alice", "Alice")
+        repository.insertGroupMember(member)
+        assertEquals(listOf("room"), repository.memberships("alice").first())
+        assertEquals(emptyList<String>(), repository.memberships("bob").first())
+        repository.insertGroupMember(member.copy(canReadMessages = false))
+        assertEquals(emptyList<String>(), repository.memberships("alice").first())
+    }
 }

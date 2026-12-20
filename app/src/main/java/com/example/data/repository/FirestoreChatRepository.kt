@@ -564,10 +564,11 @@ class FirestoreChatRepositoryImpl(
             send(emptyList())
             return@channelFlow
         }
+        val remoteIds = kotlinx.coroutines.flow.MutableStateFlow<Set<String>?>(null)
         launch {
-            getLocalChats().collect { chats ->
-                send(chats.filter { !it.id.startsWith("direct_") || resolveOtherUserId(it.id, userId) != null })
-            }
+            combine(getLocalChats(), chatDao.memberships(userId), remoteIds) { chats, localIds, cloudIds ->
+                chatsForAccount(chats, userId, localIds.toSet(), cloudIds)
+            }.collect { send(it) }
         }
 
         val db = getFirestore() ?: return@channelFlow
@@ -580,7 +581,10 @@ class FirestoreChatRepositoryImpl(
                 .snapshots()
                 .collect { snapshot ->
                     for (change in snapshot.documentChanges) {
-                        if (change.type == DocumentChange.Type.REMOVED) continue
+                        if (change.type == DocumentChange.Type.REMOVED) {
+                            chatDao.forgetMembership(userId, change.document.id)
+                            continue
+                        }
                         cacheChat(
                             chatId = change.document.id,
                             fields = change.document.data,
@@ -588,6 +592,7 @@ class FirestoreChatRepositoryImpl(
                             notifyOnNewMessage = !isInitialSnapshot && !change.document.metadata.hasPendingWrites()
                         )
                     }
+                    remoteIds.value = snapshot.documents.mapTo(hashSetOf()) { it.id }
                     isInitialSnapshot = false
                 }
         } catch (e: CancellationException) {
@@ -612,6 +617,12 @@ class FirestoreChatRepositoryImpl(
                 lastMessageSenderName = if (latest?.senderId == userId) "Вы" else null)
         } else remote
         if (chat != existing) chatDao.insertChat(chat)
+        // firestoreChat has verified this UID against the participants list.
+        // Preserve any existing role and permissions stored locally.
+        if (chat.isGroup || chat.isChannel) {
+            val names = fields["participantNames"] as? Map<*, *>
+            chatDao.rememberMembership(com.example.ui.GroupMember(chatId, userId, names?.get(userId) as? String ?: ""))
+        }
 
         if (notifyOnNewMessage && !chat.isMuted) {
             val senderId = fields["lastSenderId"] as? String
@@ -1013,3 +1024,15 @@ private fun Message.encryptedForCache(): Message = copy(
     mediaPath = mediaPath?.let { CryptoManager.encrypt(it) },
     documentData = documentData?.let { CryptoManager.encrypt(it) }
 )
+
+
+internal fun chatsForAccount(
+    rows: List<Chat>, uid: String, memberships: Set<String>, cloud: Set<String>? = null
+): List<Chat> = rows.filter { chat ->
+    when {
+        chat.id.startsWith("direct_") -> FirestoreChatRepositoryImpl.resolveOtherUserId(chat.id, uid) != null
+        chat.id.startsWith("group_") -> chat.id in (cloud ?: memberships)
+        chat.isGroup || chat.isChannel -> chat.id in memberships || cloud?.contains(chat.id) == true
+        else -> true
+    }
+}

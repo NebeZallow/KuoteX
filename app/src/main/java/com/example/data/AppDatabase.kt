@@ -95,6 +95,16 @@ interface UserDao {
 
 @Dao
 interface ChatDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun rememberMembership(member: GroupMember)
+
+    @Query("DELETE FROM group_members WHERE userId = :uid AND chatId = :chatId")
+    suspend fun forgetMembership(uid: String, chatId: String)
+
+
+    @Query("SELECT chatId FROM group_members WHERE userId = :uid AND canReadMessages = 1")
+    fun memberships(uid: String): Flow<List<String>>
+
     @Query("SELECT * FROM chats ORDER BY lastMessageTimestamp DESC")
     fun getAllChats(): Flow<List<Chat>>
 
@@ -158,6 +168,10 @@ interface ChatDao {
 
 @Dao
 interface MessageDao {
+    @Query("SELECT * FROM messages WHERE chatId = 'saved_messages' AND senderId = :uid ORDER BY timestamp DESC LIMIT 1")
+    fun latestSavedMessage(uid: String): Flow<Message?>
+
+
     @Query("SELECT * FROM messages WHERE chatId = :chatId AND senderId != 'system_sync' ORDER BY timestamp ASC")
     fun getMessagesForChat(chatId: String): Flow<List<Message>>
 
@@ -334,6 +348,10 @@ interface UserPrivacyRuleDao {
 
 @Dao
 interface DraftDao {
+    // An upgrade must not reassign a prior account's drafts on the next login.
+    @Query("UPDATE OR IGNORE drafts SET chatId = :prefix || chatId WHERE chatId NOT LIKE 'account:%'")
+    suspend fun ownLegacyDrafts(prefix: String)
+
     @Query("SELECT * FROM drafts WHERE chatId = :chatId")
     suspend fun getDraft(chatId: String): Draft?
 
@@ -531,6 +549,8 @@ class MessengerRepository(
     val allAccounts: Flow<List<UserAccount>> = userDao.getAllAccounts().map { list -> list.map { it.copy(sessionToken = it.sessionToken?.let { token -> CryptoManager.decrypt(token) }) } }
     val allChats: Flow<List<Chat>> = chatDao.getAllChats()
     val allDrafts: Flow<List<Draft>> = draftDao.getAllDrafts()
+    suspend fun ownLegacyDrafts(uid: String) = draftDao.ownLegacyDrafts(draftPrefix(uid))
+    fun memberships(uid: String) = chatDao.memberships(uid)
     val allContacts: Flow<List<Contact>> = contactDao.getAllContacts().map { list ->
         list.map { it.copy(name = CryptoManager.decrypt(it.name),
             phoneNumber = it.phoneNumber?.let(CryptoManager::decrypt), note = CryptoManager.decrypt(it.note)) }
@@ -667,6 +687,9 @@ class MessengerRepository(
             documentData = message.documentData?.let { CryptoManager.decrypt(it) }
         )
     }
+
+    fun latestSavedMessage(uid: String): Flow<Message?> =
+        messageDao.latestSavedMessage(uid).map { it?.let(::decryptMessageFromCache) }
 
     fun getMessages(chatId: String): Flow<List<Message>> =
         messageDao.getMessagesForChat(chatId).map { list -> list.map(::decryptMessageFromCache) }
@@ -958,3 +981,6 @@ internal fun contactsForAccount(contacts: List<Contact>, owner: String?): List<C
         }
     }
 }
+
+
+internal fun draftPrefix(uid: String) = "account:${uid.length}:$uid:"

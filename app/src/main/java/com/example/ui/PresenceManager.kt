@@ -44,7 +44,7 @@ object PresenceManager : DefaultLifecycleObserver {
         stopPublishing()
     }
 
-    private fun reconcile() {
+    internal fun reconcile() {
         val uid = getFirebaseAuthOrNull()?.currentUser?.takeUnless { it.isAnonymous }?.uid
         if (!foreground || uid == current?.uid) return
         stopPublishing()

@@ -432,6 +432,10 @@ fun LoginScreen(
         }
     }
 
+    BackHandler(enabled = forceManualLogin && !isLoading && viewModel != null) {
+        viewModel?.clearAddingAccount()
+    }
+
     LaunchedEffect(forceManualLogin) {
         if (viewModel == null && !forceManualLogin) {
             isAutoChecking = true
@@ -710,20 +714,22 @@ fun LoginScreen(
                         accounts = accounts,
                         copy = copy,
                         onAccountClick = { selected ->
-                            if (forceManualLogin && FirebaseAuthManager.currentUser.value?.uid == selected.id) {
-                                viewModel?.clearAddingAccount()
-                                onLoginSuccess(selected.id)
-                            } else if (selected.phoneNumber.isNotBlank()) {
-                                authMethod = AuthInputMethod.PHONE
-                                val (detected, digits) = normalizePhoneInput(selected.phoneNumber, selectedCountry)
-                                selectedCountry = detected
-                                phoneDigits = digits
-                                verificationId = null
-                                smsCode = ""
+                            fun manualLogin() {
+                                if (selected.phoneNumber.isNotBlank()) {
+                                    authMethod = AuthInputMethod.PHONE
+                                    val (detected, digits) = normalizePhoneInput(selected.phoneNumber, selectedCountry)
+                                    selectedCountry = detected
+                                    phoneDigits = digits
+                                    verificationId = null
+                                    smsCode = ""
+                                } else {
+                                    authMethod = AuthInputMethod.EMAIL
+                                }
                                 statusMessage = null
-                            } else if (selected.username.isNotBlank()) {
-                                authMethod = AuthInputMethod.EMAIL
-                                statusMessage = null
+                            }
+                            if (!isLoading) {
+                                if (viewModel != null) viewModel.switchAccount(selected.id, ::manualLogin)
+                                else manualLogin()
                             }
                         },
                         modifier = Modifier.widthIn(max = 440.dp)

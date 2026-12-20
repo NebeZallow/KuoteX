@@ -342,7 +342,7 @@ fun ChatScreen(
 
     // Load persisted draft from Room database on entering chat
     androidx.compose.runtime.LaunchedEffect(chatId) {
-        val savedDraft = viewModel.getDraft(chatId)
+        val savedDraft = viewModel.getDraft(chatId, chatOwner)
         if (!savedDraft.isNullOrBlank() && inputText.isEmpty()) {
             inputText = savedDraft
         }
@@ -374,9 +374,9 @@ fun ChatScreen(
             if (typingSent) viewModel.setTyping(chatId, false)
             // Persist unsent draft locally in Room when navigating away
             if (currentInputText.isNotBlank()) {
-                viewModel.saveDraft(chatId, currentInputText)
+                viewModel.saveDraft(chatId, currentInputText, chatOwner)
             } else if (draftReady) {
-                viewModel.clearDraft(chatId)
+                viewModel.clearDraft(chatId, chatOwner)
             }
         }
     }
@@ -386,9 +386,9 @@ fun ChatScreen(
         if (!draftReady) return@LaunchedEffect
         if (inputText.isNotBlank()) {
             kotlinx.coroutines.delay(350L)
-            viewModel.saveDraft(chatId, inputText)
+            viewModel.saveDraft(chatId, inputText, chatOwner)
         } else {
-            viewModel.clearDraft(chatId)
+            viewModel.clearDraft(chatId, chatOwner)
         }
     }
 

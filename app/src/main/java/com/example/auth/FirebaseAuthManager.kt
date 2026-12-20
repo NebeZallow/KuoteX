@@ -613,7 +613,7 @@ object FirebaseAuthManager {
         return info
     }
 
-    private fun mapFirebaseUser(user: FirebaseUser): FirebaseUserInfo {
+    internal fun mapFirebaseUser(user: FirebaseUser): FirebaseUserInfo {
         return FirebaseUserInfo(
             uid = user.uid,
             email = user.email,
@@ -675,7 +675,12 @@ object FirebaseAuthManager {
      */
     fun signOut() {
         try {
-            getAuth()?.signOut()
+            val auth = getAuth()
+            auth?.currentUser?.takeUnless { it.isAnonymous }?.let { user ->
+                runCatching { SavedFirebaseAccounts().forget(user.uid) }
+                    .onFailure { Log.w(TAG, "Could not clear inactive account") }
+            }
+            auth?.signOut()
         } catch (e: Exception) {
             Log.w(TAG, "Error during signOut")
         }

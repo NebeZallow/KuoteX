@@ -19,6 +19,8 @@ import com.example.auth.FirebaseUserInfo
 import com.example.auth.AuthResult
 import com.example.auth.AuthState
 import com.example.auth.AccountSession
+import com.example.data.draftPrefix
+import kotlinx.coroutines.flow.onStart
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
@@ -843,8 +845,62 @@ class AppViewModel(
     private val _isAddingAccount = MutableStateFlow(false)
     val isAddingAccount: StateFlow<Boolean> = _isAddingAccount.asStateFlow()
 
-    fun startAddAccount() {
-        _isAddingAccount.value = true
+    private val _switchingAccount = MutableStateFlow(false)
+    internal val switchingAccount = _switchingAccount.asStateFlow()
+    private val _switchNotice = MutableStateFlow<String?>(null)
+    internal val switchNotice = _switchNotice.asStateFlow()
+    internal fun clearSwitchNotice() { _switchNotice.value = null }
+
+    fun startAddAccount() = switchAccountOrAdd(null)
+
+    // Capture the outgoing session before a sign-in method can replace it.
+    private fun switchAccountOrAdd(target: String?, onMissing: (() -> Unit)? = null) {
+        if (_switchingAccount.value || !registrationMutex.tryLock()) return
+        _switchingAccount.value = true
+        viewModelScope.launch {
+            try {
+                val saved = com.example.auth.SavedFirebaseAccounts()
+                if (target != null) {
+                    if (accounts.value.none { it.id == target }) return@launch
+                    val restored = saved.restore(target) {
+                        PresenceManager.beforeSignOut()
+                    }
+                    if (restored != null) {
+                        setSearchQuery("")
+                        _tabSearchQueries.value = emptyMap()
+                        _replyDrafts.value = emptyMap()
+                        _forwardDrafts.value = emptyMap()
+                        clearTargetChatPicker()
+                        closeMiniApp()
+                        closePipMode()
+                        pendingStory.value = null
+                        setPendingOpenChatId(null)
+                        setPendingOpenStreamHostId(null)
+                        com.example.notifications.InAppNotificationManager.dismissBubble()
+                        val context = com.example.di.Injector.get().context.applicationContext
+                        activateAuthenticatedUser(FirebaseAuthManager.mapFirebaseUser(restored), context, retry = true)
+                        clearAddingAccount()
+                        return@launch
+                    }
+                    if (onMissing != null) {
+                        onMissing()
+                        return@launch
+                    }
+                }
+                saved.retainCurrent()
+                _isAddingAccount.value = true
+                if (target != null) _switchNotice.value = "Для этого аккаунта нужно один раз подтвердить вход"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("Accounts", "Account switch failed: ${e.javaClass.simpleName}")
+                _switchNotice.value = "Не удалось переключить аккаунт. Проверьте подключение и попробуйте снова."
+            } finally {
+                PresenceManager.reconcile()
+                _switchingAccount.value = false
+                registrationMutex.unlock()
+            }
+        }
     }
 
     suspend fun checkPhoneExists(phone: String): Boolean {
@@ -1073,16 +1129,22 @@ class AppViewModel(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val chats: StateFlow<List<Chat>> = activeFirebaseUid.flatMapLatest { uid ->
         if (uid == null) return@flatMapLatest flowOf(emptyList<Chat>())
-        val source = firestoreChatRepository?.observeUserChatsRealtime(uid) ?: repository.allChats.map { cached ->
-            cached.filter { !it.id.startsWith("direct_") || resolveOtherUserId(it.id, uid) != null }
-        }
-        combine(source, contacts) { chats, saved ->
+        val source = firestoreChatRepository?.observeUserChatsRealtime(uid)
+            ?: combine(repository.allChats, repository.memberships(uid)) { cached, memberships ->
+                com.example.data.repository.chatsForAccount(cached, uid, memberships.toSet())
+            }
+            combine(source, contacts, repository.latestSavedMessage(uid)) { chats, saved, latest ->
             val ids = saved.filter { it.isRegistered }.mapTo(hashSetOf()) { it.id }
             chats.map { chat ->
                 val peer = resolveOtherUserId(chat.id, uid)
-                if (peer == null) chat else chat.copy(isContact = peer in ids)
+                when {
+                    chat.id == "saved_messages" -> chat.copy(lastMessage = latest?.text.orEmpty(),
+                        lastMessageTimestamp = latest?.timestamp ?: 0L, lastMessageSenderName = null)
+                    peer != null -> chat.copy(isContact = peer in ids)
+                    else -> chat
+                }
             }
-        }
+        }.onStart { emit(emptyList()) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0), emptyList())
 
     internal val secretRepository by lazy { SecretChatRepository(com.example.di.Injector.get().context.applicationContext) }
@@ -1094,7 +1156,7 @@ class AppViewModel(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val rawStoryFeed: StateFlow<List<StoryRecord>> = activeFirebaseUid.flatMapLatest { uid ->
         locallyViewedStories.value = emptySet()
-        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeFeed(uid)
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeFeed(uid).onStart { emit(emptyList()) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
 
     val storyFeed: StateFlow<List<StoryRecord>> = combine(rawStoryFeed, locallyViewedStories) { stories, viewed ->
@@ -1103,7 +1165,7 @@ class AppViewModel(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val myStories: StateFlow<List<StoryRecord>> = activeFirebaseUid.flatMapLatest { uid ->
-        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeOwner(uid, includeArchived = true)
+        if (uid.isNullOrBlank()) flowOf(emptyList()) else storyRepository.observeOwner(uid, includeArchived = true).onStart { emit(emptyList()) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
 
     fun publishStory(
@@ -1312,29 +1374,21 @@ class AppViewModel(
         }
     }
 
-    val drafts: StateFlow<Map<String, String>> = repository.allDrafts
-        .map { list -> list.associate { it.chatId to it.text } }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyMap()
-        )
+    val drafts = combine(activeFirebaseUid, repository.allDrafts) { uid, rows ->
+        if (uid == null) return@combine emptyMap<String, String>()
+        val prefix = draftPrefix(uid)
+        rows.filter { it.chatId.startsWith(prefix) }.associate { it.chatId.removePrefix(prefix) to it.text }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, replayExpirationMillis = 0), emptyMap())
 
-    fun saveDraft(chatId: String, text: String?) {
-        viewModelScope.launch {
-            repository.updateDraft(chatId, text)
-        }
+    fun saveDraft(chatId: String, text: String?, owner: String? = activeFirebaseUid.value) {
+        if (owner == null) return
+        viewModelScope.launch { repository.updateDraft(draftPrefix(owner) + chatId, text) }
     }
 
-    fun clearDraft(chatId: String) {
-        viewModelScope.launch {
-            repository.updateDraft(chatId, null)
-        }
-    }
+    fun clearDraft(chatId: String, owner: String? = activeFirebaseUid.value) = saveDraft(chatId, null, owner)
 
-    suspend fun getDraft(chatId: String): String? {
-        return repository.getDraft(chatId)?.text
-    }
+    suspend fun getDraft(chatId: String, owner: String? = activeFirebaseUid.value): String? =
+        owner?.let { repository.getDraft(draftPrefix(it) + chatId)?.text }
 
     fun setReplyDraft(chatId: String, draft: ReplyDraft?) {
         val current = _replyDrafts.value.toMutableMap()
@@ -1618,6 +1672,7 @@ class AppViewModel(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getPagedMessages(chatId: String): Flow<List<Message>> {
         val limits = _chatPageSizes.map { it[chatId] ?: DEFAULT_CHAT_PAGE_SIZE }.distinctUntilChanged()
+        if (chatId == "saved_messages") return combine(getMessages(chatId), limits) { rows, limit -> rows.takeLast(limit) }
         val local = limits.flatMapLatest { repository.getPagedMessages(chatId, it) }
         val direct = chatId.startsWith("direct_")
         if (!direct && !chatId.startsWith("group_")) return local
@@ -1632,9 +1687,13 @@ class AppViewModel(
         }
     }
 
-    fun getMessageCountForChat(chatId: String): Flow<Int> = repository.getMessageCountForChat(chatId)
+    fun getMessageCountForChat(chatId: String): Flow<Int> = if (chatId == "saved_messages")
+        getMessages(chatId).map { it.size } else repository.getMessageCountForChat(chatId)
 
-    fun getMessages(chatId: String) = repository.getMessages(chatId)
+    fun getMessages(chatId: String): Flow<List<Message>> = if (chatId == "saved_messages")
+        combine(activeFirebaseUid, repository.getMessages(chatId)) { uid, messages ->
+            messages.filter { it.senderId == uid }
+        } else repository.getMessages(chatId)
 
     suspend fun resolveBotGame(game: com.example.miniapp.MiniAppGameContext): com.example.ui.botapi.BotGameItem? {
         val bot = com.example.ui.botapi.BotRegistry.getBot(game.botId) as? com.example.ui.botapi.CustomBot
@@ -2543,7 +2602,7 @@ class AppViewModel(
                 senderCustomTag = "via @${bot.getPrimaryUsername()}"
             )
             repository.insertMessageAndUpdateChat(msg, sanitizedBody, "via @${bot.getPrimaryUsername()}")
-            repository.updateDraft(chatId, null)
+            account?.id?.let { repository.updateDraft(draftPrefix(it) + chatId, null) }
             BotService.reportInlineResultChosen(
                 bot = bot,
                 resultId = resultId,
@@ -2934,7 +2993,7 @@ class AppViewModel(
                             ?: "Не удалось отправить сообщение"
                         return@launch
                     }
-                    repository.updateDraft(chatId, null)
+                    repository.updateDraft(draftPrefix(firebaseUid) + chatId, null)
                     com.example.ui.rating.UserRatingManager.recordMessageActivity(firebaseUid)
                     fsResult.getOrNull()?.let { onSaved?.invoke(it) }
                     return@launch
@@ -3001,7 +3060,7 @@ class AppViewModel(
                 replyIsFragmentQuote = replyIsFragmentQuote
             )
             repository.insertMessageAndUpdateChat(msg, sanitizedText, resolvedDisplayName ?: "You")
-            repository.updateDraft(chatId, null)
+            firebaseUid?.let { repository.updateDraft(draftPrefix(it) + chatId, null) }
             onSaved?.invoke(msg)
             com.example.ui.rating.UserRatingManager.recordMessageActivity(
                 senderId.ifBlank { activeAccount.value?.id ?: "me" }
@@ -3352,12 +3411,14 @@ class AppViewModel(
             repository.updatePinnedMessage(chatId, remainingPinned?.id)
         }
     }
-    fun switchAccount(accountId: String) {
-        if (com.example.data.safeCurrentFirebaseUser()?.uid != accountId) {
-            startAddAccount()
+    fun switchAccount(accountId: String, onMissing: (() -> Unit)? = null) {
+        if (accountId.isBlank() || _requires2FA.value != null) return
+        if (com.example.data.safeCurrentFirebaseUser()?.uid == accountId &&
+            session.state.value == AccountSession.State.Ready(accountId)) {
+            clearAddingAccount()
             return
         }
-        viewModelScope.launch { repository.switchActiveAccount(accountId) }
+        switchAccountOrAdd(accountId, onMissing)
     }
     fun createAccount(phoneNumber: String, username: String, displayName: String, bio: String = "", profilePicUrl: String = "", customStatus: String = "") {
         viewModelScope.launch {
@@ -3377,9 +3438,7 @@ class AppViewModel(
             repository.insertAccount(account)
         }
     }
-    fun addAccountAction() {
-        _isAddingAccount.value = true
-    }
+    fun addAccountAction() = startAddAccount()
     fun verify2FA(code: String) {
         _requires2FA.value = null
     }
@@ -4323,6 +4382,7 @@ class AppViewModel(
                 )
 
                 val currentActive = allExisting.find { it.isActive }
+                currentActive?.let { repository.ownLegacyDrafts(it.id) }
                 if (com.example.data.safeCurrentFirebaseUser()?.uid != user.uid) return@withContext false
                 if (currentActive?.id != activeAccount.id || existingByUid == null || customHandle != null || !preferredPhotoUri.isNullOrBlank()) {
                     repository.activateAccount(activeAccount)
@@ -4335,25 +4395,28 @@ class AppViewModel(
                 }
             }
 
-                // Background services can be unavailable during startup. The Room profile is ready.
-                runCatching {
-                    com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(
-                        userId = user.uid,
-                        username = activeAccount.username,
-                        displayName = activeAccount.displayName
-                    )
-                }.onFailure { android.util.Log.w("Auth", "Profile sync unavailable: ${it.javaClass.simpleName}") }
+                // Room is ready. Optional profile sync must not delay the account switch.
+                viewModelScope.launch(Dispatchers.IO) {
+                    if (com.example.data.safeCurrentFirebaseUser()?.uid != user.uid) return@launch
+                    runCatching {
+                        com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.ensureUserStateLoaded(
+                            userId = user.uid,
+                            username = activeAccount.username,
+                            displayName = activeAccount.displayName
+                        )
+                    }.onFailure { android.util.Log.w("Auth", "Profile sync unavailable: ${it.javaClass.simpleName}") }
+                }
                 true
         }
     }
 
     fun logout(context: Context? = null) {
         viewModelScope.launch {
-            FirebaseAuthManager.signOut(context)
-            session.reset()
-            clearAddingAccount()
-            withContext(Dispatchers.IO) {
-                repository.logoutAll()
+            registrationMutex.withLock {
+                FirebaseAuthManager.signOut(context)
+                session.reset()
+                clearAddingAccount()
+                withContext(Dispatchers.IO) { repository.logoutAll() }
             }
         }
     }

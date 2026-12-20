@@ -301,6 +301,14 @@ fun MainAppNavigation(
     val requires2FA by viewModel.requires2FA.collectAsState()
     val accounts by viewModel.accounts.collectAsState()
     val isAddingAccount by viewModel.isAddingAccount.collectAsState()
+    val switchingAccount by viewModel.switchingAccount.collectAsStateWithLifecycle()
+    val switchNotice by viewModel.switchNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(switchNotice) {
+        switchNotice?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            viewModel.clearSwitchNotice()
+        }
+    }
     val activeAccount = accounts.find { it.isActive }
     val firebaseUser by remember { com.example.data.safeAuthStateFlow() }
         .collectAsStateWithLifecycle(initialValue = com.example.data.safeCurrentFirebaseUser())
@@ -948,6 +956,19 @@ fun MainAppNavigation(
     }
     }
 
+    if (switchingAccount) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnBackPress = false, dismissOnClickOutside = false
+            )
+        ) {
+            Surface(shape = CircleShape) {
+                CircularProgressIndicator(Modifier.padding(18.dp).size(34.dp))
+            }
+        }
+    }
+
     // Seamless Telegram-style Splash Overlay (Iceberg + KuoteX Logo)
     if (externalSplashState == null && splashState != SplashTransitionState.DISMISSED) {
         SplashScreen(
@@ -1240,12 +1261,16 @@ fun ChatListScreen(
 
     // Telegram "Pull-to-Reveal" Stories Panel Mechanics with sequential unfolding:
     // Updates headerOffsetPxState synchronously without launching per-frame coroutines.
-    val nestedScrollConnection = remember(maxHeaderHeightPx, storiesHeightPx, safeTabIndex, tabListStates) {
+    val searchAction = remember(currentUserId, safeTabIndex) { HeaderSearchVisibility() }
+    val nestedScrollConnection = remember(maxHeaderHeightPx, storiesHeightPx, safeTabIndex, tabListStates, searchAction) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 val delta = available.y
                 val currentOffset = headerOffsetPxState.floatValue
 
+                if (source == NestedScrollSource.UserInput) {
+                    searchAction.onScroll(delta, with(density) { 10.dp.toPx() })
+                }
                 // Cancel running animation on user drag
                 if (source == NestedScrollSource.UserInput && animJob.value?.isActive == true) {
                     animJob.value?.cancel()
@@ -1364,17 +1389,23 @@ fun ChatListScreen(
         }
     }
 
-    LaunchedEffect(requestSearchFocus) {
-        if (requestSearchFocus) {
-            coroutineScope.launch {
-                tabListStates[safeTabIndex].animateScrollToItem(0)
-                animateHeaderTo(-storiesHeightPx)
-                kotlinx.coroutines.delay(100)
-                try {
-                    searchFocusRequester.requestFocus()
-                    keyboardController?.show()
-                } catch (_: Exception) {}
-                onSearchFocusHandled()
+    var openSearch by remember { mutableStateOf(false) }
+    LaunchedEffect(requestSearchFocus, openSearch) {
+        if (requestSearchFocus || openSearch) {
+            try {
+                tabListStates[safeTabIndex].scrollToItem(0)
+                animateHeaderTo(-storiesHeightPx) { onStoryExpandedChange(false) }
+                kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                    snapshotFlow { isSearchLayerMounted }.first { it }
+                    androidx.compose.runtime.withFrameNanos { }
+                    if (isSearchLayerMounted) {
+                        searchFocusRequester.requestFocus()
+                        keyboardController?.show()
+                    }
+                }
+            } finally {
+                openSearch = false
+                if (requestSearchFocus) onSearchFocusHandled()
             }
         }
     }
@@ -1523,32 +1554,7 @@ fun ChatListScreen(
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 actions = {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isSearchCollapsed,
-                        enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.8f),
-                        exit = fadeOut(animationSpec = tween(140)) + scaleOut(targetScale = 0.8f)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                onSearchCollapsedChange(false)
-                                coroutineScope.launch {
-                                    tabListStates[safeTabIndex].animateScrollToItem(0)
-                                    animateHeaderTo(-storiesHeightPx)
-                                    kotlinx.coroutines.delay(100)
-                                    try {
-                                        searchFocusRequester.requestFocus()
-                                        keyboardController?.show()
-                                    } catch (_: Exception) {}
-                                }
-                            }
-                        ) {
-                            Icon(
-                                Icons.Filled.Search,
-                                contentDescription = "Поиск по базе данных KuoteX",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
+                    HeaderSearchAction(visible = searchAction.visible) { openSearch = true }
 
                     IconButton(
                         onClick = {
@@ -4613,10 +4619,7 @@ fun AccountDrawerContent(viewModel: AppViewModel, onCloseDrawer: () -> Unit, nav
                                 onClick = {
                                     viewModel.switchAccount(account.id)
                                     isAccountsExpanded = false
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(400)
-                                        onCloseDrawer()
-                                    }
+                                    onCloseDrawer()
                                 },
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                             )

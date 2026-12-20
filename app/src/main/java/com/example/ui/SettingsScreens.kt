@@ -514,7 +514,7 @@ fun SettingsMenuScreen(viewModel: AppViewModel, navController: NavController) {
                 shape = MaterialTheme.shapes.large
             ) {
                 Column {
-                    accounts.forEachIndexed { index, account ->
+                    accounts.sortedBy { it.id == activeAccount.id }.forEach { account ->
                         val isCurrent = account.id == activeAccount.id
                         Row(
                             modifier = Modifier
