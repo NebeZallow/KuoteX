@@ -36,6 +36,43 @@ class ProfilePhotosTest {
     private val second = "https://firebasestorage.googleapis.com/v0/b/test/o/second.jpg?alt=media"
 
     @Test
+    fun railwayMessageKeepsRemotePhotoAndSpoilerWithoutSenderFilePaths() {
+        val url = RailwayPhotos.DEFAULT_ORIGIN + "/v1/photos/" + "f".repeat(64)
+        val local = org.json.JSONObject()
+            .put("uri", url).put("localUri", "file:///cache/sender.jpg")
+            .put("mimeType", "image/jpeg").put("isSpoiler", true).put("groupId", "batch")
+        val outgoing = com.example.data.repository.chatAttachment("image", url, null, local.toString(), true)
+        val shared = org.json.JSONObject(requireNotNull(outgoing.documentData))
+        assertFalse(shared.has("localUri"))
+        assertFalse(shared.has("storagePath"))
+        assertEquals("batch", shared.getString("groupId"))
+        assertTrue(shared.getBoolean("isSpoiler"))
+        val incoming = com.example.data.repository.chatAttachment(
+            "image", outgoing.mediaPath, null, outgoing.documentData, false
+        )
+        assertEquals(url, com.example.ui.components.resolveBestMediaUri(incoming.mediaPath, incoming.documentData))
+    }
+
+    @Test
+    fun railwayUrlsAreImmutableAndOnlyTheConfiguredOriginIsCached() {
+        val origin = apiBaseUrl("", com.example.BuildConfig.KUOTEX_API_BASE_URL.trim().ifEmpty { RailwayPhotos.DEFAULT_ORIGIN })
+        val photo = "$origin/v1/photos/" + "a".repeat(64)
+        assertTrue(RailwayPhotos.accepts(photo))
+        assertFalse(RailwayPhotos.accepts(photo + "?token=x"))
+        assertFalse(RailwayPhotos.accepts(photo.replace(origin, "$origin.invalid")))
+        assertFalse(RailwayPhotos.accepts(photo.dropLast(1)))
+        val file = ProfilePhotos.cacheFile(context, photo)
+        file.writeBytes(byteArrayOf(1))
+        try {
+            assertEquals(Uri.fromFile(file).toString(), ProfilePhotos.model(context, photo))
+            val next = photo.dropLast(1) + "b"
+            assertEquals(next, ProfilePhotos.model(context, next))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun openingAnEmptyProfileDoesNotSeedCatalogGifts() = runBlocking {
         val gifts = com.example.data.ecosystem.KuoteXEcosystemFirestoreManager
         assertTrue(gifts.observePinnedGifts("empty_user").first().isEmpty())

@@ -1,5 +1,8 @@
 package com.example.data.repository
 
+import com.example.data.RailwayPhotos
+import com.example.data.PhotoFailure
+
 import android.util.Log
 import com.example.analytics.AnalyticsTracker
 import com.example.data.ChatDao
@@ -251,6 +254,14 @@ class FirestoreChatRepositoryImpl(
             "isRead" to false,
             "createdAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null }
+        if (shared.mediaPath?.let(RailwayPhotos::accepts) == true &&
+            message.mediaType in listOf("image", "photo", "file", "gif")) {
+            // Railway derives sender and delivery fields from the verified identity.
+            val photo = payload.filterKeys { it !in setOf("createdAt", "senderId", "isDelivered", "isRead") }
+                .mapValues { requireNotNull(it.value) }
+            RailwayPhotos.update(message.senderId, "messages", photo)
+            return
+        }
         val chatRef = db.collection(CHATS_COLLECTION).document(message.chatId)
         val messageRef = chatRef.collection(MESSAGES_SUBCOLLECTION).document(message.id)
         val previewText = buildChatPreviewText(
@@ -458,7 +469,12 @@ class FirestoreChatRepositoryImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, msgPath)
+            if (e is PhotoFailure && e.status in listOf(400, 401, 403, 404, 409, 413, 415)) {
+                removeCachedMessage(chatId, messageId, timestamp, senderId)
+                val notice = if (e.status == 403) "Нет доступа к отправке фото в этот чат." else e.notice
+                return@withContext Result.failure(IllegalStateException(notice, e))
+            }
+            if (e !is PhotoFailure) handleFirestoreError(e, OperationType.WRITE, msgPath)
             if (e is FirebaseFirestoreException && e.code in setOf(
                     FirebaseFirestoreException.Code.PERMISSION_DENIED, FirebaseFirestoreException.Code.INVALID_ARGUMENT,
                     FirebaseFirestoreException.Code.UNAUTHENTICATED

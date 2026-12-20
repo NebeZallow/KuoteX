@@ -22,10 +22,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.Locale
-import java.util.UUID
 
 /**
- * Result of the photo upload to Firebase Storage
+ * Result of the photo upload to Railway
  */
 data class FirebaseStorageUploadResult(
     val downloadUrl: String,
@@ -78,9 +77,8 @@ sealed class UploadProgressState {
 }
 
 /**
- * FirebaseStorageManager coordinates compressing images locally before
- * uploading them to Firebase Cloud Storage, ensuring optimal bandwidth usage
- * and cross-device sync for recipients.
+ * Shared attachment progress. Photos use Railway, while other attachment
+ * types retain their existing Firebase Storage transport.
  */
 object FirebaseStorageManager {
 
@@ -89,6 +87,9 @@ object FirebaseStorageManager {
     /** Only a completed upload with a download token can be shared with a second device. */
     internal suspend fun uploadAttachment(file: File?, path: String, mime: String): String? {
         if (file == null || !file.isFile || file.length() == 0L) return null
+        if (mime.startsWith("image/", ignoreCase = true)) {
+            return uploadPhoto(file, mime)
+        }
         val size = file.length()
         val timeout = 90_000L + (size / 128L).coerceAtMost(7_200_000L)
         return try {
@@ -120,6 +121,13 @@ object FirebaseStorageManager {
         }
     }
 
+    private suspend fun uploadPhoto(file: File, mime: String): String =
+        RailwayPhotos.upload(file, mime) { sent, total ->
+            _currentUploadState.value = UploadProgressState.Uploading(
+                (sent.toFloat() / total).coerceIn(0.05f, 0.99f), sent, total
+            )
+        }
+
     private val _currentUploadState = MutableStateFlow<UploadProgressState>(UploadProgressState.Idle)
     val currentUploadState: StateFlow<UploadProgressState> = _currentUploadState.asStateFlow()
 
@@ -127,7 +135,7 @@ object FirebaseStorageManager {
      * Complete pipeline:
      * 1. Compresses photo on background thread using ImageCompressionManager.
      * 2. Extracts tiny JPEG preview thumbnail for instant recipient display.
-     * 3. Uploads compressed file to Firebase Storage and resolves HTTPS download URL.
+     * 3. Uploads compressed file to Railway and resolves HTTPS download URL.
      * 4. Logs bandwidth savings & analytics.
      */
     suspend fun compressAndUploadPhoto(
@@ -138,7 +146,7 @@ object FirebaseStorageManager {
         preset: ImageCompressionPreset = ImageCompressionPreset.BALANCED_AUTO
     ): FirebaseStorageUploadResult = withContext(Dispatchers.IO) {
         val pipelineStart = System.currentTimeMillis()
-        Log.i(TAG, "[Firebase Storage Pipeline] Initiating compressed upload for $fileName in chat $chatId (${preset.name})")
+        Log.i(TAG, "[Railway Pipeline] Initiating compressed upload for $fileName in chat $chatId (${preset.name})")
 
         _currentUploadState.value = UploadProgressState.Compressing(fileName)
 
@@ -156,9 +164,6 @@ object FirebaseStorageManager {
         }
 
         val uploadStart = System.currentTimeMillis()
-        val uniqueFileId = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
-        val safeName = fileName.replace("[^a-zA-Z0-9._-]".toRegex(), "_")
-        val storagePath = "chats/$chatId/photos/${uniqueFileId}_$safeName"
         val totalBytes = compressionResult.compressedSizeBytes.coerceAtLeast(1L)
 
         _currentUploadState.value = UploadProgressState.Uploading(
@@ -167,7 +172,15 @@ object FirebaseStorageManager {
             totalBytes = totalBytes
         )
 
-        val remoteUrl = uploadAttachment(compressionResult.compressedFile, storagePath, compressionResult.mimeType)
+        val remoteUrl = if (chatId == "saved_messages") {
+            try {
+                uploadPhoto(compressionResult.compressedFile, compressionResult.mimeType)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null // Saved messages also work offline.
+            }
+        } else uploadPhoto(compressionResult.compressedFile, compressionResult.mimeType)
 
         val uploaded = !remoteUrl.isNullOrBlank()
         val uploadDuration = System.currentTimeMillis() - uploadStart
@@ -176,7 +189,7 @@ object FirebaseStorageManager {
 
         val uploadResult = FirebaseStorageUploadResult(
             downloadUrl = downloadUrl,
-            storagePath = if (uploaded) storagePath else "",
+            storagePath = "",
             compressionResult = compressionResult,
             uploadDurationMs = uploadDuration,
             totalDurationMs = totalDuration,
@@ -202,7 +215,7 @@ object FirebaseStorageManager {
         }
 
         AnalyticsTracker.logChatAction(
-            action = "firebase_storage_photo_upload",
+            action = "railway_photo_upload",
             chatId = chatId,
             metadata = mapOf(
                 "storage_path" to uploadResult.storagePath,
@@ -219,7 +232,7 @@ object FirebaseStorageManager {
 
         Log.i(
             TAG,
-            "[Firebase Storage] Photo ready (cloud=$uploaded, path=${uploadResult.storagePath}). " +
+            "[Railway] Photo ready (cloud=$uploaded, path=${uploadResult.storagePath}). " +
                 "Saved ${compressionResult.savedKilobytes} KB (${String.format(Locale.US, "%.1f", compressionResult.compressionRatioPercent)}%), " +
                 "Total: ${totalDuration}ms"
         )

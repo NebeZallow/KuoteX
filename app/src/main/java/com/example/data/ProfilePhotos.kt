@@ -8,88 +8,70 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
 import com.example.ui.GroupMember
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.MetadataChanges
-import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.SetOptions
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
-import java.util.UUID
 
 /**
- * Storage holds immutable JPEGs. Firestore contains only download URLs, never
+ * Railway holds immutable JPEGs. Firestore contains only download URLs, never
  * local file names or transient grants from the Android photo picker.
  */
 object ProfilePhotos {
     private const val TAG = "ProfilePhotos"
-    private const val CHAT_PHOTOS = "chat_photos"
+    private val reads = Semaphore(4)
+    private val changes = MutableStateFlow<Map<String, Long>>(emptyMap())
     private val validId = Regex("[a-zA-Z0-9_-]{1,128}")
 
     enum class Album(val folder: String) {
         AVATAR("avatars"), PUBLICATION("publications")
     }
 
-    fun observeAlbum(uid: String, album: Album, limit: Long = 30): Flow<List<String>> = callbackFlow<List<String>> {
-        val db = FirestoreClientProvider.getFirestoreOrNull()
-        if (db == null || !validId.matches(uid)) {
-            close()
-            return@callbackFlow
-        }
-        val owner = safeCurrentFirebaseUser()?.uid == uid
-        // Firestore uses the document ID as a descending tiebreaker for a batch.
-        val registration = db.collection("users").document(uid).collection(album.folder)
-            .orderBy("createdAt", Query.Direction.DESCENDING).limit(limit)
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    Log.w(TAG, "Album listener: ${error.code}")
-                    if (error.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                        trySend(emptyList())
-                    }
-                    close()
-                } else if (snapshot != null && !snapshot.metadata.hasPendingWrites()) {
-                    val urls = snapshot.documents.mapNotNull { it.getString("url")?.takeIf(::isStorageUrl) }
-                    // Firestore's local cache is shared across logins. Only the owner
-                    // can restore private account photos before the server checks access.
-                    if (!snapshot.metadata.isFromCache || (owner && urls.isNotEmpty())) trySend(urls)
-                }
-            }
-        awaitClose { registration.remove() }
-    }.distinctUntilChanged()
+    fun observeAlbum(uid: String, album: Album, limit: Long = 30): Flow<List<String>> =
+        observe(uid, "albums/$uid/" + album.folder + "?limit=" + limit.coerceIn(1, 30))
 
-    fun observeChat(chatId: String): Flow<String> = callbackFlow<String> {
-        val db = FirestoreClientProvider.getFirestoreOrNull()
-        if (db == null || !validId.matches(chatId)) {
-            close()
-            return@callbackFlow
-        }
-        val registration = db.collection(CHAT_PHOTOS).document(chatId)
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    Log.w(TAG, "Chat photo listener: ${error.code}")
-                    if (error.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                        trySend("")
-                    }
-                    close()
-                } else if (snapshot != null && !snapshot.metadata.hasPendingWrites()) {
-                    snapshot.getString("url")?.takeIf(::isStorageUrl)?.let { trySend(it) }
-                }
+    fun observeChat(chatId: String): Flow<String> = flow {
+        observe(chatId, "chat/$chatId").collect { emit(it.firstOrNull().orEmpty()) }
+    }
+
+    // Refresh matching active screens immediately after an upload. Other devices
+    // revalidate while visible. Never reuse a visitor's response across accounts.
+    private fun observe(key: String, path: String): Flow<List<String>> = flow {
+        if (!validId.matches(key)) return@flow
+        val viewer = safeCurrentFirebaseUser()?.uid ?: return@flow
+        while (safeCurrentFirebaseUser()?.uid == viewer) {
+            val version = changes.value[key]
+            val urls = try {
+                val list = reads.withPermit { RailwayPhotos.read(viewer, path).getJSONArray("urls") }
+                List(list.length()) { list.getString(it) }.filter(::isStorageUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Photo read failed: " + e.javaClass.simpleName)
+                if (e is PhotoFailure && e.status in listOf(401, 403)) emptyList() else null
             }
-        awaitClose { registration.remove() }
+            if (safeCurrentFirebaseUser()?.uid != viewer) return@flow
+            if (urls != null && version == changes.value[key]) emit(urls)
+            withTimeoutOrNull(if (urls == null) 15_000L else 120_000L) {
+                changes.first { it[key] != version }
+            }
+        }
     }.distinctUntilChanged()
 
     private fun isStorageUrl(url: String): Boolean =
-        url.startsWith("https://firebasestorage.googleapis.com/v0/b/") && url.length <= 500
+        (url.startsWith("https://firebasestorage.googleapis.com/v0/b/") && url.length <= 500) || RailwayPhotos.accepts(url)
 
     private fun checkOwner(uid: String) {
         val user = safeCurrentFirebaseUser()
@@ -98,11 +80,12 @@ object ProfilePhotos {
 
     // Only the creator can register the chat and grant/revoke editing rights.
     // Merge keeps the existing photo intact across permission changes.
-    fun registerChat(chatId: String, uid: String) {
+    suspend fun registerChat(chatId: String, uid: String) {
         checkOwner(uid)
-        FirestoreClientProvider.getFirestore().collection(CHAT_PHOTOS).document(chatId)
-            .set(mapOf("ownerId" to uid, "editors" to emptyList<String>()), SetOptions.merge())
-            .addOnFailureListener { Log.w(TAG, "Photo registration: ${it.javaClass.simpleName}") }
+        require(validId.matches(chatId))
+        RailwayPhotos.update(uid, "chat/$chatId/editors", mapOf(
+            "ownerId" to uid, "editors" to emptyList<String>(), "register" to true
+        ))
     }
 
     suspend fun setEditors(chatId: String, uid: String, members: List<GroupMember>) {
@@ -110,8 +93,10 @@ object ProfilePhotos {
         val owner = members.single { it.role == "creator" }
         val editors = members.filter { it.role != "creator" && (it.role == "admin" || it.isAdmin) && it.canChangeChannelInfo }
             .map { it.userId }.distinct()
-        FirestoreClientProvider.getFirestore().collection(CHAT_PHOTOS).document(chatId)
-            .set(mapOf("ownerId" to owner.userId, "editors" to editors), SetOptions.merge()).await()
+        require(validId.matches(chatId))
+        RailwayPhotos.update(uid, "chat/$chatId/editors", mapOf(
+            "ownerId" to owner.userId, "editors" to editors
+        ))
     }
 
     // Respect a pre-existing restriction from an older, local-only app version.
@@ -120,8 +105,7 @@ object ProfilePhotos {
         checkOwner(uid)
         val rule = com.example.ui.privacy.PrivacySettingsManager.savedPhotoRule(context, uid)
         if (rule.audience != com.example.ui.privacy.PrivacyAudience.EVERYONE || !rule.alwaysDisallow.isEmpty) {
-            val audience = FirestoreClientProvider.getFirestore().document("users/$uid/audiences/profile_photos")
-            if (!audience.get(com.google.firebase.firestore.Source.SERVER).await().exists()) {
+            if (!RailwayPhotos.read(uid, "privacy/status").getBoolean("synced")) {
                 throw UnsyncedPhotoPrivacy()
             }
         }
@@ -140,43 +124,28 @@ object ProfilePhotos {
         require(sources.size in 1..10)
         require(chatId == null || (validId.matches(chatId) && sources.size == 1 && album == Album.AVATAR))
         checkOwner(uid)
-        val db = FirestoreClientProvider.getFirestore(context)
-        val storage = FirebaseStorage.getInstance()
-        val batch = db.batch()
-        val files = mutableListOf<com.google.firebase.storage.StorageReference>()
-        val urls = mutableListOf<String>()
-        try {
-            sources.forEachIndexed { index, source ->
-                checkOwner(uid)
-                onProgress(index + 1, sources.size)
-                val jpeg = prepareJpeg(context, source)
-                val id = "${9 - index}_${UUID.randomUUID()}"
-                val ref = storage.reference.child("users/$uid/${album.folder}/$id.jpg")
-                val metadata = StorageMetadata.Builder().setContentType("image/jpeg").build()
-                ref.putBytes(jpeg, metadata).await()
-                files.add(ref)
-                val url = ref.downloadUrl.await().toString()
-                require(isStorageUrl(url))
-                urls.add(url)
-                cacheFile(context, url).writeBytes(jpeg)
-                if (chatId == null) {
-                    val doc = db.collection("users").document(uid).collection(album.folder).document(id)
-                    batch.set(doc, mapOf("url" to url, "createdAt" to FieldValue.serverTimestamp()))
-                } else {
-                    batch.update(db.collection(CHAT_PHOTOS).document(chatId), "url", url)
-                }
-            }
+        val images = sources.mapIndexed { index, source ->
             checkOwner(uid)
-            batch.commit().await()
-            urls
-        } catch (cancelled: CancellationException) {
-            // A queued Firestore commit may still complete after the screen closes.
-            throw cancelled
-        } catch (error: Exception) {
-            files.forEach { it.delete() }
-            urls.forEach { cacheFile(context, it).delete() }
-            throw error
+            onProgress(index + 1, sources.size)
+            prepareJpeg(context, source)
         }
+        val urls = RailwayPhotos.uploadJpegs(uid, album.folder, chatId, images)
+        urls.forEachIndexed { index, url ->
+            // A local cache failure must not turn a committed publication into a retry.
+            runCatching {
+                val destination = cacheFile(context, url)
+                val pending = File(destination.parentFile, destination.name + ".tmp")
+                try {
+                    pending.writeBytes(images[index])
+                    check(pending.renameTo(destination))
+                } finally {
+                    pending.delete()
+                }
+            }.onFailure { Log.w(TAG, "Could not cache published photo") }
+        }
+        val key = chatId ?: uid
+        changes.update { it + (key to ((it[key] ?: 0L) + 1L)) }
+        urls
     }
 
     // An immutable URL changes the Coil cache key even for consecutive edits.

@@ -44,7 +44,6 @@ import androidx.compose.runtime.setValue
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import com.example.ui.ConnectionStatus
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
@@ -304,36 +303,39 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (cm != null && networkCallback == null) {
-                    val networkRequest = NetworkRequest.Builder()
-                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                        .build()
-
+                    // Only the default route drives the outbox. Losing an unused
+                    // cellular network while Wi-Fi is active must not suspend it.
                     val callback = object : ConnectivityManager.NetworkCallback() {
+                        private var current: Network? = null
+
                         override fun onAvailable(network: Network) {
-                            if (startupPrewarmDeferred.isCompleted) {
-                                viewModel.setConnectionStatus(ConnectionStatus.CONNECTING)
-                            }
+                            current = network
                             mainHandler.removeCallbacks(setOnlineRunnable)
+                            viewModel.setConnectionStatus(ConnectionStatus.CONNECTING)
+                            // On Android 7 the capabilities callback may arrive late.
                             mainHandler.postDelayed(setOnlineRunnable, 600)
                         }
 
-                        override fun onLost(network: Network) {
+                        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                            if (network != current) return
                             mainHandler.removeCallbacks(setOnlineRunnable)
-                            if (startupPrewarmDeferred.isCompleted) {
+                            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
                                 viewModel.setConnectionStatus(ConnectionStatus.OFFLINE)
+                            } else if (viewModel.connectionStatus.value != ConnectionStatus.ONLINE) {
+                                mainHandler.postDelayed(setOnlineRunnable, 600)
                             }
                         }
 
-                        override fun onUnavailable() {
+                        override fun onLost(network: Network) {
+                            if (network != current) return
+                            current = null
                             mainHandler.removeCallbacks(setOnlineRunnable)
-                            if (startupPrewarmDeferred.isCompleted) {
-                                viewModel.setConnectionStatus(ConnectionStatus.OFFLINE)
-                            }
+                            viewModel.setConnectionStatus(ConnectionStatus.OFFLINE)
                         }
                     }
                     networkCallback = callback
                     try {
-                        cm.registerNetworkCallback(networkRequest, callback)
+                        cm.registerDefaultNetworkCallback(callback)
                     } catch (e: Exception) {
                         Log.w("MainActivity", "NetworkCallback registration failed: ${e.message}")
                     }

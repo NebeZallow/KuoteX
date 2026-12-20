@@ -974,7 +974,7 @@ class AppViewModel(
                     android.widget.Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
                 android.util.Log.w("ProfilePhotos", "Publication failed: ${e.javaClass.simpleName}")
-                android.widget.Toast.makeText(context, "Не удалось опубликовать фото. Проверьте подключение и права доступа.", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(context, (e as? com.example.data.PhotoFailure)?.notice ?: "Не удалось опубликовать фото. Проверьте подключение и права доступа.", android.widget.Toast.LENGTH_LONG).show()
             } finally {
                 photoUploads.update { it - key }
             }
@@ -998,11 +998,14 @@ class AppViewModel(
     }
 
     private fun initializeChatPhoto(chatId: String, ownerId: String, photo: String) {
-        // Queue the owner before the discussion metadata, even offline.
-        try {
-            ProfilePhotos.registerChat(chatId, ownerId)
-        } catch (e: Exception) {
-            android.util.Log.w("ProfilePhotos", "Could not register chat: ${e.javaClass.simpleName}")
+        viewModelScope.launch {
+            try {
+                ProfilePhotos.registerChat(chatId, ownerId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ProfilePhotos", "Could not register chat: ${e.javaClass.simpleName}")
+            }
         }
         if (photo.startsWith("content://") || photo.startsWith("file://")) {
             publishPhotos(ownerId, listOf(android.net.Uri.parse(photo)), chatId = chatId)
@@ -2637,7 +2640,7 @@ class AppViewModel(
     ) {
         viewModelScope.launch {
             try {
-                // Compress image and upload to Firebase Storage before sending message
+                // Compress image and upload to Railway before sending message
                 val uploadResult = com.example.data.FirebaseStorageManager.compressAndUploadPhoto(
                     context = context,
                     chatId = chatId,
@@ -2678,7 +2681,7 @@ class AppViewModel(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("AppViewModel", "Attachment not sent", e)
-                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+                _moderationAlertMessage.value = (e as? com.example.data.PhotoFailure)?.notice ?: "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
             } finally {
                 com.example.data.FirebaseStorageManager.resetState()
             }

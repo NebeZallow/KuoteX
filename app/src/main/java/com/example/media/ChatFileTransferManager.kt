@@ -234,7 +234,7 @@ object ChatFileTransferManager {
         FileUploadResult(
             downloadUrl = remoteUrl ?: persistedUri.toString(),
             localUri = persistedUri.toString(),
-            storagePath = if (uploaded) storagePath else "",
+            storagePath = if (uploaded && !resolvedMime.startsWith("image/", true)) storagePath else "",
             fileName = resolvedName,
             sizeBytes = actualSize,
             mimeType = resolvedMime,

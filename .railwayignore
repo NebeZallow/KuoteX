@@ -8,6 +8,7 @@ functions/**
 !functions/package.json
 !functions/package-lock.json
 !functions/railway.js
+!functions/photos.js
 !functions/story-push.js
 !functions/gemini.js
 !functions/phone-handler.js

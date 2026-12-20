@@ -1,5 +1,6 @@
 "use strict";
 
+const { installPhotos, bucketStore } = require("./photos");
 const express = require("express");
 const { cert, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
@@ -38,7 +39,7 @@ function settings(env) {
   return { port, database, account, phone, vip, gemini };
 }
 
-function createApp({ db, auth, phone, vip, gemini }) {
+function createApp({ db, auth, phone, vip, gemini, photos, origin }) {
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -46,6 +47,7 @@ function createApp({ db, auth, phone, vip, gemini }) {
     next();
   });
   app.get("/healthz", (req, res) => res.json({ ok: true }));
+  installPhotos(app, { db, auth, store: photos, origin });
   const disabled = (req, res) => res.status(503).json({ error: "NOT_CONFIGURED" });
   const json = express.json({
     limit: 2048, inflate: false,
@@ -84,9 +86,12 @@ function start(env) {
   const stopStories = env.STORY_PUSH_ENABLED === "true"
     ? require("./story-push").watchStories(db, require("firebase-admin/messaging").getMessaging(firebase))
     : null;
-  const app = createApp({ db, auth: getAuth(firebase), phone, vip, gemini });
+  const config = readObject(env, "KUOTEX_PHOTOS");
+  const photos = config ? bucketStore(config) : null;
+  const origin = env.KUOTEX_PHOTO_ORIGIN || "https://" + env.RAILWAY_PUBLIC_DOMAIN;
+  const app = createApp({ db, auth: getAuth(firebase), phone, vip, gemini, photos, origin });
   const server = app.listen(port, "0.0.0.0", () => console.log("KuoteX API listening on port", port));
-  server.requestTimeout = 45000;
+  server.requestTimeout = 120000;
   server.headersTimeout = 15000;
   const stop = () => {
     stopStories?.();

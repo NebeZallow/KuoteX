@@ -186,7 +186,15 @@ fun StoryComposerSheet(
                 return ref.downloadUrl.await().toString()
             }
             try {
-                val url = mediaUri?.let { upload(it, if (video) "video/mp4" else "image/jpeg") }.orEmpty()
+                val url = mediaUri?.let { source ->
+                    if (video) upload(source, "video/mp4")
+                    else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val jpeg = com.example.data.ProfilePhotos.prepareJpeg(context, source)
+                        com.example.data.RailwayPhotos.uploadJpegs(
+                            account?.id.orEmpty(), "image", null, listOf(jpeg)
+                        ).single()
+                    }
+                }.orEmpty()
                 val sound = music?.let { upload(it, "audio/mpeg") }
                 viewModel.publishStory(ownerId, ownerType, ownerName, avatar.orEmpty(), url,
                     if (mediaUri == null) "text" else if (video) "video" else "photo", caption.trim(),

@@ -128,15 +128,17 @@ fun PrivacyRuleDetailScreen(
                                 PrivacyRuleKey.PROFILE_PHOTOS -> "profile_photos"
                                 else -> "presence"
                             }
-                            val ref = com.example.data.FirestoreClientProvider.getFirestore()
-                                .document("users/$uid/audiences/$kind")
-                            if (voice && !vip) ref.delete().await()
-                            else if (ruleKey == PrivacyRuleKey.PROFILE_PHOTOS) {
+                            if (ruleKey == PrivacyRuleKey.PROFILE_PHOTOS) {
                                 val chats = viewModel.repository.allChats.first()
                                 val members = viewModel.repository.getAllGroupMembers().first()
                                 val audience = draftConfig.photoAudience(uid, chats, members)
-                                ref.set(audience.audienceDocument(contactIds)).await()
-                            } else ref.set(draftConfig.audienceDocument(contactIds)).await()
+                                com.example.data.RailwayPhotos.update(uid, "privacy", audience.audienceDocument(contactIds))
+                            } else {
+                                val ref = com.example.data.FirestoreClientProvider.getFirestore()
+                                    .document("users/$uid/audiences/$kind")
+                                if (voice && !vip) ref.delete().await()
+                                else ref.set(draftConfig.audienceDocument(contactIds)).await()
+                            }
                             if (uid == com.example.data.safeCurrentFirebaseUser()?.uid) {
                                 PrivacySettingsManager.saveRule(ruleKey, draftConfig)
                                 PrivacySettingsManager.discardDraft(ruleKey)
