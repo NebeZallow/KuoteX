@@ -255,7 +255,7 @@ class FirestoreChatRepositoryImpl(
             "createdAt" to FieldValue.serverTimestamp()
         ).filterValues { it != null }
         if (shared.mediaPath?.let(RailwayPhotos::accepts) == true &&
-            message.mediaType in listOf("image", "photo", "file", "gif")) {
+            message.mediaType in listOf("image", "photo", "file", "gif", "video", "video_note", "audio", "voice", "voice_note")) {
             // Railway derives sender and delivery fields from the verified identity.
             val photo = payload.filterKeys { it !in setOf("createdAt", "senderId", "isDelivered", "isRead") }
                 .mapValues { requireNotNull(it.value) }

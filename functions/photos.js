@@ -7,6 +7,7 @@ const { imageSize } = require("image-size");
 const multer = require("multer");
 const { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
 
+const fs = require("node:fs");
 const MB = 1024 * 1024;
 const types = new Map([["jpg", "image/jpeg"], ["png", "image/png"], ["webp", "image/webp"],
   ["gif", "image/gif"], ["bmp", "image/bmp"], ["heif", "image/heif"], ["heic", "image/heic"],
@@ -25,11 +26,11 @@ function bucketStore(config) {
   });
   const key = id => ({ Bucket: bucketName, Key: "photos/" + id });
   return {
-    put: (id, bytes, type) => client.send(new PutObjectCommand({
-      ...key(id), Body: bytes, ContentType: type
+    put: (id, bytes, type, uid, length) => client.send(new PutObjectCommand({
+      ...key(id), Body: bytes, ContentType: type, ContentLength: length, Metadata: uid ? { uploader: uid } : undefined
     })),
     stat: id => client.send(new HeadObjectCommand(key(id))),
-    get: id => client.send(new GetObjectCommand(key(id))),
+    get: (id, Range) => client.send(new GetObjectCommand({ ...key(id), Range })),
     remove: id => client.send(new DeleteObjectCommand(key(id)))
   };
 }
@@ -67,7 +68,12 @@ function installPhotos(app, { auth, db, store, origin }) {
     const id = req.params.id;
     if (!/^[a-f0-9]{64}$/.test(id)) return res.sendStatus(404);
     try {
-      const object = await store.get(id);
+      const range = req.get("range");
+      if (range && !/^bytes=(?:[0-9]+-[0-9]*|-[0-9]+)$/.test(range)) return res.sendStatus(416);
+      const object = await store.get(id, range);
+      res.set("Accept-Ranges", "bytes");
+      if (object.ContentRange) res.status(206).set("Content-Range", object.ContentRange);
+      if (!/^(image|video|audio)\//.test(object.ContentType)) res.attachment();
       res.set({
         "Content-Type": object.ContentType,
         "Content-Length": String(object.ContentLength),
@@ -79,6 +85,7 @@ function installPhotos(app, { auth, db, store, origin }) {
       await pipeline(object.Body, res);
     } catch (error) {
       if (res.destroyed || res.headersSent) return;
+      if (error.$metadata?.httpStatusCode === 416) return res.sendStatus(416);
       if (error.name === "NoSuchKey" || error.$metadata?.httpStatusCode === 404) return res.sendStatus(404);
       res.sendStatus(503);
     }
@@ -96,7 +103,7 @@ function installPhotos(app, { auth, db, store, origin }) {
         user.firebase?.sign_in_provider === "anonymous") return res.sendStatus(401);
     if (req.method === "GET") { req.uid = user.uid; return next(); }
     if (req.method === "POST" && !req.is("multipart/form-data")) return res.sendStatus(415);
-    if (Number(req.get("content-length")) > 31 * MB) return res.sendStatus(413);
+    if (Number(req.get("content-length")) > (req.path === route + "/media" ? 201 : 31) * MB) return res.sendStatus(413);
     const now = Date.now();
     for (const [uid, entry] of rate) if (entry.until <= now) rate.delete(uid);
     const entry = rate.get(user.uid) || { count: 0, until: now + 60000 };
@@ -150,7 +157,10 @@ function installPhotos(app, { auth, db, store, origin }) {
     }
     const docs = await db.collection("users").doc(owner).collection(folder)
       .orderBy("createdAt", "desc").limit(req.query.limit === "1" ? 1 : 30).get();
-    res.json({ urls: docs.docs.map(d => d.get("url")).filter(Boolean) });
+    const videos = Object.fromEntries(docs.docs.filter(d => d.get("videoUrl") && d.get("url"))
+      .map(d => [d.get("url"), d.get("videoUrl")]));
+    res.json({ urls: docs.docs.map(d => d.get("url")).filter(Boolean),
+      ...(Object.keys(videos).length ? { videos } : {}) });
   });
 
   app.get(route + "/chat/:chatId", authorize, async (req, res) => {
@@ -202,7 +212,7 @@ function installPhotos(app, { auth, db, store, origin }) {
     const bounded = (s, max) => typeof s === "string" && s.length <= max;
     const prefix = origin + route + "/";
     if (!validId(chatId) || !(direct || group) || !validId(id) ||
-        !bounded(text, 16000) || !["photo", "image", "gif", "file"].includes(mediaType) ||
+        !bounded(text, 16000) || !["photo", "image", "gif", "file", "video", "video_note", "audio", "voice", "voice_note"].includes(mediaType) ||
         !bounded(mediaPath, 500) || !mediaPath.startsWith(prefix) ||
         !/^[0-9a-f]{64}$/.test(mediaPath.slice(prefix.length)) ||
         !Number.isSafeInteger(timestamp) || timestamp <= 0 || timestamp > Date.now() + 600000 ||
@@ -222,10 +232,10 @@ function installPhotos(app, { auth, db, store, origin }) {
     try { meta = JSON.parse(documentData || "{}"); } catch { return res.sendStatus(400); }
     if (!meta || typeof meta !== "object" || Array.isArray(meta)) return res.sendStatus(400);
     const info = { uri: mediaPath };
-    for (const key of ["name", "groupId", "thumbBase64"]) {
+    for (const key of ["name", "groupId", "thumbBase64", "duration", "title", "artist", "fileName"]) {
       if (bounded(meta[key], key === "thumbBase64" ? 5000 : 256)) info[key] = meta[key];
     }
-    for (const key of ["width", "height", "originalSize", "savedBytes", "compressionRatio"]) {
+    for (const key of ["width", "height", "originalSize", "savedBytes", "compressionRatio", "durationMs", "durationSeconds", "durationSec", "trimStartMs", "trimEndMs", "videoQualityLevel"]) {
       if (Number.isFinite(meta[key]) && meta[key] >= 0) info[key] = meta[key];
     }
     info.isCompressed = meta.isCompressed === true;
@@ -236,6 +246,12 @@ function installPhotos(app, { auth, db, store, origin }) {
       if (e.$metadata?.httpStatusCode === 404) return res.sendStatus(404);
       throw e;
     }
+    const kind = { video: "video", video_note: "video", audio: "audio", voice: "audio", voice_note: "audio" }[mediaType];
+    if (mediaType !== "file" && !file.ContentType.startsWith((kind || "image") + "/")) return res.sendStatus(415);
+    if (kind === "audio") payload.audioPath = mediaPath;
+    if (mediaType === "video_note") Object.assign(info, { type: mediaType, isRound: true });
+    if (kind === "video") Object.assign(info, { videoMuted: meta.videoMuted === true, isHd: meta.isHd === true });
+    if (kind === "audio") info.type = mediaType;
     info.mimeType = file.ContentType;
     info.size = file.ContentLength;
     payload.documentData = JSON.stringify(info);
@@ -256,7 +272,7 @@ function installPhotos(app, { auth, db, store, origin }) {
       tx.create(message, payload);
       const preview = {};
       if ((chat.get("lastMessageTimestamp") || 0) <= timestamp) {
-        Object.assign(preview, { lastMessage: text.trim().slice(0, 200) || "Фото",
+        Object.assign(preview, { lastMessage: text.trim().slice(0, 200) || (kind === "video" ? "Видео" : kind === "audio" ? "Аудио" : mediaType === "file" ? "Файл" : "Фото"),
           lastMessageTimestamp: timestamp, lastSenderId: uid });
       }
       if (direct) preview.unreadCounts = { [receiverId]: FieldValue.increment(1) };
@@ -265,6 +281,136 @@ function installPhotos(app, { auth, db, store, origin }) {
     });
     if (status !== 200) return res.sendStatus(status);
     res.json({ ok: true });
+  });
+
+  // Spool bounded uploads to a random temporary file instead of buffering videos in RAM.
+  const receive = multer({ dest: require("node:os").tmpdir(), limits: {
+    fileSize: 200 * MB + 1, files: 1, fields: 0, parts: 2
+  } }).single("photo");
+  app.post(route + "/media", authorize, (req, res, next) => receive(req, res, err => {
+    if (err) return res.sendStatus(err.code === "LIMIT_FILE_SIZE" ? 413 : 400);
+    next();
+  }), async (req, res) => {
+    const file = req.file;
+    if (!file) return res.sendStatus(400);
+    try {
+      if (!file.size) return res.sendStatus(400);
+      const { fileTypeFromFile } = await import("file-type");
+      const detected = await fileTypeFromFile(file.path).catch(() => null);
+      let mime = detected?.mime || "application/octet-stream";
+      if (mime === "application/ogg") mime = "audio/ogg";
+      if (mime === "audio/x-m4a") mime = "audio/mp4";
+      if (mime === "video/mp4" && file.mimetype === "audio/mp4") mime = "audio/mp4";
+      if (mime === "video/webm" && file.mimetype === "audio/webm") mime = "audio/webm";
+      if (!/^(video|audio)\//.test(mime)) {
+        if (/^(video|audio)\//.test(file.mimetype)) return res.sendStatus(415);
+        mime = "application/octet-stream";
+      }
+      const id = randomBytes(32).toString("hex");
+      const input = fs.createReadStream(file.path);
+      try { await store.put(id, input, mime, req.uid, file.size); }
+      finally { input.destroy(); }
+      res.status(201).json({ urls: [origin + route + "/" + id] });
+    } finally { await fs.promises.unlink(file.path).catch(() => {}); }
+  });
+
+  async function owns(url, uid, kind) {
+    const prefix = origin + route + "/";
+    if (typeof url !== "string" || !url.startsWith(prefix) ||
+        !/^[0-9a-f]{64}$/.test(url.slice(prefix.length))) return false;
+    try {
+      const object = await store.stat(url.slice(prefix.length));
+      return object.Metadata?.uploader === uid && object.ContentType.startsWith(kind + "/");
+    } catch (e) {
+      if (e.$metadata?.httpStatusCode === 404) return false;
+      throw e;
+    }
+  }
+
+  // A single-field query avoids depending on client-side composite indexes.
+  // Always apply audience rules before returning any data, including media links.
+  app.get(route + "/stories/:scope", authorize, async (req, res) => {
+    const { scope } = req.params;
+    const { owner, type } = req.query;
+    const { uid } = req;
+    if (!["feed", "archive", "pinned"].includes(scope) ||
+        (scope === "pinned" && (!validId(owner) || !["profile", "channel"].includes(type)))) {
+      return res.sendStatus(400);
+    }
+    const stories = db.collection("stories");
+    const now = Date.now();
+    const query = scope === "feed"
+      ? stories.where("expiresAt", ">", new Date(now)).orderBy("expiresAt", "desc").limit(300)
+      : stories.where("owner", "==", scope === "archive" ? uid : owner).limit(500);
+    const rows = (await query.get()).docs.map(d => d.data());
+    const results = [];
+    for (const row of rows) {
+      const mine = row.ownerType === "profile" && row.owner === uid;
+      if (scope === "archive" && !mine) continue;
+      if (scope === "pinned" && (row.ownerType !== type || row.owner !== owner || row.showOnProfile !== true)) continue;
+      if (scope === "feed" && !(row.expiresAt?.toMillis?.() > now)) continue;
+      if (!mine && row.privacy !== "everyone" && !(
+        ["contacts", "selected", "close_friends"].includes(row.privacy) &&
+        Array.isArray(row.audienceUserIds) && row.audienceUserIds.includes(uid))) continue;
+      const data = {};
+      for (const k of ["id", "owner", "ownerType", "publisherId", "ownerName", "ownerAvatar", "mediaType",
+        "mediaUrl", "musicUrl", "privacy", "caption", "durationHours", "stickers", "oneView", "showOnProfile",
+        "album", "allowScreenshots", "viewersCount", "reactionsCount", "reactionEmoji"]) data[k] = row[k];
+      if (mine) data.audienceUserIds = row.audienceUserIds;
+      for (const k of ["expiresAt", "archiveAt", "createdAt", "editedAt"]) data[k] = row[k]?.toMillis?.() || 0;
+      results.push(data);
+    }
+    res.set("Cache-Control", "private, no-store").json({
+      stories: results.sort((a, b) => b.createdAt - a.createdAt).slice(0, scope === "archive" ? 200 : 100)
+    });
+  });
+
+  app.put(route + "/stories", authorize, json, async (req, res) => {
+    const { uid } = req;
+    const { id, owner, ownerType, ownerName, ownerAvatar, mediaType, mediaUrl, caption, durationHours,
+      privacy, audienceUserIds, stickers, musicUrl, oneView, allowScreenshots,
+      showOnProfile = false, album = "" } = req.body || {};
+    const str = (value, n) => typeof value === "string" && value.length <= n;
+    if (!validId(id) || !validId(owner) || !["profile", "channel"].includes(ownerType) ||
+        !str(ownerName, 100) || !ownerName.trim() || !str(ownerAvatar, 2000) ||
+        !str(caption, 2048) || !["text", "photo", "video"].includes(mediaType) ||
+        ![6, 12, 24, 48].includes(durationHours) || !str(musicUrl, 2000) ||
+        !["everyone", "contacts", "close_friends", "selected"].includes(privacy) ||
+        !validList(audienceUserIds, 500) || (privacy !== "everyone" && !audienceUserIds.length) ||
+        !Array.isArray(stickers) || stickers.length > 16 || !stickers.every(v => str(v, 4096)) ||
+        ![oneView, allowScreenshots, showOnProfile].every(v => typeof v === "boolean") ||
+        !str(album, 48) || (oneView && showOnProfile) ||
+        (mediaType === "text" && (mediaUrl !== "" || !caption.trim()))) return res.sendStatus(400);
+    if (ownerType === "profile" && owner !== uid) return res.sendStatus(403);
+    if (mediaType !== "text" && !await owns(mediaUrl, uid, mediaType === "photo" ? "image" : "video"))
+      return res.sendStatus(403);
+    if (musicUrl && !await owns(musicUrl, uid, "audio")) return res.sendStatus(403);
+    const ref = db.collection("stories").doc(id);
+    const status = await db.runTransaction(async tx => {
+      if (ownerType === "channel") {
+        const user = await tx.get(db.collection("users").doc(uid));
+        if (user.get("vip_status") !== true ||
+            !(user.get("vip_expiration") === 0 || user.get("vip_expiration") > Date.now())) return 403;
+        const records = await Promise.all(["channels", "chats", "chat_photos"].map(c =>
+          tx.get(db.collection(c).doc(owner))));
+        if (!records.some((d, i) => {
+          const admins = d.get(i === 2 ? "editors" : "adminIds");
+          return d.exists && (d.get("ownerId") === uid || (i !== 2 && d.get("creatorId") === uid) ||
+            (Array.isArray(admins) && admins.includes(uid)));
+        })) return 403;
+      }
+      const found = await tx.get(ref);
+      if (found.exists) return found.get("publisherId") === uid && found.get("mediaUrl") === mediaUrl ? 200 : 409;
+      const expiresAt = new Date(Date.now() + durationHours * 3600000);
+      tx.create(ref, { id, owner, ownerType, ownerName, ownerAvatar, mediaType, mediaUrl, caption, durationHours,
+        privacy, audienceUserIds: privacy === "everyone" ? [] : audienceUserIds, stickers, musicUrl, oneView,
+        allowScreenshots: allowScreenshots && !oneView, ...(showOnProfile ? { showOnProfile, album } : {}),
+        expiresAt, archiveAt: expiresAt, publisherId: uid, createdAt: FieldValue.serverTimestamp(),
+        editedAt: FieldValue.serverTimestamp(), reactionsCount: 0, viewersCount: 0, reactionEmoji: "" });
+      return 201;
+    });
+    if (status >= 400) return res.sendStatus(status);
+    res.status(status).json({ id });
   });
 
   async function publish(req, res) {
@@ -279,11 +425,22 @@ function installPhotos(app, { auth, db, store, origin }) {
       (Array.isArray(snap.get("editors")) && snap.get("editors").includes(uid)));
     if (chat && !allowed(await chat.get())) return res.sendStatus(403);
 
+    const videos = new Map();
+    if (folder === "avatars") {
+      for (const [i] of files.entries()) {
+        const key = req.query["video" + i];
+        if (key === undefined) continue;
+        if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return res.sendStatus(400);
+        const url = origin + route + "/" + key;
+        if (!await owns(url, uid, "video")) return res.sendStatus(403);
+        videos.set(i, url);
+      }
+    }
     const ids = files.map(() => randomBytes(32).toString("hex"));
     const urls = ids.map(id => origin + route + "/" + id);
     let committing = false;
     try {
-      for (const [i, file] of files.entries()) await store.put(ids[i], file.buffer, mime[i]);
+      for (const [i, file] of files.entries()) await store.put(ids[i], file.buffer, mime[i], uid);
       if (chat) {
         committing = true;
         await db.runTransaction(async tx => {
@@ -294,7 +451,7 @@ function installPhotos(app, { auth, db, store, origin }) {
         const batch = db.batch();
         const album = db.collection("users").doc(uid).collection(folder);
         urls.forEach((url, index) => batch.create(album.doc((9 - index) + "_" + randomUUID()),
-          { url, createdAt: FieldValue.serverTimestamp() }));
+          { url, ...(videos.has(index) ? { videoUrl: videos.get(index) } : {}), createdAt: FieldValue.serverTimestamp() }));
         committing = true;
         await batch.commit();
       }

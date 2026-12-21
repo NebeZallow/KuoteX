@@ -91,7 +91,7 @@ function start(env) {
   const origin = env.KUOTEX_PHOTO_ORIGIN || "https://" + env.RAILWAY_PUBLIC_DOMAIN;
   const app = createApp({ db, auth: getAuth(firebase), phone, vip, gemini, photos, origin });
   const server = app.listen(port, "0.0.0.0", () => console.log("KuoteX API listening on port", port));
-  server.requestTimeout = 120000;
+  server.requestTimeout = 540000;
   server.headersTimeout = 15000;
   const stop = () => {
     stopStories?.();

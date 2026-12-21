@@ -360,7 +360,7 @@ object ChatVideoTransferManager {
         VideoUploadResult(
             downloadUrl = finalUrl,
             localUri = persistedUri.toString(),
-            storagePath = if (uploadedToCloud) storagePath else "",
+            storagePath = "",
             fileName = normalizedName,
             metadata = metadata,
             isUploadedToCloud = uploadedToCloud

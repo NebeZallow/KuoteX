@@ -943,7 +943,7 @@ class AppViewModel(
         if (sources.isEmpty()) return
         val key = chatId ?: uid
         if (photoUploads.value.containsKey(key)) return
-        photoUploads.update { it + (key to "Подготовка фото…") }
+        photoUploads.update { it + (key to "Подготовка файла…") }
         viewModelScope.launch {
             val context = com.example.di.Injector.get().context.applicationContext
             try {
@@ -958,14 +958,14 @@ class AppViewModel(
                     ProfilePhotos.requireSyncedPrivacy(context, uid)
                 }
                 val urls = ProfilePhotos.publish(context, uid, sources, album, chatId) { current, count ->
-                    photoUploads.update { it + (key to "Загрузка фото $current из $count…") }
+                    photoUploads.update { it + (key to "Загрузка $current из $count…") }
                 }
                 if (chatId != null) {
                     ChannelCustomizationManager.updateAvatar(chatId, urls.first(), localEdit = true)
                 } else if (album == ProfilePhotos.Album.AVATAR) {
                     repository.syncAvatar(uid, urls.first())
                 }
-                android.widget.Toast.makeText(context, "Фото опубликовано", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(context, "Загрузка завершена", android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: ProfilePhotos.UnsyncedPhotoPrivacy) {
@@ -2711,7 +2711,8 @@ class AppViewModel(
         replySourceChatTitle: String? = null,
         replyIsFragmentQuote: Boolean = false,
         hideWithSpoiler: Boolean = false,
-        groupId: String? = null
+        groupId: String? = null,
+        roundVideo: Boolean = false
     ) {
         viewModelScope.launch {
             try {
@@ -2734,7 +2735,7 @@ class AppViewModel(
                     videoQualityLevel = videoQualityLevel,
                     isSpoiler = hideWithSpoiler,
                     groupId = groupId
-                )
+                ).let { if (roundVideo) org.json.JSONObject(it).put("type", "video_note").put("isRound", true).toString() else it }
                 sendMessage(
                     chatId = chatId,
                     senderId = senderId,
@@ -2745,7 +2746,7 @@ class AppViewModel(
                     replyToMessageId = replyToMessageId,
                     replyToMessageText = replyToMessageText,
                     mediaPath = uploadResult.downloadUrl,
-                    mediaType = "video",
+                    mediaType = if (roundVideo) "video_note" else "video",
                     sendAsIdentity = sendAsIdentity,
                     replyAuthorName = replyAuthorName,
                     replySourceChatId = replySourceChatId,
@@ -2756,7 +2757,9 @@ class AppViewModel(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("AppViewModel", "Attachment not sent", e)
-                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+                _moderationAlertMessage.value = (e as? com.example.data.PhotoFailure)?.notice
+                    ?: if (e is SecurityException || e is java.io.FileNotFoundException) "Нет доступа к файлу. Выберите его заново."
+                    else "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
             } finally {
                 com.example.data.FirebaseStorageManager.resetState()
             }
@@ -2823,7 +2826,9 @@ class AppViewModel(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("AppViewModel", "Attachment not sent", e)
-                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+                _moderationAlertMessage.value = (e as? com.example.data.PhotoFailure)?.notice
+                    ?: if (e is SecurityException || e is java.io.FileNotFoundException) "Нет доступа к файлу. Выберите его заново."
+                    else "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
             } finally {
                 com.example.data.FirebaseStorageManager.resetState()
             }
@@ -2902,7 +2907,9 @@ class AppViewModel(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("AppViewModel", "Attachment not sent", e)
-                _moderationAlertMessage.value = "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
+                _moderationAlertMessage.value = (e as? com.example.data.PhotoFailure)?.notice
+                    ?: if (e is SecurityException || e is java.io.FileNotFoundException) "Нет доступа к файлу. Выберите его заново."
+                    else "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
             } finally {
                 com.example.data.FirebaseStorageManager.resetState()
                 if (voiceNote && audioUri.scheme == "file") {

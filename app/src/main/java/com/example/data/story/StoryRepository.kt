@@ -13,6 +13,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
@@ -80,6 +85,47 @@ class StoryRepository {
         return record?.takeIf { it.expiresAt > now && !it.isArchived(now) }
     }
 
+    private val lastPublished = MutableStateFlow("")
+
+    private fun railwayStories(uid: String, path: String, activeOnly: Boolean) = flow {
+        while (safeCurrentFirebaseUser()?.uid == uid) {
+            val version = lastPublished.value
+            val records = try {
+                val rows = com.example.data.RailwayPhotos.read(uid, "stories/$path").getJSONArray("stories")
+                List(rows.length()) { index ->
+                    val data = rows.getJSONObject(index)
+                    fun strings(key: String): List<String> {
+                        val array = data.optJSONArray(key) ?: return emptyList()
+                        return List(array.length()) { array.getString(it) }
+                    }
+                    StoryRecord(
+                        id = data.getString("id"), owner = data.getString("owner"),
+                        ownerType = data.getString("ownerType"), publisherId = data.optString("publisherId"),
+                        ownerName = data.optString("ownerName"), ownerAvatar = data.optString("ownerAvatar"),
+                        mediaUrl = data.optString("mediaUrl"), mediaType = data.optString("mediaType"),
+                        musicUrl = data.optString("musicUrl").ifBlank { null }, caption = data.optString("caption"),
+                        privacy = data.optString("privacy"), durationHours = data.optInt("durationHours"),
+                        expiresAt = data.optLong("expiresAt"), archiveAt = data.optLong("archiveAt"),
+                        createdAt = data.optLong("createdAt"), editedAt = data.optLong("editedAt"),
+                        allowScreenshots = data.optBoolean("allowScreenshots"),
+                        reactionsCount = data.optLong("reactionsCount"), viewersCount = data.optLong("viewersCount"),
+                        reactionEmoji = data.optString("reactionEmoji").ifBlank { null },
+                        audienceUserIds = strings("audienceUserIds"), stickers = strings("stickers"),
+                        oneView = data.optBoolean("oneView"), showOnProfile = data.optBoolean("showOnProfile"),
+                        album = data.optString("album")
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { emptyList() }
+            if (safeCurrentFirebaseUser()?.uid != uid) break
+            val now = System.currentTimeMillis()
+            val visible = records.filter { !activeOnly || it.expiresAt > now && !it.isArchived(now) }
+            emit(if (path == "feed") visible.sortedBy { it.createdAt } else visible)
+            withTimeoutOrNull(30000L) { lastPublished.first { it != version } }
+        }
+    }
+
     fun observeFeed(uid: String): Flow<List<StoryRecord>> = callbackFlow {
         if (uid.isBlank()) {
             close()
@@ -104,9 +150,8 @@ class StoryRepository {
             registrations += bounded.addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     android.util.Log.w("StoryFeed", "Story query failed: $key", error)
-                    if (activeOnly && System.currentTimeMillis() - since >= 80_000L) {
-                        launch { attach(key, query) }
-                    }
+                    close(error)
+                    return@addSnapshotListener
                 }
                 synchronized(snapshots) {
                     snapshots[key] = snapshot?.documents.orEmpty().mapNotNull { it.toStoryRecord() }
@@ -131,7 +176,7 @@ class StoryRepository {
         }
     }.conflate().catch { error ->
         if (error is CancellationException) throw error
-        emit(emptyList())
+        emitAll(railwayStories(uid, "feed", true))
     }.flowOn(Dispatchers.IO)
 
     fun observeOwner(owner: String, includeArchived: Boolean = true): Flow<List<StoryRecord>> = callbackFlow {
@@ -156,7 +201,8 @@ class StoryRepository {
         awaitClose { registration.remove() }
     }.conflate().catch { error ->
         if (error is CancellationException) throw error
-        emit(emptyList())
+        if (safeCurrentFirebaseUser()?.uid == owner) emitAll(railwayStories(owner, "archive", !includeArchived))
+        else emit(emptyList())
     }.flowOn(Dispatchers.IO)
 
     fun profileStories(owner: String, ownerType: String, uid: String): Flow<List<StoryRecord>> = callbackFlow {
@@ -171,13 +217,20 @@ class StoryRepository {
         val listeners = queries.mapIndexed { key, query ->
             query.orderBy("createdAt", Query.Direction.DESCENDING).limit(MAX_OWNER)
                 .addSnapshotListener { snapshot, error ->
-                    if (error != null) android.util.Log.w("StoryFeed", "Profile unavailable", error)
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
                     results[key] = snapshot?.documents.orEmpty().mapNotNull { it.toStoryRecord() }
                     trySend(results.values.flatten().distinctBy { it.id }.sortedByDescending { it.createdAt })
                 }
         }
         awaitClose { listeners.forEach { it.remove() } }
-    }.conflate().flowOn(Dispatchers.IO)
+    }.conflate().catch { error ->
+        if (error is CancellationException) throw error
+        if (owner.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && ownerType in VALID_OWNER_TYPES)
+            emitAll(railwayStories(uid, "pinned?owner=$owner&type=$ownerType", false))
+    }.flowOn(Dispatchers.IO)
 
     suspend fun publish(
         owner: String,
@@ -233,7 +286,11 @@ class StoryRepository {
         )
         require(album.length <= 48 && !(oneView && showOnProfile))
         val profileFields = if (showOnProfile) mapOf("showOnProfile" to true, "album" to album.trim()) else emptyMap()
-        document.set(fields + profileFields).await()
+        val serverFields = setOf("publisherId", "createdAt", "editedAt", "expiresAt", "archiveAt",
+            "reactionEmoji", "reactionsCount", "viewersCount")
+        com.example.data.RailwayPhotos.update(actorId, "stories",
+            (fields + profileFields).filterKeys { it !in serverFields })
+        lastPublished.value = document.id
         StoryRecord(
             id = document.id, owner = owner, publisherId = actorId, ownerType = ownerType,
             ownerName = ownerName.trim(), ownerAvatar = ownerAvatar.trim(),

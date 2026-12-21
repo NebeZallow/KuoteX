@@ -234,7 +234,7 @@ object ChatFileTransferManager {
         FileUploadResult(
             downloadUrl = remoteUrl ?: persistedUri.toString(),
             localUri = persistedUri.toString(),
-            storagePath = if (uploaded && !resolvedMime.startsWith("image/", true)) storagePath else "",
+            storagePath = "",
             fileName = resolvedName,
             sizeBytes = actualSize,
             mimeType = resolvedMime,
@@ -317,7 +317,7 @@ object ChatFileTransferManager {
         AudioUploadResult(
             downloadUrl = remoteUrl ?: persistedUri.toString(),
             localUri = persistedUri.toString(),
-            storagePath = if (uploaded) storagePath else "",
+            storagePath = "",
             fileName = normalizedName,
             title = finalTitle,
             artist = finalArtist,

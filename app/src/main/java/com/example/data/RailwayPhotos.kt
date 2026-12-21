@@ -1,5 +1,7 @@
 package com.example.data
 
+import kotlinx.coroutines.ensureActive
+
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -22,11 +24,11 @@ import java.util.concurrent.TimeUnit
 internal class PhotoFailure(val status: Int) : IOException("Photo API HTTP $status") {
     val notice get() = when (status) {
         401 -> "Для загрузки фото войдите в аккаунт заново."
-        403 -> "Нет прав менять фото этого чата."
-        413 -> "Слишком большое фото. Выберите файл до 20 МБ или включите сжатие."
-        415, 400 -> "Не удалось прочитать изображение. Выберите другое фото."
+        403 -> "Нет прав на публикацию в выбранном профиле или чате."
+        413 -> "Лимит фото — 20 МБ, видео и других файлов — 200 МБ."
+        415, 400 -> "Проверьте формат файла и параметры публикации."
         429 -> "Слишком много загрузок. Повторите чуть позже."
-        else -> "Сервис фотографий временно недоступен. Повторите позже."
+        else -> "Медиасервис временно недоступен. Повторите позже."
     }
 }
 
@@ -38,7 +40,7 @@ internal object RailwayPhotos {
     private val client by lazy {
         OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false)
             .writeTimeout(90, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
-            .callTimeout(150, TimeUnit.SECONDS).build()
+            .callTimeout(540, TimeUnit.SECONDS).build()
     }
 
     private val photoUrl by lazy { Regex(Regex.escape(origin) + "/v1/photos/[0-9a-f]{64}") }
@@ -51,7 +53,9 @@ internal object RailwayPhotos {
     suspend fun upload(file: File, mime: String, uid: String = safeCurrentFirebaseUser()?.uid.orEmpty(),
                        progress: (Long, Long) -> Unit = { _, _ -> }): String {
         val size = file.length()
-        if (size > 20L * 1024 * 1024) throw PhotoFailure(413)
+        val image = mime.startsWith("image/", true)
+        if (size <= 0L) throw PhotoFailure(400)
+        if (size > (if (image) 20L else 200L) * 1024 * 1024) throw PhotoFailure(413)
         val body = object : RequestBody() {
             override fun contentType() = mime.substringBefore(';').toMediaType()
             override fun contentLength() = size
@@ -68,17 +72,44 @@ internal object RailwayPhotos {
                 }
             }
         }
-        return publish(uid, "image", null, listOf(body)).single()
+        return publish(uid, if (image) "image" else "media", null, listOf(body)).single()
     }
 
-    suspend fun uploadJpegs(uid: String, folder: String, chatId: String?, images: List<ByteArray>): List<String> =
-        publish(uid, if (chatId == null) folder else "chat", chatId,
-            images.map { it.toRequestBody("image/jpeg".toMediaType()) })
+    suspend fun uploadUri(context: android.content.Context, uri: android.net.Uri, uid: String, fallback: String) =
+        withContext(Dispatchers.IO) {
+            require(uri.scheme == "content" || uri.scheme == "file")
+            val resolver = context.contentResolver
+            val temp = File.createTempFile("railway-", ".media", context.cacheDir)
+            try {
+                requireNotNull(resolver.openInputStream(uri)).use { input ->
+                    temp.outputStream().use { out ->
+                        val buffer = ByteArray(65536)
+                        var total = 0L
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > 200L * 1024 * 1024) throw PhotoFailure(413)
+                            out.write(buffer, 0, count)
+                        }
+                    }
+                }
+                upload(temp, resolver.getType(uri) ?: fallback, uid)
+            } finally {
+                temp.delete()
+            }
+        }
 
-    private suspend fun publish(uid: String, kind: String, chatId: String?, parts: List<RequestBody>): List<String> =
+    suspend fun uploadJpegs(uid: String, folder: String, chatId: String?, images: List<ByteArray>, videos: Map<Int, String> = emptyMap()): List<String> =
+        publish(uid, if (chatId == null) folder else "chat", chatId,
+            images.map { it.toRequestBody("image/jpeg".toMediaType()) }, videos)
+
+    private suspend fun publish(uid: String, kind: String, chatId: String?, parts: List<RequestBody>, videos: Map<Int, String> = emptyMap()): List<String> =
         withContext(Dispatchers.IO) {
             val url = "$origin/v1/photos/$kind".toHttpUrl().newBuilder().apply {
                 if (chatId != null) addPathSegment(chatId)
+                videos.forEach { (index, value) -> addQueryParameter("video$index", value.substringAfterLast('/')) }
             }.build()
             val body = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
                 parts.forEachIndexed { i, part -> addFormDataPart("photo", "photo-$i", part) }

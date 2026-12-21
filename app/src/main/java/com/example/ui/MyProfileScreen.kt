@@ -96,6 +96,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     val headerState = rememberSpringProfileHeaderState(listState = listState)
     val scope = rememberCoroutineScope()
 
+    val videos = rememberAvatarVideos(activeAccount.id)
     val userAvatarsList = rememberAccountPhotos(activeAccount.id, activeAccount.profilePicUrl)
     val publications = rememberAccountPhotos(activeAccount.id, album = ProfilePhotos.Album.PUBLICATION)
     val actualAvatarCount = userAvatarsList.size.coerceAtLeast(1)
@@ -191,7 +192,10 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 }
                         ) {
                             val video = vipOptions?.get("avatar").orEmpty()
-                            if (page == 0 && video.isNotBlank()) {
+                            val uploadedVideo = photo?.let { videos[it] }
+                            if (uploadedVideo != null && page == currentAvatarIndex) {
+                                com.example.ui.vip.VipVideo(uploadedVideo, Modifier.fillMaxSize())
+                            } else if (page == 0 && video.isNotBlank()) {
                                 com.example.ui.vip.VipVideo(video, Modifier.fillMaxSize())
                             } else if (photo == null) {
                                 ProfileInitials(activeAccount.displayName, Modifier.fillMaxSize(), large = true)
@@ -390,7 +394,7 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                             onClick = {
                                 photoPickerLauncher.launch(
                                     androidx.activity.result.PickVisualMediaRequest(
-                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                                        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo
                                     )
                                 )
                             }

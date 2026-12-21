@@ -172,12 +172,15 @@ fun AccountScreen(
                 
                 // Avatar section
                 item {
+                    val pickerContext = androidx.compose.ui.platform.LocalContext.current
                     var showCropDialog by remember { mutableStateOf<Uri?>(null) }
                     val photoPickerLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.PickVisualMedia(),
                         onResult = { uri ->
                             if (uri != null) {
-                                showCropDialog = uri
+                                if (activeAccount != null && pickerContext.contentResolver.getType(uri)?.startsWith("video/") == true) {
+                                    appViewModel.publishPhotos(activeAccount.id, listOf(uri))
+                                } else showCropDialog = uri
                             }
                         }
                     )
@@ -189,7 +192,7 @@ fun AccountScreen(
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                                 .clickable { 
-                                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                                 },
                             contentAlignment = Alignment.Center
                         ) {

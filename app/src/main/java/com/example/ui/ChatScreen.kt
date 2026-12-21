@@ -483,7 +483,13 @@ fun ChatScreen(
     var inputMode by rememberSaveable(chatId) { mutableStateOf(com.example.ui.components.ChatInputMode.VOICE) }
     var isVoiceRecording by remember { mutableStateOf(false) }
     val voiceRecorder = rememberVoiceRecorder(chatId) { isVoiceRecording = false }
-    var isVideoRecording by remember { mutableStateOf(false) }
+    val captureRoundVideo = rememberRoundCamera(chatId, activeAccount?.id) { uri, uid ->
+        viewModel.uploadAndSendVideo(
+            context = com.example.di.Injector.get().context.applicationContext,
+            chatId = chatId, senderId = uid, videoUri = uri,
+            expiresIn = expiresIn, roundVideo = true
+        )
+    }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var showMediaPanel by remember { mutableStateOf(false) }
     var mediaPanelInitialTab by remember { mutableStateOf(MediaPanelTab.EMOJI) }
@@ -512,10 +518,10 @@ fun ChatScreen(
         MediaExpressionManager.getSuggestedStickersForInput(inputText)
     }
 
-    LaunchedEffect(isVoiceRecording, isVideoRecording) {
-        if (isVoiceRecording || isVideoRecording) {
+    LaunchedEffect(isVoiceRecording) {
+        if (isVoiceRecording) {
             recordingSeconds = 0
-            while (isVoiceRecording || isVideoRecording) {
+            while (isVoiceRecording) {
                 kotlinx.coroutines.delay(1000L)
                 recordingSeconds++
             }
@@ -1652,7 +1658,7 @@ fun ChatScreen(
 
                     // Inline @sounds Floating Search & Preview Popup
                     AnimatedVisibility(
-                        visible = inlineSoundsQuery != null && !isVoiceRecording && !isVideoRecording
+                        visible = inlineSoundsQuery != null && !isVoiceRecording
                     ) {
                         InlineSoundsPopup(
                             query = inlineSoundsQuery.orEmpty(),
@@ -1708,7 +1714,7 @@ fun ChatScreen(
                         com.example.ui.bot.resolveInlineBotComposerState(inputText, inlineBots)
                     }
                     AnimatedVisibility(
-                        visible = inlineSoundsQuery == null && inlineBotState != null && !isVoiceRecording && !isVideoRecording
+                        visible = inlineSoundsQuery == null && inlineBotState != null && !isVoiceRecording
                     ) {
                         inlineBotState?.let { botState ->
                             com.example.ui.bot.InlineBotQueryPopup(
@@ -1759,7 +1765,7 @@ fun ChatScreen(
 
                     // Inline Emoji-to-Sticker Hint Bar
                     AnimatedVisibility(
-                        visible = inlineSoundsQuery == null && inlineBotState == null && suggestedStickers.isNotEmpty() && !isVoiceRecording && !isVideoRecording
+                        visible = inlineSoundsQuery == null && inlineBotState == null && suggestedStickers.isNotEmpty() && !isVoiceRecording
                     ) {
                         Surface(
                             modifier = Modifier
@@ -1847,7 +1853,7 @@ fun ChatScreen(
                     }
 
                     AnimatedVisibility(
-                        visible = inlineSoundsQuery == null && slashMenuCommands.isNotEmpty() && !isVoiceRecording && !isVideoRecording
+                        visible = inlineSoundsQuery == null && slashMenuCommands.isNotEmpty() && !isVoiceRecording
                     ) {
                         Surface(
                             modifier = Modifier
@@ -1903,7 +1909,7 @@ fun ChatScreen(
 
                     AnimatedVisibility(
                         visible = inlineBotResults.isNotEmpty() && inlineBotResultSource != null &&
-                            inlineSoundsQuery == null && !isVoiceRecording && !isVideoRecording
+                            inlineSoundsQuery == null && !isVoiceRecording
                     ) {
                         Surface(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
@@ -2028,7 +2034,7 @@ fun ChatScreen(
                             currentCustomBot?.miniAppMenuButtonForChat()
                         }
                         val leftMiniAppUrl = miniAppMenuButton?.url
-                        val showLeftMiniAppButton = !isVoiceRecording && !isVideoRecording && (isBotFatherChat || leftMiniAppUrl != null)
+                        val showLeftMiniAppButton = !isVoiceRecording && (isBotFatherChat || leftMiniAppUrl != null)
 
                         Surface(
                             modifier = Modifier
@@ -2047,7 +2053,7 @@ fun ChatScreen(
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 AnimatedVisibility(
-                                    visible = (currentForwardDraft != null || replyingToMessage != null) && !isVoiceRecording && !isVideoRecording,
+                                    visible = (currentForwardDraft != null || replyingToMessage != null) && !isVoiceRecording,
                                     enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
                                     exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut()
                                 ) {
@@ -2274,14 +2280,13 @@ fun ChatScreen(
                                         }
                                     }
 
-                                    if (isVoiceRecording || isVideoRecording) {
+                                    if (isVoiceRecording) {
                                         com.example.ui.components.TelegramRecordingBar(
                                             mode = inputMode,
                                             recordingSeconds = recordingSeconds,
                                             onCancel = {
                                                 voiceRecorder.cancel()
                                                 isVoiceRecording = false
-                                                isVideoRecording = false
                                                 recordingSeconds = 0
                                             },
                                             modifier = Modifier
@@ -2728,7 +2733,7 @@ fun ChatScreen(
                                         } else {
                                             com.example.ui.components.TelegramRecordActionButton(
                                                 mode = inputMode,
-                                                isRecording = isVoiceRecording || isVideoRecording,
+                                                isRecording = isVoiceRecording,
                                                 modifier = Modifier.size(actionCircleSize),
                                                 onToggleMode = {
                                                     inputMode = if (inputMode == com.example.ui.components.ChatInputMode.VOICE) {
@@ -2744,40 +2749,13 @@ fun ChatScreen(
                                                 },
                                                 onStartRecording = { mode ->
                                                     if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
-                                                        isVideoRecording = true
+                                                        captureRoundVideo()
                                                     } else {
                                                         isVoiceRecording = voiceRecorder.begin()
                                                     }
                                                 },
                                                 onStopAndSend = { mode ->
-                                                    if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
-                                                        if (isVideoRecording) {
-                                                            val duration = recordingSeconds.coerceAtLeast(1)
-                                                            val minutes = duration / 60
-                                                            val seconds = duration % 60
-                                                            val durationStr = if (minutes > 0) String.format("%d:%02d", minutes, seconds) else String.format("0:%02d", seconds)
-                                                            val videoDocData = """{"type":"video_note","duration":"$durationStr","durationSeconds":$duration,"isRound":true,"width":480,"height":480}"""
-                                                            viewModel.sendMessage(
-                                                                chatId = chatId,
-                                                                senderId = activeAccount?.id ?: "",
-                                                                text = "📹 Видеосообщение ($durationStr)",
-                                                                audioPath = null,
-                                                                expiresIn = expiresIn,
-                                                                documentData = videoDocData,
-                                                                replyToMessageId = replyingToMessage?.id,
-                                                                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                                                mediaPath = "video_note_${System.currentTimeMillis()}.mp4",
-                                                                mediaType = "video_note",
-                                                                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null,
-                                                                replyAuthorName = activeReplyAuthorName,
-                                                                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
-                                                                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
-                                                                replyIsFragmentQuote = activeReplyIsFragment
-                                                            )
-                                                            clearActiveReply()
-                                                        }
-                                                        isVideoRecording = false
-                                                    } else {
+                                                    if (mode != com.example.ui.components.ChatInputMode.VIDEO) {
                                                         if (isVoiceRecording) {
                                                             val voice = voiceRecorder.finish()
                                                             if (voice != null) {
@@ -2798,7 +2776,6 @@ fun ChatScreen(
                                                 onCancelRecording = {
                                                     voiceRecorder.cancel()
                                                     isVoiceRecording = false
-                                                    isVideoRecording = false
                                                     recordingSeconds = 0
                                                 }
                                             )
@@ -2811,7 +2788,7 @@ fun ChatScreen(
 
                     // Inline Telegram Emoji | GIF | Stickers Panel
                     AnimatedVisibility(
-                        visible = showMediaPanel && !isVoiceRecording && !isVideoRecording,
+                        visible = showMediaPanel && !isVoiceRecording,
                         enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
                         exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
                     ) {
@@ -6589,17 +6566,7 @@ fun ChatScreen(
             )
         }
 
-        if (isVideoRecording) {
-            com.example.ui.components.TelegramVideoNoteRecordingOverlay(
-                recordingSeconds = recordingSeconds,
-                onCancel = {
-                    isVideoRecording = false
-                    recordingSeconds = 0
-                }
-            )
-        }
-
-        if (!isSelectionMode && !isSearchMode && !showMediaPanel && !showLightboxViewer && !isVideoRecording && !isVoiceRecording) {
+        if (!isSelectionMode && !isSearchMode && !showMediaPanel && !showLightboxViewer && !isVoiceRecording) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)

@@ -361,6 +361,7 @@ fun ProfileScreen(
         initialValue = viewModel.getUserRatingState(userId = userId, isOwnProfile = isMe)
     )
 
+    val videos = rememberAvatarVideos(userId)
     val publicAvatars = rememberAccountPhotos(userId, profile?.profilePicUrl)
     val localAvatar = if (savedContact != null) rememberContactPhoto(activeAccount?.id, userId) else null
     val userAvatarsList = if (localAvatar != null) listOf(localAvatar) + publicAvatars else publicAvatars
@@ -462,7 +463,10 @@ fun ProfileScreen(
                                     if (photo != null) showAvatarViewer = true
                                 }
                         ) {
-                            if (photo == null) {
+                            val uploadedVideo = photo?.let { videos[it] }
+                            if (uploadedVideo != null && page == profilePagerState.currentPage) {
+                                com.example.ui.vip.VipVideo(uploadedVideo, Modifier.fillMaxSize())
+                            } else if (photo == null) {
                                 ProfileInitials(displayName, Modifier.fillMaxSize(), large = true)
                             } else AsyncImage(
                                 model = ImageRequest.Builder(context)

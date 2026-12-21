@@ -48,6 +48,24 @@ object ProfilePhotos {
 
     // Refresh matching active screens immediately after an upload. Other devices
     // revalidate while visible. Never reuse a visitor's response across accounts.
+    fun avatarVideos(owner: String): Flow<Map<String, String>> = flow {
+        if (!validId.matches(owner)) return@flow
+        val viewer = safeCurrentFirebaseUser()?.uid ?: return@flow
+        while (safeCurrentFirebaseUser()?.uid == viewer) {
+            val version = changes.value[owner]
+            val videos = try {
+                val data = reads.withPermit { RailwayPhotos.read(viewer, "albums/$owner/avatars").optJSONObject("videos") }
+                data?.keys()?.asSequence()?.associateWith { data.getString(it) }
+                    ?.filterValues { RailwayPhotos.accepts(it) }.orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { emptyMap() }
+            if (safeCurrentFirebaseUser()?.uid != viewer) return@flow
+            if (changes.value[owner] == version) emit(videos)
+            withTimeoutOrNull(120000L) { changes.first { it[owner] != version } }
+        }
+    }.distinctUntilChanged()
+
     private fun observe(key: String, path: String): Flow<List<String>> = flow {
         if (!validId.matches(key)) return@flow
         val viewer = safeCurrentFirebaseUser()?.uid ?: return@flow
@@ -124,12 +142,22 @@ object ProfilePhotos {
         require(sources.size in 1..10)
         require(chatId == null || (validId.matches(chatId) && sources.size == 1 && album == Album.AVATAR))
         checkOwner(uid)
+        val videos = mutableMapOf<Int, String>()
         val images = sources.mapIndexed { index, source ->
             checkOwner(uid)
             onProgress(index + 1, sources.size)
-            prepareJpeg(context, source)
+            if (chatId == null && album == Album.AVATAR &&
+                context.contentResolver.getType(source)?.startsWith("video/") == true) {
+                val retriever = android.media.MediaMetadataRetriever()
+                val cover = try {
+                    retriever.setDataSource(context, source)
+                    encodeJpeg(requireNotNull(retriever.getFrameAtTime(0)), 1)
+                } finally { retriever.release() }
+                videos[index] = RailwayPhotos.uploadUri(context, source, uid, "video/mp4")
+                cover
+            } else prepareJpeg(context, source)
         }
-        val urls = RailwayPhotos.uploadJpegs(uid, album.folder, chatId, images)
+        val urls = RailwayPhotos.uploadJpegs(uid, album.folder, chatId, images, videos)
         urls.forEachIndexed { index, url ->
             // A local cache failure must not turn a committed publication into a retry.
             runCatching {
@@ -176,6 +204,10 @@ object ProfilePhotos {
             open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
         }.getOrDefault(1)
         val original = requireNotNull(open().use { BitmapFactory.decodeStream(it, null, options) })
+        return encodeJpeg(original, orientation)
+    }
+
+    private fun encodeJpeg(original: Bitmap, orientation: Int): ByteArray {
         val transform = Matrix().apply {
             val scale = (1280f / maxOf(original.width, original.height)).coerceAtMost(1f)
             setScale(scale, scale)

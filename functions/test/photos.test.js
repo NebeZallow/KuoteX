@@ -14,11 +14,12 @@ async function api(t, opts = {}) {
     async stat(id) {
       const file = saved.get(id);
       if (!file) throw Object.assign(new Error(), { $metadata: { httpStatusCode: 404 } });
-      return { ContentLength: file.bytes.length, ContentType: file.type };
+      return { ContentLength: file.bytes.length, ContentType: file.type, Metadata: { uploader: file.uid } };
     },
-    async put(id, bytes, type) {
+    async put(id, bytes, type, uid) {
+      if (!Buffer.isBuffer(bytes)) bytes = await require("node:stream/consumers").buffer(bytes);
       if (opts.failSecond && saved.size) throw new Error("offline");
-      saved.set(id, { bytes, type });
+      saved.set(id, { bytes, type, uid });
     },
     async remove(id) { saved.delete(id); },
     async get(id) {
@@ -28,7 +29,12 @@ async function api(t, opts = {}) {
     }
   };
   const chat = { exists: true, get: k => ({ ownerId: "alice", editors: ["bob"] })[k] };
+  const query = {
+    orderBy: () => query, limit: () => query,
+    get: async () => ({ docs: opts.rows.map(data => ({ data: () => data })) })
+  };
   const path = name => ({
+    where: () => query,
     orderBy: () => ({ limit: count => ({ get: async () => ({
       docs: docs.filter(([id]) => id.startsWith(name + "/")).slice(0, count)
         .map(([, data]) => ({get: key => data[key]}))
@@ -41,6 +47,10 @@ async function api(t, opts = {}) {
     batch: () => ({ create: (ref, data) => docs.push([ref.name, data]), commit: async () => {} }),
     runTransaction: cb => cb({
       get: async ref => {
+        if (ref.name.startsWith("stories/")) {
+          const data = docs.find(([name]) => name === ref.name)?.[1];
+          return { exists: !!data, get: k => data?.[k] };
+        }
         if (ref.name.startsWith("chats/")) {
           const data = ref.name.includes("/messages/") ? docs.find(([name]) => name === ref.name)?.[1] : opts.chat;
           return { exists: !!data, get: k => data?.[k] };
@@ -180,4 +190,68 @@ test("only participants can send a Railway photo, retries do not duplicate unrea
   assert.equal((await post(group)).status, 200);
   opts.chat.isChannel = true;
   assert.equal((await post(group)).status, 403);
+});
+
+const movie = Buffer.concat([Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex"), Buffer.alloc(5000)]);
+const story = { id: "story1", owner: "alice", ownerType: "profile", ownerName: "Alice", ownerAvatar: "",
+  mediaType: "video", caption: "", durationHours: 24, privacy: "selected", audienceUserIds: ["bob"],
+  stickers: [], musicUrl: "", oneView: false, allowScreenshots: true };
+
+test("video messages preserve trim, duration and round playback without sender paths", async t => {
+  const { send, put, docs } = await api(t, { chat: { participants: ["alice", "bob"] } });
+  const [mediaPath] = (await (await send("media", [movie])).json()).urls;
+  const data = { chatId: "direct_alice_bob", id: "round1", receiverId: "bob", text: "",
+    timestamp: Date.now(), mediaType: "video_note", mediaPath,
+    documentData: JSON.stringify({ trimStartMs: 20, durationMs: 1000, localUri: "bad" }) };
+  assert.equal((await put("messages", "alice", data)).status, 200);
+  const info = JSON.parse(docs[0][1].documentData);
+  assert.equal(info.isRound, true);
+  assert.equal(info.durationMs, 1000);
+  assert.equal(info.trimStartMs, 20);
+  assert.equal(info.localUri, undefined);
+  assert.equal((await put("messages", "alice", { ...data, mediaType: "photo" })).status, 415);
+});
+
+test("story checks uploader, profile, audience and expiry and supports safe retries", async t => {
+  const { send, put, docs } = await api(t);
+  const [mediaUrl] = (await (await send("media", [movie])).json()).urls;
+  const post = (changes = {}, uid = "alice") => put("stories", uid, { ...story, mediaUrl, ...changes });
+  assert.equal((await post({ owner: "bob" })).status, 403);
+  assert.equal((await post({ owner: "bob" }, "bob")).status, 403);
+  assert.equal((await post({ ownerType: "channel" })).status, 403);
+  assert.equal((await post({ audienceUserIds: [] })).status, 400);
+  assert.equal((await post({ durationHours: 72 })).status, 400);
+  assert.equal((await post({ oneView: true, showOnProfile: true })).status, 400);
+  assert.equal((await post({ publisherId: "bob" })).status, 201);
+  assert.equal((await post()).status, 200);
+  assert.equal(docs.length, 1);
+  assert.equal(docs[0][1].publisherId, "alice");
+  assert.ok(Math.abs(docs[0][1].expiresAt - Date.now() - 86400000) < 5000);
+  const [photo] = (await (await send("image", [png])).json()).urls;
+  assert.equal((await post({ id: "second", mediaUrl: photo, mediaType: "photo" })).status, 201);
+});
+
+test("avatar video follows cover visibility and rejects another uploader", async t => {
+  const { send, get } = await api(t, { rule: { open: false, allow: [], deny: [] } });
+  const [video] = (await (await send("media", [movie])).json()).urls;
+  const path = "avatars?video0=" + video.split("/").pop();
+  assert.equal((await send(path, [jpg], "bob")).status, 403);
+  const [cover] = (await (await send(path, [jpg])).json()).urls;
+  const album = "albums/alice/avatars";
+  assert.equal((await get(album, "bob")).status, 403);
+  assert.equal((await (await get(album, "alice")).json()).videos[cover], video);
+});
+
+test("feed and pinned stories enforce audience before serializing links", async t => {
+  const data = { ...story, expiresAt: { toMillis: () => Date.now() + 100000 }, showOnProfile: true };
+  const { get } = await api(t, { rows: [data, { ...data, id: "other", audienceUserIds: ["carol"] }] });
+  for (const endpoint of ["stories/feed", "stories/pinned?owner=alice&type=profile"]) {
+    const result = (await (await get(endpoint, "bob")).json()).stories;
+    assert.equal(result.length, 1);
+    assert.equal(result[0].id, story.id);
+    assert.equal(result[0].audienceUserIds, undefined);
+    assert.deepEqual((await (await get(endpoint, "dan")).json()).stories, []);
+  }
+  assert.deepEqual((await (await get("stories/archive", "dan")).json()).stories, []);
+  assert.equal((await (await get("stories/archive", "alice")).json()).stories.length, 2);
 });

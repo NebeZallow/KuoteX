@@ -35,12 +35,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.ui.components.VideoPlayerView
 import com.example.ui.editor.*
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
-import java.util.UUID
 
 internal fun storyAudience(privacy: TelegramStoryAudience, registered: Set<String>, close: Set<String>,
                            selected: Set<String>): List<String> = when (privacy) {
@@ -177,14 +173,9 @@ fun StoryComposerSheet(
         val audience = privacy.name.lowercase()
         val targets = recipients
         scope.launch {
-            val refs = mutableListOf<com.google.firebase.storage.StorageReference>()
-            suspend fun upload(uri: Uri, fallback: String): String {
-                val ref = FirebaseStorage.getInstance().reference.child("stories/$ownerId/${UUID.randomUUID()}")
-                val mime = context.contentResolver.getType(uri) ?: fallback
-                ref.putFile(uri, StorageMetadata.Builder().setContentType(mime).build()).await()
-                refs.add(ref)
-                return ref.downloadUrl.await().toString()
-            }
+            val actor = account?.id.orEmpty()
+            suspend fun upload(uri: Uri, fallback: String) =
+                com.example.data.RailwayPhotos.uploadUri(context, uri, actor, fallback)
             try {
                 val url = mediaUri?.let { source ->
                     if (video) upload(source, "video/mp4")
@@ -201,13 +192,16 @@ fun StoryComposerSheet(
                     audience, duration, screenshots && !once, targets, shownStickers.toList(), sound, once, pin && !once, if (pin && !once) album else "") { result ->
                     busy = false
                     result.onSuccess { prefs.edit().remove(draftKey).apply(); onDismiss() }
-                        .onFailure { error = "Не удалось опубликовать историю. Проверьте подключение и права доступа." }
+                        .onFailure { error = (it as? com.example.data.PhotoFailure)?.notice ?: "Не удалось опубликовать историю. Проверьте параметры истории и подключение." }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                refs.forEach { it.delete() }
-                error = "Не удалось загрузить медиа. Проверьте подключение или выберите файл заново."
+            } catch (e: Exception) {
+                error = when (e) {
+                    is com.example.data.PhotoFailure -> e.notice
+                    is SecurityException, is java.io.FileNotFoundException -> "Нет доступа к файлу. Выберите его заново."
+                    else -> "Не удалось загрузить медиа. Проверьте подключение и повторите попытку."
+                }
                 busy = false
             }
         }

@@ -111,3 +111,12 @@ internal fun ProfilePublications(photos: List<String>, archive: Boolean = false)
         Spacer(Modifier.height(96.dp))
     }
 }
+
+@Composable
+internal fun rememberAvatarVideos(owner: String): Map<String, String> =
+    key(owner, LocalActiveAccount.current?.id) {
+        val context = LocalContext.current
+        val videos by remember { ProfilePhotos.avatarVideos(owner) }
+            .collectAsStateWithLifecycle(initialValue = emptyMap())
+        videos.mapKeys { ProfilePhotos.model(context, it.key) }
+    }

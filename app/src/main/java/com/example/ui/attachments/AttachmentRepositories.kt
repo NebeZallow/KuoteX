@@ -114,15 +114,19 @@ object AttachmentMediaRepository {
                 val fullVideo = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
                 val selectedOnly = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
                 when {
-                    fullImages || fullVideo -> GalleryAccessLevel.FULL
-                    selectedOnly -> GalleryAccessLevel.LIMITED
+                    fullImages && fullVideo -> GalleryAccessLevel.FULL
+                    selectedOnly || fullImages || fullVideo -> GalleryAccessLevel.LIMITED
                     else -> GalleryAccessLevel.DENIED
                 }
             }
             Build.VERSION.SDK_INT >= 33 -> {
                 val images = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
                 val video = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-                if (images || video) GalleryAccessLevel.FULL else GalleryAccessLevel.DENIED
+                when {
+                    images && video -> GalleryAccessLevel.FULL
+                    images || video -> GalleryAccessLevel.LIMITED
+                    else -> GalleryAccessLevel.DENIED
+                }
             }
             else -> {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {

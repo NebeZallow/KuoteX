@@ -9,17 +9,13 @@ import com.example.utils.ImageCompressionManager
 import com.example.utils.ImageCompressionPreset
 import com.example.utils.ImageCompressionResult
 import com.example.utils.NetworkBandwidthMonitor
-import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.tasks.await
 import java.io.File
-import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.Locale
 
@@ -76,10 +72,7 @@ sealed class UploadProgressState {
     data class Failure(val error: String) : UploadProgressState()
 }
 
-/**
- * Shared attachment progress. Photos use Railway, while other attachment
- * types retain their existing Firebase Storage transport.
- */
+/** Railway transport for attachments, including original files, audio and video. */
 object FirebaseStorageManager {
 
     private const val TAG = "FirebaseStorageManager"
@@ -87,38 +80,7 @@ object FirebaseStorageManager {
     /** Only a completed upload with a download token can be shared with a second device. */
     internal suspend fun uploadAttachment(file: File?, path: String, mime: String): String? {
         if (file == null || !file.isFile || file.length() == 0L) return null
-        if (mime.startsWith("image/", ignoreCase = true)) {
-            return uploadPhoto(file, mime)
-        }
-        val size = file.length()
-        val timeout = 90_000L + (size / 128L).coerceAtMost(7_200_000L)
-        return try {
-            withTimeoutOrNull(timeout) {
-                val ref = FirebaseStorage.getInstance().reference.child(path)
-                val metadata = StorageMetadata.Builder()
-                    .setContentType(mime.ifBlank { "application/octet-stream" })
-                    .setCustomMetadata("ownerUid", safeCurrentFirebaseUser()?.uid.orEmpty())
-                    .build()
-                val task = ref.putFile(Uri.fromFile(file), metadata)
-                task.addOnProgressListener { snapshot ->
-                    val sent = snapshot.bytesTransferred
-                    _currentUploadState.value = UploadProgressState.Uploading(
-                        (sent.toFloat() / size).coerceIn(0.05f, 0.99f), sent, size
-                    )
-                }
-                try {
-                    task.await()
-                    ref.downloadUrl.await().toString().takeIf { it.startsWith("https://") }
-                } finally {
-                    if (!task.isComplete) task.cancel()
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Attachment upload failed", e)
-            null
-        }
+        return uploadPhoto(file, mime.ifBlank { "application/octet-stream" })
     }
 
     private suspend fun uploadPhoto(file: File, mime: String): String =
