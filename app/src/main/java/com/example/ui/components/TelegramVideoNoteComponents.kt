@@ -1,13 +1,7 @@
 package com.example.ui.components
 
-import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
-import android.widget.Toast
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -15,7 +9,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.*
@@ -24,25 +17,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 /**
  * Mode of the rightmost input action button in Telegram-style chat:
@@ -69,11 +53,17 @@ fun TelegramRecordActionButton(
     onStartRecording: (ChatInputMode) -> Unit,
     onStopAndSend: (ChatInputMode) -> Unit,
     onCancelRecording: () -> Unit,
+    onLockRecording: (() -> Unit)? = null,
+    onStartHandsFree: ((ChatInputMode) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val coroutineScope = rememberCoroutineScope()
     val currentMode by rememberUpdatedState(mode)
-    val currentIsRecording by rememberUpdatedState(isRecording)
+    val start by rememberUpdatedState(onStartRecording)
+    val stop by rememberUpdatedState(onStopAndSend)
+    val cancel by rememberUpdatedState(onCancelRecording)
+    val lock by rememberUpdatedState(onLockRecording)
+    val toggle by rememberUpdatedState(onToggleMode)
 
     // Pulse animation while recording
     val infiniteTransition = rememberInfiniteTransition(label = "rec_pulse")
@@ -110,54 +100,51 @@ fun TelegramRecordActionButton(
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = actionButtonDescription
-                onClick(label = "Переключить режим записи") {
-                    onToggleMode()
-                    true
+                if (!isRecording) {
+                    onClick(label = "Переключить режим записи") {
+                        onToggleMode()
+                        true
+                    }
+                    onStartHandsFree?.let { begin ->
+                        onLongClick(label = "Начать запись без удержания") {
+                            begin(mode)
+                            true
+                        }
+                    }
                 }
+
             }
             .pointerInput(mode) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val startTime = System.currentTimeMillis()
-                    var isHeld = false
-                    var isCancelled = false
-
-                    // Launch delay to detect hold / long press
+                    var held = false
+                    var finished = false
+                    var drag = Offset.Zero
                     val holdJob = coroutineScope.launch {
                         delay(220L)
-                        isHeld = true
-                        onStartRecording(currentMode)
+                        held = true
+                        start(currentMode)
                     }
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed) {
-                            // Finger lifted / released
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            drag += change.position - change.previousPosition
+                            if (held) change.consume()
+                            when {
+                                drag.x < -72.dp.toPx() -> {
+                                    if (held) cancel()
+                                }
+                                held && lock != null && drag.y < -64.dp.toPx() -> lock?.invoke()
+                                !change.pressed -> if (held) stop(currentMode) else toggle()
+                                else -> continue
+                            }
+                            finished = true
                             break
                         }
-
-                        // Check if user slid left to cancel (dragged > 120px left)
-                        val dragX = change.position.x - down.position.x
-                        if (dragX < -120f && isHeld) {
-                            isCancelled = true
-                            holdJob.cancel()
-                            onCancelRecording()
-                            break
-                        }
-                    }
-
-                    holdJob.cancel()
-                    val totalDuration = System.currentTimeMillis() - startTime
-
-                    if (isHeld) {
-                        if (!isCancelled) {
-                            // Release finger to send!
-                            onStopAndSend(currentMode)
-                        }
-                    } else if (totalDuration < 220L && !isCancelled) {
-                        // Quick click -> Toggle mode!
-                        onToggleMode()
+                    } finally {
+                        holdJob.cancel()
+                        if (held && !finished) cancel()
                     }
                 }
             },
@@ -211,7 +198,8 @@ fun TelegramRecordingBar(
     mode: ChatInputMode,
     recordingSeconds: Int,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    locked: Boolean = false
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "red_dot_anim")
     val dotAlpha by infiniteTransition.animateFloat(
@@ -281,13 +269,17 @@ fun TelegramRecordingBar(
         ) {
             Icon(
                 Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Slide to cancel",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                text = if (mode == ChatInputMode.VIDEO) "Отпустите — отправить" else "Смахните для отмены",
+                text = when {
+                    locked -> "Запись без удержания"
+                    mode == ChatInputMode.VIDEO -> "Отпустите для отправки"
+                    else -> "← отмена   ↑ запись без удержания"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
             )
@@ -300,7 +292,7 @@ fun TelegramRecordingBar(
         ) {
             Icon(
                 Icons.Filled.Delete,
-                contentDescription = "Cancel recording",
+                contentDescription = "Отменить запись",
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(20.dp)
             )
@@ -308,318 +300,13 @@ fun TelegramRecordingBar(
     }
 }
 
-/**
- * Camera preview inside circular window for video note recording.
- * Supports CameraX front/back camera with graceful simulated fallback.
- */
-@Composable
-fun CameraRoundPreview(
-    isFrontCamera: Boolean,
-    onToggleCameraFacing: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val hasCameraPermission = remember(context) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
-    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
-    var bindError by remember { mutableStateOf(false) }
-
-    DisposableEffect(lifecycleOwner, isFrontCamera, hasCameraPermission) {
-        if (hasCameraPermission) {
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-            cameraProviderFuture.addListener({
-                try {
-                    val provider = cameraProviderFuture.get()
-                    cameraProvider = provider
-                } catch (e: Exception) {
-                    bindError = true
-                }
-            }, ContextCompat.getMainExecutor(context))
-        }
-
-        onDispose {
-            try {
-                cameraProvider?.unbindAll()
-            } catch (_: Exception) {}
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .clip(CircleShape)
-            .background(Color(0xFF1E1E24)),
-        contentAlignment = Alignment.Center
-    ) {
-        if (hasCameraPermission && cameraProvider != null && !bindError) {
-            AndroidView(
-                factory = { ctx ->
-                    PreviewView(ctx).apply {
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    }
-                },
-                update = { previewView ->
-                    try {
-                        val provider = cameraProvider ?: return@AndroidView
-                        val selector = if (isFrontCamera) {
-                            CameraSelector.DEFAULT_FRONT_CAMERA
-                        } else {
-                            CameraSelector.DEFAULT_BACK_CAMERA
-                        }
-
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = previewView.surfaceProvider
-                        }
-
-                        provider.unbindAll()
-                        provider.bindToLifecycle(lifecycleOwner, selector, preview)
-                    } catch (e: Exception) {
-                        bindError = true
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            // Simulated live camera view with sleek ambient aesthetic & animated reticle
-            SimulatedCameraView(isFront = isFrontCamera)
-        }
-
-        // Camera flip button at top-right of circle
-        Surface(
-            shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.45f),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(14.dp)
-                .size(34.dp)
-                .clickable { onToggleCameraFacing() }
-        ) {
-            Icon(
-                Icons.Filled.Cameraswitch,
-                contentDescription = "Flip camera",
-                tint = Color.White,
-                modifier = Modifier.padding(7.dp)
-            )
-        }
-    }
-}
-
-/**
- * Simulated front/rear camera video view for emulator/environments without physical camera.
- */
-@Composable
-private fun SimulatedCameraView(isFront: Boolean) {
-    val infiniteTransition = rememberInfiniteTransition(label = "sim_cam")
-    val scannerPos by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "scanner"
-    )
-
-    val gradientColors = if (isFront) {
-        listOf(Color(0xFF1A237E), Color(0xFF006064), Color(0xFF004D40))
-    } else {
-        listOf(Color(0xFF2E7D32), Color(0xFF00838F), Color(0xFF1565C0))
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.radialGradient(gradientColors)),
-        contentAlignment = Alignment.Center
-    ) {
-        // Hologram user avatar silhouette
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.2f),
-                modifier = Modifier.size(72.dp)
-            ) {
-                Icon(
-                    imageVector = if (isFront) Icons.Filled.Person else Icons.Filled.PhotoCamera,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier.padding(14.dp)
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = if (isFront) "Фронтальная камера" else "Основная камера",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = Color.White.copy(alpha = 0.8f)
-            )
-        }
-
-        // Live grid and scanning line overlay
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val y = size.height * scannerPos
-            drawLine(
-                color = Color(0x6600E5FF),
-                start = androidx.compose.ui.geometry.Offset(0f, y),
-                end = androidx.compose.ui.geometry.Offset(size.width, y),
-                strokeWidth = 3f
-            )
-        }
-    }
-}
-
-/**
- * Full Telegram Round Video Note Recording Overlay!
- * Appears floating on screen while the user holds down the video camera button.
- */
-@Composable
-fun TelegramVideoNoteRecordingOverlay(
-    recordingSeconds: Int,
-    onCancel: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var isFrontCamera by remember { mutableStateOf(true) }
-
-    // Pulsing glowing border animation around the circle
-    val infiniteTransition = rememberInfiniteTransition(label = "circle_border_anim")
-    val borderPulse by infiniteTransition.animateFloat(
-        initialValue = 0.7f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "border_pulse"
-    )
-    val rotationAnim by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "border_rot"
-    )
-
-    val formattedTimer = remember(recordingSeconds) {
-        val minutes = recordingSeconds / 60
-        val seconds = recordingSeconds % 60
-        String.format("%02d:%02d", minutes, seconds)
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.65f))
-            .clickable(enabled = false) {}, // intercept clicks
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(16.dp)
-        ) {
-            // Header: REC indicator and active timer
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.Black.copy(alpha = 0.75f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                modifier = Modifier.padding(bottom = 20.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFE53935))
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "REC $formattedTimer",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        ),
-                        color = Color.White
-                    )
-                }
-            }
-
-            // Circular Camera Viewfinder (240dp)
-            Box(
-                modifier = Modifier
-                    .size(240.dp)
-                    .shadow(16.dp, CircleShape)
-                    .clip(CircleShape)
-                    .border(
-                        BorderStroke(
-                            (4 * borderPulse).dp,
-                            Brush.sweepGradient(
-                                listOf(
-                                    Color(0xFF00E5FF),
-                                    Color(0xFF2979FF),
-                                    Color(0xFFE040FB),
-                                    Color(0xFF00E5FF)
-                                )
-                            )
-                        ),
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                CameraRoundPreview(
-                    isFrontCamera = isFrontCamera,
-                    onToggleCameraFacing = { isFrontCamera = !isFrontCamera },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Spacer(Modifier.height(24.dp))
-
-            // Instructions text
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color.Black.copy(alpha = 0.5f),
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                Text(
-                    text = "Отпустите палец для отправки\nСмахните влево для отмены",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = Color.White.copy(alpha = 0.9f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * Telegram Circular Video Note Bubble (Кружочек) in Chat!
- * Features:
- * - Perfectly circular video frame (210dp x 210dp)
- * - Play/Pause tap interaction with animated circular progress border
- * - Duration badge and volume toggle
- * - Delivery and read status checkmarks
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TelegramRoundVideoBubble(
+    messageId: String,
+    source: String?,
+    storagePath: String?,
+    thumbnail: String?,
     durationText: String,
     timestamp: Long,
     isMe: Boolean,
@@ -632,43 +319,19 @@ fun TelegramRoundVideoBubble(
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var isPlaying by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
-    var playbackProgress by remember { mutableFloatStateOf(0f) }
-
-    // Animate progress ring while playing
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            playbackProgress = 0f
-            while (isPlaying && playbackProgress < 1f) {
-                delay(80L)
-                playbackProgress += 0.02f
-            }
-            if (playbackProgress >= 1f) {
-                isPlaying = false
-                playbackProgress = 0f
-            }
-        } else {
-            playbackProgress = 0f
-        }
+    val context = LocalContext.current
+    val frame by produceState<android.graphics.Bitmap?>(null, messageId, source, storagePath, thumbnail) {
+        value = null
+        value = com.example.media.ChatVideoTransferManager.extractFrameBitmap(
+            context, "note_$messageId", source, storagePath, thumbnail
+        )
     }
-
-    val rotationTransition = rememberInfiniteTransition(label = "video_play_spin")
-    val spinAngle by rotationTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "spin_angle"
-    )
-
-    val videoAccessibilityLabel = remember(durationText, isMe, isPlaying, isDelivered, isRead) {
+    val videoAccessibilityLabel = remember(durationText, isMe, isDelivered, isRead) {
         buildString {
             if (isMe) append("Вы: ") else append("Собеседник: ")
-            append("Видеокружочек, длительность $durationText. ")
-            if (isPlaying) append("Воспроизводится. ")
+            append("Видеокружок. ")
+            if (durationText.isNotBlank()) append("Длительность $durationText. ")
+
             if (isMe) {
                 if (isRead) append("Прочитано. ")
                 else if (isDelivered) append("Доставлено. ")
@@ -699,10 +362,10 @@ fun TelegramRoundVideoBubble(
                         if (isSelectionMode) {
                             onToggleSelect?.invoke()
                         } else {
-                            isPlaying = !isPlaying
+                            onOpenViewer?.invoke()
                         }
                     },
-                    onClickLabel = if (isSelectionMode) "Выбрать видеосообщение" else if (isPlaying) "Приостановить воспроизведение" else "Воспроизвести видеосообщение",
+                    onClickLabel = if (isSelectionMode) "Выбрать видеосообщение" else "Воспроизвести видеосообщение",
                     onLongClick = {
                         onLongClick?.invoke()
                     },
@@ -710,182 +373,35 @@ fun TelegramRoundVideoBubble(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            // Background & Simulated Video Visual Content
             Box(
-                modifier = Modifier
-                    .size(200.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(
-                                Color(0xFF0D47A1),
-                                Color(0xFF00695C),
-                                Color(0xFF1A237E)
-                            )
-                        )
-                    )
+                Modifier.size(200.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
             ) {
-                // Video visual preview simulation with dynamic waves
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val radius = size.minDimension / 2
-                    val center = androidx.compose.ui.geometry.Offset(size.width / 2, size.height / 2)
-                    
-                    // Concentric aesthetic ripples
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.15f),
-                        radius = radius * 0.75f,
-                        center = center,
-                        style = Stroke(width = 2f)
-                    )
-                    drawCircle(
-                        color = Color(0xFF00E5FF).copy(alpha = 0.2f),
-                        radius = radius * 0.5f,
-                        center = center,
-                        style = Stroke(width = 3f)
+                frame?.let {
+                    Image(it.asImageBitmap(), null, Modifier.fillMaxSize(),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                }
+                Icon(Icons.Filled.PlayArrow, null, tint = Color.White,
+                    modifier = Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).padding(10.dp))
+                if (durationText.isNotBlank()) {
+                    Text(
+                        durationText, color = Color.White, fontSize = 12.sp,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape).padding(horizontal = 8.dp)
                     )
                 }
-
-                // Silhouette / Face thumbnail simulation
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Filled.Face,
-                        contentDescription = "Video Note",
-                        tint = Color.White.copy(alpha = 0.75f),
-                        modifier = Modifier.size(80.dp)
-                    )
-                }
-
-                // Play / Pause center action button overlay
-                if (!isPlaying) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.45f),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(54.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Play Video Note",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .size(30.dp)
-                        )
-                    }
-                }
-
-                // Expand / Fullscreen viewer button at top left
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                        .size(28.dp)
-                        .clickable { onOpenViewer?.invoke() }
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.OpenInFull,
-                        contentDescription = "Открыть видеокружочек",
-                        tint = Color.White,
-                        modifier = Modifier.padding(6.dp)
-                    )
-                }
-
-                // Sound Mute/Unmute toggle at top right of the circle
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                        .size(28.dp)
-                        .clickable { isMuted = !isMuted }
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute" else "Mute",
-                        tint = Color.White,
-                        modifier = Modifier.padding(6.dp)
-                    )
-                }
-
-                // Duration badge at bottom left
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Videocam,
-                            contentDescription = null,
-                            tint = Color(0xFF00E5FF),
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = durationText.ifBlank { "0:04" },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                // Timestamp and Checkmark status at bottom right
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = formatTime(timestamp),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = Color.White
-                        )
-                        if (isMe) {
-                            Spacer(Modifier.width(3.dp))
-                            if (isRead) {
-                                Icon(
-                                    Icons.Filled.DoneAll,
-                                    contentDescription = "Read",
-                                    tint = Color(0xFF4CAF50),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            } else if (isDelivered) {
-                                Icon(
-                                    Icons.Filled.DoneAll,
-                                    contentDescription = "Delivered",
-                                    tint = Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Filled.Schedule,
-                                    contentDescription = "Pending",
-                                    tint = Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(11.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+            }
+            Row(
+                Modifier.align(if (isMe) Alignment.BottomStart else Alignment.BottomEnd)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(formatTime(timestamp), style = MaterialTheme.typography.labelSmall)
+                if (isMe) Icon(
+                    if (isRead || isDelivered) Icons.Filled.DoneAll else Icons.Filled.Schedule,
+                    if (isRead) "Прочитано" else if (isDelivered) "Доставлено" else "В очереди",
+                    Modifier.size(14.dp), tint = if (isRead) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                )
             }
 
             // Selection Checkmark Badge
@@ -910,23 +426,6 @@ fun TelegramRoundVideoBubble(
                 }
             }
 
-            // Telegram Circular Playback Progress Ring
-            Canvas(modifier = Modifier.size(208.dp)) {
-                if (isPlaying) {
-                    drawArc(
-                        color = Color(0xFF00E5FF),
-                        startAngle = -90f,
-                        sweepAngle = 360f * playbackProgress,
-                        useCenter = false,
-                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                } else {
-                    drawCircle(
-                        color = Color(0xFF00E5FF).copy(alpha = 0.35f),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-                }
-            }
         }
     }
 }

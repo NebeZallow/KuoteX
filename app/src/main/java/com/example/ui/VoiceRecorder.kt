@@ -63,13 +63,13 @@ internal class VoiceRecorder(private val context: Context, private val request: 
 }
 
 @Composable
-internal fun rememberVoiceRecorder(chatId: String, onStop: () -> Unit): VoiceRecorder {
+internal fun rememberVoiceRecorder(chatKey: Any, onStop: () -> Unit): VoiceRecorder {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         Toast.makeText(context, if (allowed) "Удерживайте микрофон для записи" else "Нужен доступ к микрофону", Toast.LENGTH_SHORT).show()
     }
-    val recorder = remember(context, chatId) { VoiceRecorder(context) { launcher.launch(Manifest.permission.RECORD_AUDIO) } }
+    val recorder = remember(context, chatKey) { VoiceRecorder(context) { launcher.launch(Manifest.permission.RECORD_AUDIO) } }
     val cancel by rememberUpdatedState(onStop)
     DisposableEffect(owner, recorder) {
         val observer = LifecycleEventObserver { _, event ->

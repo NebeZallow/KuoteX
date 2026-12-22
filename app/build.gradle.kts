@@ -148,6 +148,7 @@ dependencies {
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
+  implementation("androidx.camera:camera-video:${libs.versions.cameraCore.get()}")
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
   implementation(libs.stream.webrtc.android)
   implementation(libs.androidx.compose.material.icons.core)

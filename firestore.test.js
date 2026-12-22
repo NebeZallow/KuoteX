@@ -465,11 +465,17 @@ test("Direct attachments reach the peer and sender deletion clears the live conv
   const chat = sender.collection("chats").doc(id);
   const peer = recipient.collection("chats").doc(id);
   await chat.set(validChatPayload());
-  for (const type of ["image", "gif", "file", "video", "audio"]) {
+  for (const type of ["image", "gif", "file", "video", "audio", "video_note", "voice"]) {
     const url = "https://firebasestorage.googleapis.com/v0/b/demo/o/chat%2F" + type + "?alt=media&token=abc";
+    const media = { uri: url, name: type };
+    if (type === "video_note") Object.assign(media, {
+      type, isRound: true, mimeType: "video/mp4", duration: "0:04", durationMs: 4000,
+    });
+    if (type === "voice") Object.assign(media, { type: "telegram_sound", mimeType: "audio/mp4", durationSec: 4 });
     const message = validMessagePayload(id, ALICE_UID, {
       id: "msg_" + type, text: "", mediaType: type, mediaPath: url,
-      documentData: JSON.stringify({ uri: url, name: type }),
+      ...(type === "voice" ? { audioPath: url } : {}),
+      documentData: JSON.stringify(media),
     });
     const ref = chat.collection("messages").doc(message.id);
     const received = peer.collection("messages").doc(message.id);
@@ -481,8 +487,10 @@ test("Direct attachments reach the peer and sender deletion clears the live conv
     }, { merge: true });
     await batch.commit();
     const data = (await received.get()).data();
-    assert.equal(JSON.parse(data.documentData).uri, url);
+    assert.deepEqual(JSON.parse(data.documentData), media);
+    assert.equal(data.mediaType, type);
     assert.equal(data.mediaPath, url);
+    if (type === "voice") assert.equal(data.audioPath, url);
     await assertFails(received.delete());
     let stop;
     const removed = new Promise((resolve, reject) => {

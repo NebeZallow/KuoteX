@@ -481,14 +481,11 @@ fun ChatScreen(
     var messageToReport by remember { mutableStateOf<Message?>(null) }
     
     var inputMode by rememberSaveable(chatId) { mutableStateOf(com.example.ui.components.ChatInputMode.VOICE) }
-    var isVoiceRecording by remember { mutableStateOf(false) }
-    val voiceRecorder = rememberVoiceRecorder(chatId) { isVoiceRecording = false }
-    val captureRoundVideo = rememberRoundCamera(chatId, activeAccount?.id) { uri, uid ->
-        viewModel.uploadAndSendVideo(
-            context = com.example.di.Injector.get().context.applicationContext,
-            chatId = chatId, senderId = uid, videoUri = uri,
-            expiresIn = expiresIn, roundVideo = true
-        )
+    var isVoiceRecording by remember(chatId, activeAccount?.id) { mutableStateOf(false) }
+    var isVoiceLocked by remember(chatId, activeAccount?.id) { mutableStateOf(false) }
+    val voiceRecorder = rememberVoiceRecorder(chatId to activeAccount?.id) {
+        isVoiceRecording = false
+        isVoiceLocked = false
     }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var showMediaPanel by remember { mutableStateOf(false) }
@@ -815,6 +812,85 @@ fun ChatScreen(
             availableSendAsIdentities.firstOrNull()
         }
     }
+    fun recordingReplyAuthor() = replyingToMessage?.let { target ->
+        replyAuthorOverride?.takeIf { it.isNotBlank() } ?: resolveMessageAuthorDisplayName(
+            message = target, chat = chat, allChats = chats, parentLinkedChannel = parentLinkedChannel,
+            groupMembers = groupMembers, activeAccount = activeAccount
+        )
+    }
+
+    val (roundCamera, startRoundVideo) = rememberRoundCamera(chatId, activeAccount?.id) { file, uid ->
+        viewModel.uploadAndSendVideo(
+            context = context.applicationContext,
+            chatId = chatId,
+            senderId = uid,
+            videoUri = android.net.Uri.fromFile(file),
+            fileName = file.name,
+            expiresIn = expiresIn,
+            roundVideo = true,
+            replyToMessageId = replyingToMessage?.id,
+            replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+            replyAuthorName = recordingReplyAuthor(),
+            replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+            replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+            replyIsFragmentQuote = replyingToMessage != null && (isFragmentQuote || customQuoteText != null),
+            sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
+        )
+        clearActiveReply()
+    }
+
+    fun cancelVoiceRecording() {
+        voiceRecorder.cancel()
+        isVoiceRecording = false
+        isVoiceLocked = false
+        recordingSeconds = 0
+    }
+
+    fun sendVoiceRecording() {
+        if (!isVoiceRecording) return
+        val file = voiceRecorder.finish()
+        isVoiceRecording = false
+        isVoiceLocked = false
+        recordingSeconds = 0
+        val senderId = activeAccount?.id
+        if (file == null) {
+            android.widget.Toast.makeText(context, "Запись слишком короткая", android.widget.Toast.LENGTH_SHORT).show()
+        } else if (senderId == null) {
+            file.delete()
+        } else {
+            viewModel.uploadAndSendAudio(
+                context = context.applicationContext,
+                chatId = chatId,
+                senderId = senderId,
+                audioUri = android.net.Uri.fromFile(file),
+                title = "Голосовое сообщение",
+                fileName = file.name,
+                mimeType = "audio/mp4",
+                voiceNote = true,
+                expiresIn = expiresIn,
+                replyToMessageId = replyingToMessage?.id,
+                replyToMessageText = customQuoteText ?: replyingToMessage?.text,
+                replyAuthorName = recordingReplyAuthor(),
+                replySourceChatId = replySourceChatId ?: chatId.takeIf { replyingToMessage != null },
+                replySourceChatTitle = replySourceChatTitle ?: chat.title.takeIf { replyingToMessage != null },
+                replyIsFragmentQuote = replyingToMessage != null && (isFragmentQuote || customQuoteText != null),
+                sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null
+            )
+            clearActiveReply()
+        }
+    }
+
+    fun startMediaRecording(mode: com.example.ui.components.ChatInputMode, locked: Boolean) {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
+            startRoundVideo(locked)
+        } else if (activeAccount?.id != null) {
+            isVoiceRecording = voiceRecorder.begin()
+            isVoiceLocked = isVoiceRecording && locked
+        }
+    }
+
     var showSendAsMenu by remember { mutableStateOf(false) }
     val pendingJoinRequests by if (chat.isGroup && isChannelOrGroupAdmin) {
         viewModel.observePendingJoinRequests(chatId).collectAsStateWithLifecycle(initialValue = emptyList())
@@ -2284,11 +2360,8 @@ fun ChatScreen(
                                         com.example.ui.components.TelegramRecordingBar(
                                             mode = inputMode,
                                             recordingSeconds = recordingSeconds,
-                                            onCancel = {
-                                                voiceRecorder.cancel()
-                                                isVoiceRecording = false
-                                                recordingSeconds = 0
-                                            },
+                                            onCancel = { cancelVoiceRecording() },
+                                            locked = isVoiceLocked,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = actionCircleSize)
@@ -2731,54 +2804,55 @@ fun ChatScreen(
                                                 }
                                             }
                                         } else {
-                                            com.example.ui.components.TelegramRecordActionButton(
-                                                mode = inputMode,
-                                                isRecording = isVoiceRecording,
-                                                modifier = Modifier.size(actionCircleSize),
-                                                onToggleMode = {
-                                                    inputMode = if (inputMode == com.example.ui.components.ChatInputMode.VOICE) {
-                                                        com.example.ui.components.ChatInputMode.VIDEO
-                                                    } else {
-                                                        com.example.ui.components.ChatInputMode.VOICE
-                                                    }
-                                                    com.example.analytics.AnalyticsTracker.logButtonClick(
-                                                        buttonName = "switch_record_mode_${inputMode.name.lowercase()}",
-                                                        module = "chat",
-                                                        metadata = mapOf("chat_id" to chatId)
-                                                    )
-                                                },
-                                                onStartRecording = { mode ->
-                                                    if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
-                                                        captureRoundVideo()
-                                                    } else {
-                                                        isVoiceRecording = voiceRecorder.begin()
-                                                    }
-                                                },
-                                                onStopAndSend = { mode ->
-                                                    if (mode != com.example.ui.components.ChatInputMode.VIDEO) {
-                                                        if (isVoiceRecording) {
-                                                            val voice = voiceRecorder.finish()
-                                                            if (voice != null) {
-                                                                viewModel.uploadAndSendAudio(context, chatId, activeAccount?.id.orEmpty(),
-                                                                    android.net.Uri.fromFile(voice), title = "Голосовое сообщение",
-                                                                    fileName = voice.name, mimeType = "audio/mp4", voiceNote = true,
-                                                                    durationSec = recordingSeconds.coerceAtLeast(1),
-                                                                    expiresIn = expiresIn, replyToMessageId = replyingToMessage?.id,
-                                                                    replyToMessageText = customQuoteText ?: replyingToMessage?.text,
-                                                                    sendAsIdentity = if (chat.isGroup || chat.isChannel) activeSendAsIdentity else null)
-                                                                clearActiveReply()
-                                                            } else android.widget.Toast.makeText(context, "Запись слишком короткая", android.widget.Toast.LENGTH_SHORT).show()
-                                                        }
-                                                        isVoiceRecording = false
-                                                    }
-                                                    recordingSeconds = 0
-                                                },
-                                                onCancelRecording = {
-                                                    voiceRecorder.cancel()
-                                                    isVoiceRecording = false
-                                                    recordingSeconds = 0
+                                            if (isVoiceLocked) {
+                                                FilledIconButton(
+                                                    onClick = { sendVoiceRecording() },
+                                                    modifier = Modifier.size(actionCircleSize).testTag("voice_note_send")
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Filled.Send, "Отправить голосовое сообщение")
                                                 }
-                                            )
+                                            } else {
+                                                com.example.ui.components.TelegramRecordActionButton(
+                                                    mode = inputMode,
+                                                    isRecording = isVoiceRecording,
+                                                    modifier = Modifier.size(actionCircleSize).testTag("chat_record_button"),
+                                                    onToggleMode = {
+                                                        inputMode = if (inputMode == com.example.ui.components.ChatInputMode.VOICE) {
+                                                            com.example.ui.components.ChatInputMode.VIDEO
+                                                        } else {
+                                                            com.example.ui.components.ChatInputMode.VOICE
+                                                        }
+                                                        com.example.analytics.AnalyticsTracker.logButtonClick(
+                                                            buttonName = "switch_record_mode_${inputMode.name.lowercase()}",
+                                                            module = "chat",
+                                                            metadata = mapOf("chat_id" to chatId)
+                                                        )
+                                                    },
+                                                    onStartRecording = { mode -> startMediaRecording(mode, locked = false) },
+                                                    onStartHandsFree = { mode -> startMediaRecording(mode, locked = true) },
+                                                    onStopAndSend = { mode ->
+                                                        if (mode == com.example.ui.components.ChatInputMode.VIDEO) {
+                                                            if (!roundCamera.locked) roundCamera.finish()
+                                                        } else if (!isVoiceLocked) {
+                                                            sendVoiceRecording()
+                                                        }
+                                                    },
+                                                    onCancelRecording = {
+                                                        if (inputMode == com.example.ui.components.ChatInputMode.VIDEO) {
+                                                            roundCamera.cancel()
+                                                        } else {
+                                                            cancelVoiceRecording()
+                                                        }
+                                                    },
+                                                    onLockRecording = {
+                                                        if (inputMode == com.example.ui.components.ChatInputMode.VIDEO) {
+                                                            roundCamera.lock()
+                                                        } else if (isVoiceRecording) {
+                                                            isVoiceLocked = true
+                                                        }
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -3788,51 +3862,19 @@ fun ChatScreen(
                     activeAccount = activeAccount
                 )
             }
-            var durText = "0:04"
-            var videoPath: String? = vMsg.mediaPath
-            var isCircular = true
-            var trimStartMs = 0L
-            var trimEndMs = 0L
-            var videoMuted = false
-            if (!vMsg.documentData.isNullOrBlank()) {
-                try {
-                    val json = org.json.JSONObject(vMsg.documentData)
-                    val dur = json.optString("duration", "")
-                    if (dur.isNotBlank()) durText = dur
-                    val uri = json.optString("uri", "")
-                    if (uri.isNotBlank()) videoPath = uri
-                    trimStartMs = json.optLong("trimStartMs", 0L)
-                    trimEndMs = json.optLong("trimEndMs", 0L)
-                    videoMuted = json.optBoolean("videoMuted", false)
-                    if (json.has("isRound")) {
-                        isCircular = json.optBoolean("isRound", true)
-                    } else if (json.optString("type", "") == "video_note") {
-                        isCircular = true
-                    } else {
-                        val mime = json.optString("mimeType", "")
-                        val name = json.optString("name", "")
-                        if (mime.startsWith("video/") || name.endsWith(".mp4") || name.endsWith(".mov") || name.endsWith(".webm")) {
-                            isCircular = false
-                        }
-                    }
-                } catch (_: Exception) {}
-            } else if (vMsg.text.contains("(") && vMsg.text.contains(")")) {
-                durText = vMsg.text.substringAfter("(").substringBefore(")")
-            }
-
-            if (vMsg.mediaType == "video" || (videoPath != null && (videoPath.endsWith(".mp4") || videoPath.endsWith(".mov") || videoPath.endsWith(".webm")) && !vMsg.mediaType.equals("video_note", true) && !vMsg.text.startsWith("📹"))) {
-                isCircular = false
-            }
+            val note = remember(vMsg) { com.example.media.VideoNoteMedia.from(vMsg) }
 
             com.example.ui.components.FullScreenVideoPlayerDialog(
-                videoUri = videoPath,
+                videoUri = note.source,
+                storagePath = note.storagePath,
                 senderName = senderName,
-                durationText = durText,
+                durationText = note.duration.takeIf { it.isNotBlank() },
                 timestamp = vMsg.timestamp,
-                isCircular = isCircular,
-                trimStartMs = trimStartMs,
-                trimEndMs = trimEndMs,
-                initialMuted = videoMuted,
+                isCircular = true,
+                trimStartMs = note.trimStartMs,
+                trimEndMs = note.trimEndMs,
+                initialMuted = note.muted,
+                protectContent = isCopyingRestricted,
                 onDismiss = { activeVideoNoteToView = null },
                 onReply = {
                     startInChatReply(vMsg)
@@ -4967,7 +5009,7 @@ fun ChatScreen(
                                             }
                                         },
                                         onOpenVideoNote = {
-                                            if (!isCopyingRestricted) activeVideoNoteToView = message
+                                            activeVideoNoteToView = message
                                         },
                                         onPlayBotGame = { game, messageId ->
                                             onPlayBotGame(
@@ -6654,6 +6696,9 @@ fun ChatScreen(
                 }
             )
         }
+        androidx.activity.compose.BackHandler(enabled = isVoiceRecording) { cancelVoiceRecording() }
+        RoundCameraOverlay(roundCamera, Modifier.zIndex(30f))
+
     }
 }
 
@@ -6847,22 +6892,8 @@ fun MessageBubble(
         return
     }
 
-    val isVideoNote = message.mediaType == "video_note" ||
-            (message.documentData != null && message.documentData.contains("\"video_note\"")) ||
-            (message.text.startsWith("📹") && (message.mediaPath != null || message.documentData != null || message.text.contains("Видеосообщение")))
-
-    if (isVideoNote) {
-        var durationText = "0:04"
-        if (!message.documentData.isNullOrBlank()) {
-            try {
-                val json = org.json.JSONObject(message.documentData)
-                val dur = json.optString("duration", "")
-                if (dur.isNotBlank()) durationText = dur
-            } catch (_: Exception) {}
-        } else if (message.text.contains("(") && message.text.contains(")")) {
-            durationText = message.text.substringAfter("(").substringBefore(")")
-        }
-
+    if (com.example.media.VideoNoteMedia.matches(message)) {
+        val note = remember(message) { com.example.media.VideoNoteMedia.from(message) }
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
@@ -6882,7 +6913,11 @@ fun MessageBubble(
                 }
             }
             com.example.ui.components.TelegramRoundVideoBubble(
-                durationText = durationText,
+                messageId = message.id,
+                source = note.source,
+                storagePath = note.storagePath,
+                thumbnail = note.thumbnail,
+                durationText = note.duration,
                 timestamp = message.timestamp,
                 isMe = isMe,
                 isDelivered = message.isDelivered,

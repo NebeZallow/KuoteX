@@ -37,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -104,12 +106,13 @@ fun VideoPlayerView(
     var currentSpeed by remember { mutableFloatStateOf(speed) }
     var playerMuted by remember { mutableStateOf(isMuted) }
     var controlsVisible by remember { mutableStateOf(showControls) }
-    var resolvedUri by remember(videoUri, storagePath) {
-        mutableStateOf(resolveVideoUriInitial(context, videoUri, storagePath))
+    var resolveRetry by remember(videoUri, storagePath) { mutableIntStateOf(0) }
+    var resolvedUri by remember(videoUri, storagePath, isCircular) {
+        mutableStateOf(resolveVideoUriInitial(context, videoUri, storagePath, allowSample = !isCircular))
     }
 
     // Asynchronously resolve storagePath downloadUrl if the initial URI is missing/non-playable
-    LaunchedEffect(videoUri, storagePath, retryTrigger) {
+    LaunchedEffect(videoUri, storagePath, retryTrigger, resolveRetry) {
         val currentCached = com.example.media.ChatVideoTransferManager.findExistingLocalOrCachedFile(
             context = context,
             videoUrl = videoUri,
@@ -138,6 +141,7 @@ fun VideoPlayerView(
     val exoPlayer = remember(context, resolvedUri, videoEffect) {
         ExoPlayer.Builder(context).build().apply {
             val mediaItem = MediaItem.fromUri(resolvedUri)
+            if (isCircular) setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
             if (videoEffect != null) setVideoEffects(listOf(videoEffect))
             setMediaItem(mediaItem)
             repeatMode = if (isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -347,7 +351,12 @@ fun VideoPlayerView(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                val view = if (isCircular) {
+                    android.view.LayoutInflater.from(ctx).inflate(com.example.R.layout.round_video_player, null) as PlayerView
+                } else {
+                    PlayerView(ctx)
+                }
+                view.apply {
                     this.player = exoPlayer
                     useController = false
                     this.resizeMode = resizeMode
@@ -406,6 +415,7 @@ fun VideoPlayerView(
                 TextButton(
                     onClick = {
                         hasError = false
+                        resolveRetry++
                         exoPlayer.prepare()
                         exoPlayer.play()
                     }
@@ -526,14 +536,18 @@ fun FullScreenVideoPlayerDialog(
     onDismiss: () -> Unit,
     onReply: (() -> Unit)? = null,
     onForward: (() -> Unit)? = null,
-    onSaveToGallery: (() -> Unit)? = null
+    onSaveToGallery: (() -> Unit)? = null,
+    storagePath: String? = null,
+    protectContent: Boolean = false
 ) {
-    val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember(initialMuted) { mutableStateOf(initialMuted) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
+    var seekRequestMs by remember { mutableStateOf<Long?>(null) }
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    var playbackRequest by remember { mutableStateOf<Boolean?>(null) }
     var resizeMode by remember { mutableIntStateOf(if (isCircular) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "video_ring")
@@ -552,7 +566,9 @@ fun FullScreenVideoPlayerDialog(
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnBackPress = true,
-            dismissOnClickOutside = true
+            dismissOnClickOutside = true,
+            securePolicy = if (protectContent) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+                else androidx.compose.ui.window.SecureFlagPolicy.Inherit
         )
     ) {
         Box(
@@ -692,14 +708,16 @@ fun FullScreenVideoPlayerDialog(
                         // Round Video Note (Кружочек) container with neon aura
                         Box(
                             modifier = Modifier
-                                .size(310.dp)
+                                .widthIn(max = 310.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
                                 .clip(CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             // Animated rotating gradient aura border
                             Box(
                                 modifier = Modifier
-                                    .size(310.dp)
+                                    .matchParentSize()
                                     .rotate(borderRotation)
                                     .clip(CircleShape)
                                     .background(
@@ -717,9 +735,10 @@ fun FullScreenVideoPlayerDialog(
                             // Inner circle video player
                             VideoPlayerView(
                                 videoUri = videoUri,
+                                storagePath = storagePath,
                                 modifier = Modifier
-                                    .size(298.dp)
-                                    .clip(CircleShape),
+                                    .matchParentSize()
+                                    .padding(6.dp),
                                 autoPlay = true,
                                 isLooping = true,
                                 isMuted = isMuted,
@@ -729,8 +748,12 @@ fun FullScreenVideoPlayerDialog(
                                 speed = playbackSpeed,
                                 trimStartMs = trimStartMs,
                                 trimEndMs = trimEndMs,
+                                seekRequestMs = seekRequestMs,
+                                onSeekHandled = { seekRequestMs = null },
+                                externalIsPlaying = playbackRequest,
                                 onPlayerStateChanged = { playing, pos, dur ->
                                     isPlaying = playing
+                                    if (playbackRequest == playing) playbackRequest = null
                                     currentPosMs = pos
                                     totalDurationMs = dur
                                 }
@@ -740,6 +763,7 @@ fun FullScreenVideoPlayerDialog(
                         // Standard rectangular widescreen video presentation
                         VideoPlayerView(
                             videoUri = videoUri,
+                            storagePath = storagePath,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .fillMaxHeight(0.85f)
@@ -794,15 +818,25 @@ fun FullScreenVideoPlayerDialog(
 
                     Spacer(Modifier.height(4.dp))
 
-                    LinearProgressIndicator(
-                        progress = { progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape),
-                        color = Color(0xFF00E5FF),
-                        trackColor = Color.White.copy(alpha = 0.2f)
-                    )
+                    if (isCircular) {
+                        Slider(
+                            value = scrubFraction ?: progressFraction,
+                            onValueChange = { scrubFraction = it },
+                            onValueChangeFinished = {
+                                seekRequestMs = scrubFraction?.let { (totalDurationMs * it).toLong() }
+                                scrubFraction = null
+                            },
+                            enabled = totalDurationMs > 0,
+                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Позиция воспроизведения" }
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { progressFraction },
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                            color = Color(0xFF00E5FF),
+                            trackColor = Color.White.copy(alpha = 0.2f)
+                        )
+                    }
 
                     Spacer(Modifier.height(12.dp))
 
@@ -844,24 +878,20 @@ fun FullScreenVideoPlayerDialog(
                             }
                         }
 
-                        IconButton(
-                            onClick = {
-                                if (onSaveToGallery != null) {
-                                    onSaveToGallery()
-                                } else {
-                                    android.widget.Toast.makeText(context, "Видео сохранено в галерею", android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "Скачать",
-                                tint = Color.White
-                            )
+                        if (isCircular) {
+                            IconButton(onClick = { playbackRequest = !isPlaying }, enabled = totalDurationMs > 0) {
+                                Icon(
+                                    if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    if (isPlaying) "Пауза" else "Воспроизвести",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+
+                        if (onSaveToGallery != null && !protectContent) {
+                            IconButton(onClick = onSaveToGallery) {
+                                Icon(Icons.Filled.Download, "Скачать", tint = Color.White)
+                            }
                         }
                     }
                 }
@@ -877,7 +907,8 @@ fun FullScreenVideoPlayerDialog(
 private fun resolveVideoUriInitial(
     context: Context,
     pathOrUrl: String?,
-    storagePath: String? = null
+    storagePath: String? = null,
+    allowSample: Boolean = true
 ): Uri {
     val existing = com.example.media.ChatVideoTransferManager.findExistingLocalOrCachedFile(
         context = context,
@@ -889,6 +920,7 @@ private fun resolveVideoUriInitial(
     }
 
     if (pathOrUrl.isNullOrBlank()) {
+        if (!allowSample || !storagePath.isNullOrBlank()) return Uri.EMPTY
         return Uri.parse("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
     }
 
@@ -916,7 +948,7 @@ private fun resolveVideoUriInitial(
         return Uri.fromFile(filesDirFile)
     }
 
-    // Reliable sample fallback only when no valid local/remote media exists
+    if (!allowSample || !storagePath.isNullOrBlank()) return Uri.EMPTY
     return Uri.parse("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4")
 }
 

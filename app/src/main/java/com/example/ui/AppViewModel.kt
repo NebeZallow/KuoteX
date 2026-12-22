@@ -2714,12 +2714,21 @@ class AppViewModel(
         groupId: String? = null,
         roundVideo: Boolean = false
     ) {
+        val recordedNote = videoUri.path?.takeIf { roundVideo && videoUri.scheme == "file" }
+            ?.let { java.io.File(it) }
+            ?.takeIf { it.parentFile == context.cacheDir && it.name.startsWith("kx_video_note_") }
         viewModelScope.launch {
             try {
                 val uploadResult = com.example.media.ChatVideoTransferManager.prepareAndUploadVideo(
                     context = context,
                     chatId = chatId,
-                    sourceUri = videoUri,
+                    sourceUri = if (recordedNote != null && chatId == "saved_messages") {
+                        val localFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            val dir = java.io.File(context.filesDir, "sent_videos").apply { mkdirs() }
+                            recordedNote.copyTo(java.io.File(dir, recordedNote.name))
+                        }
+                        android.net.Uri.fromFile(localFile)
+                    } else videoUri,
                     fileName = fileName,
                     knownSizeBytes = sizeBytes,
                     knownMimeType = mimeType,
@@ -2762,6 +2771,7 @@ class AppViewModel(
                     else "Не удалось загрузить вложение. Проверьте соединение и повторите отправку."
             } finally {
                 com.example.data.FirebaseStorageManager.resetState()
+                recordedNote?.delete()
             }
         }
     }
