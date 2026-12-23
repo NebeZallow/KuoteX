@@ -22,6 +22,7 @@ class GoogleSignInErrorsTest {
             "16: [28444] Developer console is not set up correctly.",
             "10: DEVELOPER_ERROR",
             "10: sign-in configuration",
+            "[16] Account reauth failed.",
             "APP_NOT_AUTHORIZED"
         )) {
             val result = googleSignInError(GetCredentialCancellationException(detail))

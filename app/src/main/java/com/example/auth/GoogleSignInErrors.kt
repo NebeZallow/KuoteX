@@ -39,6 +39,8 @@ internal fun googleSignInError(error: Exception): AuthResult.Error {
     return when {
         "28444" in details || "developer_error" in details ||
             "developer console is not set up" in details || developerError.containsMatchIn(details) ||
+            // An unregistered signing SHA-1 can surface as a "cancellation" after the account is picked.
+            "account reauth failed" in details ||
             "app_not_authorized" in details || "unauthorized_client" in details ||
             code == "ERROR_APP_NOT_AUTHORIZED" || code == "ERROR_INVALID_API_KEY" -> googleConfigurationError()
         code == "ERROR_OPERATION_NOT_ALLOWED" || "operation_not_allowed" in details ->
