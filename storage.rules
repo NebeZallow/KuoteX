@@ -1,0 +1,36 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    // Файлы чатов (фото, видео, аудио, документы). Загружать и читать могут только
+    // авторизованные пользователи. Изменение и удаление клиентом запрещены.
+    // TODO: проверка участия в чате требует отдельной серверной проверки.
+    match /chats/{chatId}/{kind}/{fileName} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.size < 500 * 1024 * 1024
+        && !request.resource.contentType.matches('(text/html|application/xhtml.*|image/svg.*|text/javascript|application/javascript|application/x-javascript).*');
+      allow update, delete: if false;
+    }
+
+    // Обложки игр BotFather: записывать может только владелец папки.
+    match /users/{uid}/game_covers/{fileName} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.contentType.matches('image/.*')
+        && request.resource.size < 10 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+
+    // Всё остальное закрыто.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

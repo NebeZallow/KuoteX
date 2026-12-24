@@ -52,21 +52,27 @@ object CryptoManager {
         if (!encryptedPassphrase.isNullOrEmpty()) {
             val decrypted = decrypt(encryptedPassphrase)
             if (decrypted.isNotEmpty() && decrypted != encryptedPassphrase) {
+                // Зашифрованная копия работает, открытый вариант больше не нужен.
+                prefs.edit().remove(PREF_RAW_FALLBACK).apply()
                 return decrypted.toCharArray()
             }
         }
 
-        var rawPassphrase = prefs.getString(PREF_RAW_FALLBACK, null)
-        if (rawPassphrase.isNullOrEmpty()) {
-            val randomBytes = ByteArray(32)
-            java.security.SecureRandom().nextBytes(randomBytes)
-            rawPassphrase = java.util.Base64.getEncoder().encodeToString(randomBytes)
-            prefs.edit().putString(PREF_RAW_FALLBACK, rawPassphrase).apply()
-        }
+        // Открытый вариант хранится только до первого успешного шифрования
+        // либо когда Keystore недоступен и защитить его нечем.
+        val rawPassphrase = prefs.getString(PREF_RAW_FALLBACK, null)?.takeIf { it.isNotEmpty() }
+            ?: java.util.Base64.getEncoder().encodeToString(
+                ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            )
 
         val encrypted = encrypt(rawPassphrase)
-        if (encrypted != rawPassphrase) {
-            prefs.edit().putString(PREF_DB_PASSPHRASE, encrypted).apply()
+        if (encrypted != rawPassphrase && decrypt(encrypted) == rawPassphrase) {
+            prefs.edit()
+                .putString(PREF_DB_PASSPHRASE, encrypted)
+                .remove(PREF_RAW_FALLBACK)
+                .apply()
+        } else {
+            prefs.edit().putString(PREF_RAW_FALLBACK, rawPassphrase).apply()
         }
         return rawPassphrase.toCharArray()
     }

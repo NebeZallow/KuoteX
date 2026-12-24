@@ -9,7 +9,7 @@ import java.util.Arrays
  *
  * Публичный API совместим с предыдущей версией (initializeSession,
  * completeDhExchange, encryptMessage, decryptMessage, authKey, sessionId,
- * serverSalt), поэтому com.example.api.TDLib продолжает работать без правок.
+ * serverSalt), класс com.example.api.TDLib удалён: это была заглушка, которая нигде не создавалась.
  *
  * Что изменилось внутри:
  *  - конверт теперь полный (auth_key_id + msg_key + данные), а не msg_key + данные;
