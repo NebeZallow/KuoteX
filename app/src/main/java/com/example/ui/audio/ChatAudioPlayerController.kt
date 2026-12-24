@@ -41,10 +41,12 @@ data class ChatAudioPlayerState(
     val progress: Float = 0f,
     val speed: Float = 1f,
     val repeatMode: AudioRepeatMode = AudioRepeatMode.OFF,
+    val playbackMode: AudioPlaybackMode = AudioPlaybackMode.NORMAL,
     val speedToastText: String? = null,
     val speedToastSeq: Int = 0,
     val hasError: Boolean = false,
-    val probedDurations: Map<String, Long> = emptyMap()
+    val probedDurations: Map<String, Long> = emptyMap(),
+    val artworkUris: Map<String, String> = emptyMap()
 ) {
     val isActive: Boolean get() = activeItem != null
     val activeMessageId: String? get() = activeItem?.messageId
@@ -52,6 +54,8 @@ data class ChatAudioPlayerState(
         get() = activeItem?.let { active -> playlist.indexOfFirst { it.messageId == active.messageId } } ?: -1
     val canSkipPlaylist: Boolean
         get() = playlist.size > 1
+    val activeArtworkUri: String?
+        get() = activeItem?.let { artworkUris[it.messageId] ?: it.artworkUri }
 }
 
 /**
@@ -73,6 +77,8 @@ class ChatAudioPlayerController(
     private var toastJob: Job? = null
     private val probedCache = ConcurrentHashMap<String, Long>()
     private val probeInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val artworkInFlight = ConcurrentHashMap.newKeySet<String>()
+    private val coordinatorId = "audio_ctrl_${System.identityHashCode(this)}"
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -144,6 +150,34 @@ class ChatAudioPlayerController(
         }
     }
 
+    fun resolveArtworkIfNeeded(item: ChatAudioItem) {
+        if (item.isVoiceNote) return
+        val key = item.messageId
+        if (_state.value.artworkUris.containsKey(key) || !artworkInFlight.add(key)) return
+        scope.launch {
+            try {
+                val resolved = AudioArtworkLoader.resolveAndCacheArtworkForItem(context, item)
+                if (!resolved.isNullOrBlank()) {
+                    _state.update { current ->
+                        current.copy(artworkUris = current.artworkUris + (key to resolved))
+                    }
+                    if (item.messageId.startsWith("profile_")) {
+                        ProfilePlaylistStore.updateArtwork(context, null, item.messageId, resolved)
+                    }
+                }
+            } finally {
+                artworkInFlight.remove(key)
+            }
+        }
+    }
+
+    fun resolvedArtworkUri(item: ChatAudioItem): String? =
+        _state.value.artworkUris[item.messageId] ?: item.artworkUri
+
+    fun updatePlaylist(newPlaylist: List<ChatAudioItem>) {
+        _state.update { it.copy(playlist = newPlaylist) }
+    }
+
     fun resolvedDurationMs(item: ChatAudioItem): Long {
         val current = _state.value
         if (current.activeMessageId == item.messageId && current.durationMs > 0L) {
@@ -176,6 +210,7 @@ class ChatAudioPlayerController(
         if (p.isPlaying) {
             p.pause()
         } else {
+            ActiveAudioCoordinator.claim(coordinatorId) { pause() }
             onPlaybackStarted()
             if (p.playbackState == Player.STATE_ENDED) {
                 p.seekTo(0L)
@@ -230,21 +265,30 @@ class ChatAudioPlayerController(
         _state.update { it.copy(speedToastText = null) }
     }
 
-    fun toggleRepeatMode() {
-        val next = when (_state.value.repeatMode) {
-            AudioRepeatMode.OFF -> AudioRepeatMode.ALL
-            AudioRepeatMode.ALL -> AudioRepeatMode.ONE
-            AudioRepeatMode.ONE -> AudioRepeatMode.OFF
+    fun setPlaybackMode(mode: AudioPlaybackMode) {
+        val mappedRepeat = when (mode) {
+            AudioPlaybackMode.REPEAT_ONE -> AudioRepeatMode.ONE
+            AudioPlaybackMode.REPEAT_ALL -> AudioRepeatMode.ALL
+            else -> AudioRepeatMode.OFF
         }
-        _state.update { it.copy(repeatMode = next) }
+        _state.update { it.copy(playbackMode = mode, repeatMode = mappedRepeat) }
+    }
+
+    fun toggleRepeatMode() {
+        val next = when (_state.value.playbackMode) {
+            AudioPlaybackMode.NORMAL -> AudioPlaybackMode.REPEAT_ALL
+            AudioPlaybackMode.REPEAT_ALL -> AudioPlaybackMode.REPEAT_ONE
+            else -> AudioPlaybackMode.NORMAL
+        }
+        setPlaybackMode(next)
     }
 
     fun skipNext() {
         val current = _state.value
-        val nextIdx = resolveNextAudioTrackIndex(
+        val nextIdx = resolveNextPlaylistIndex(
             currentIndex = current.currentPlaylistIndex,
             playlistSize = current.playlist.size,
-            repeatMode = current.repeatMode,
+            mode = current.playbackMode,
             userInitiated = true
         )
         if (nextIdx in current.playlist.indices) {
@@ -258,9 +302,10 @@ class ChatAudioPlayerController(
             seekToFraction(0f)
             return
         }
-        val prevIdx = resolvePreviousAudioTrackIndex(
+        val prevIdx = resolvePreviousPlaylistIndex(
             currentIndex = current.currentPlaylistIndex,
-            playlistSize = current.playlist.size
+            playlistSize = current.playlist.size,
+            mode = current.playbackMode
         )
         if (prevIdx in current.playlist.indices) {
             startItem(current.playlist[prevIdx], current.playlist)
@@ -272,15 +317,16 @@ class ChatAudioPlayerController(
     }
 
     fun stop() {
+        ActiveAudioCoordinator.release(coordinatorId)
         stopInternal(resetState = true)
     }
 
     private fun handleTrackEnded() {
         val current = _state.value
-        val nextIdx = resolveNextAudioTrackIndex(
+        val nextIdx = resolveNextPlaylistIndex(
             currentIndex = current.currentPlaylistIndex,
             playlistSize = current.playlist.size,
-            repeatMode = current.repeatMode,
+            mode = current.playbackMode,
             userInitiated = false
         )
         if (nextIdx in current.playlist.indices) {
@@ -298,6 +344,7 @@ class ChatAudioPlayerController(
     }
 
     private fun startItem(item: ChatAudioItem, playlist: List<ChatAudioItem>) {
+        ActiveAudioCoordinator.claim(coordinatorId) { pause() }
         onPlaybackStarted()
         stopInternal(resetState = false)
 
@@ -316,22 +363,30 @@ class ChatAudioPlayerController(
             progress = 0f,
             hasError = false
         )
+        resolveArtworkIfNeeded(item)
 
         loadJob = scope.launch {
-            val localFile = ChatFileTransferManager.findExistingLocalOrCachedFile(
-                context = context,
-                fileUrl = item.sourceUrl,
-                localUri = item.localUri,
-                storagePath = item.storagePath,
-                fileName = item.effectiveFileName
-            ) ?: ChatFileTransferManager.ensureFileCached(
-                context = context,
-                stateKey = item.stateKey,
-                fileUrl = item.sourceUrl,
-                localUri = item.localUri,
-                storagePath = item.storagePath,
-                fileName = item.effectiveFileName
-            )
+            val directContentUri = item.localUri.takeIf { it.startsWith("content://") }?.let {
+                runCatching { Uri.parse(it) }.getOrNull()
+            }
+            val localFile = if (directContentUri != null) {
+                null
+            } else {
+                ChatFileTransferManager.findExistingLocalOrCachedFile(
+                    context = context,
+                    fileUrl = item.sourceUrl,
+                    localUri = item.localUri,
+                    storagePath = item.storagePath,
+                    fileName = item.effectiveFileName
+                ) ?: ChatFileTransferManager.ensureFileCached(
+                    context = context,
+                    stateKey = item.stateKey,
+                    fileUrl = item.sourceUrl,
+                    localUri = item.localUri,
+                    storagePath = item.storagePath,
+                    fileName = item.effectiveFileName
+                )
+            }
 
             if (_state.value.activeMessageId != item.messageId) return@launch
 
@@ -346,9 +401,22 @@ class ChatAudioPlayerController(
                         )
                     }
                 }
+                if (!item.isVoiceNote) {
+                    val art = AudioArtworkLoader.resolveAndCacheArtworkForUri(
+                        context = context,
+                        keySeed = item.stateKey,
+                        localUri = item.localUri.takeIf { it.isNotBlank() },
+                        localFile = localFile,
+                        existingArtworkUri = item.artworkUri
+                    )
+                    if (!art.isNullOrBlank()) {
+                        _state.update { it.copy(artworkUris = it.artworkUris + (item.messageId to art)) }
+                    }
+                }
             }
 
             val uri = when {
+                directContentUri != null -> directContentUri
                 localFile != null && localFile.exists() && localFile.length() > 0L -> Uri.fromFile(localFile)
                 item.sourceUrl.isNotBlank() -> {
                     val resolved = ChatVideoTransferManager.resolvePlayableHttpOrStorageUrl(
@@ -404,7 +472,9 @@ class ChatAudioPlayerController(
             _state.value = ChatAudioPlayerState(
                 speed = prev.speed,
                 repeatMode = prev.repeatMode,
-                probedDurations = prev.probedDurations
+                playbackMode = prev.playbackMode,
+                probedDurations = prev.probedDurations,
+                artworkUris = prev.artworkUris
             )
         }
     }

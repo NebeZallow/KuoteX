@@ -1036,20 +1036,22 @@ class AppViewModel(
                 com.example.ui.rating.UserRatingManager.setActiveOwnUserId(acc?.id)
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             activeFirebaseUid.collectLatest { uid ->
                 com.example.data.ecosystem.KuoteXEcosystemFirestoreManager.watchVipProfile(uid)
             }
         }
-        activeFirebaseUid.onEach { uid ->
-            if (!uid.isNullOrBlank()) {
-                runCatching { com.example.di.Injector.get().context.applicationContext }
-                    .getOrNull()
-                    ?.let { appCtx ->
-                        com.example.notifications.FcmTokenManager.fetchAndSyncToken(appCtx)
-                    }
+        viewModelScope.launch(Dispatchers.IO) {
+            activeFirebaseUid.collect { uid ->
+                if (!uid.isNullOrBlank()) {
+                    runCatching { com.example.di.Injector.get().context.applicationContext }
+                        .getOrNull()
+                        ?.let { appCtx ->
+                            com.example.notifications.FcmTokenManager.fetchAndSyncToken(appCtx)
+                        }
+                }
             }
-        }.launchIn(viewModelScope)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             reconcilePersistentDiscussionLinks()
         }

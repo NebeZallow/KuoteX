@@ -17,6 +17,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -156,91 +157,58 @@ fun KuoteXGeometricK(
     shadowColor: Color = Color(0xFF000000).copy(alpha = 0.75f),
     strokeWidth: Float = 0f
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
 
-        // Coords normalized to w and h
-        // Left vertical stem: x from w * 0.16 to w * 0.38
-        val leftX = w * 0.18f
-        val stemRightX = w * 0.38f
-        val topY = h * 0.12f
-        val bottomY = h * 0.84f
+            // Coords normalized to w and h
+            val leftX = w * 0.18f
+            val stemRightX = w * 0.38f
+            val topY = h * 0.12f
+            val bottomY = h * 0.84f
 
-        // Diagonal cut parameters (45-degree slash)
-        val cutTopY = h * 0.52f
-        val cutBottomY = h * 0.63f
-        val slitGap = h * 0.055f
+            // Diagonal cut parameters (45-degree slash)
+            val cutTopY = h * 0.52f
+            val cutBottomY = h * 0.63f
+            val slitGap = h * 0.055f
 
-        // Top stem piece + upper/lower diagonal arms
-        val topPiece = Path().apply {
-            moveTo(leftX, topY)
-            lineTo(stemRightX, topY)
-            // junction with upper arm
-            lineTo(stemRightX, h * 0.40f)
-            // upper arm top diagonal to top-right
-            lineTo(w * 0.64f, topY)
-            lineTo(w * 0.84f, topY) // top-right end
-            // upper arm lower edge
-            lineTo(w * 0.54f, h * 0.48f)
-            // lower arm upper edge
-            lineTo(w * 0.84f, bottomY) // bottom-right end
-            lineTo(w * 0.64f, bottomY)
-            // lower arm inner junction
-            lineTo(stemRightX, h * 0.58f)
-            // top piece bottom diagonal cut: from stemRightX, cutTopY down-left to leftX, cutBottomY
-            lineTo(stemRightX, cutTopY)
-            lineTo(leftX, cutBottomY)
-            close()
-        }
+            val topPiece = Path().apply {
+                moveTo(leftX, topY)
+                lineTo(stemRightX, topY)
+                lineTo(stemRightX, h * 0.40f)
+                lineTo(w * 0.64f, topY)
+                lineTo(w * 0.84f, topY)
+                lineTo(w * 0.54f, h * 0.48f)
+                lineTo(w * 0.84f, bottomY)
+                lineTo(w * 0.64f, bottomY)
+                lineTo(stemRightX, h * 0.58f)
+                lineTo(stemRightX, cutTopY)
+                lineTo(leftX, cutBottomY)
+                close()
+            }
 
-        // Bottom detached wedge piece (lower stem)
-        val bottomPiece = Path().apply {
-            val wedgeTopLeftY = cutBottomY + slitGap
-            val wedgeTopRightY = cutTopY + slitGap
-            moveTo(leftX, wedgeTopLeftY)
-            lineTo(stemRightX, wedgeTopRightY)
-            lineTo(stemRightX, bottomY)
-            lineTo(leftX, bottomY)
-            close()
-        }
+            val bottomPiece = Path().apply {
+                val wedgeTopLeftY = cutBottomY + slitGap
+                val wedgeTopRightY = cutTopY + slitGap
+                moveTo(leftX, wedgeTopLeftY)
+                lineTo(stemRightX, wedgeTopRightY)
+                lineTo(stemRightX, bottomY)
+                lineTo(leftX, bottomY)
+                close()
+            }
 
-        // Draw soft drop shadow for 3D depth
-        drawPath(
-            path = topPiece,
-            color = shadowColor,
-            style = Fill
-        )
-        drawPath(
-            path = bottomPiece,
-            color = shadowColor,
-            style = Fill
-        )
-
-        // Draw main black satin fill
-        drawPath(
-            path = topPiece,
-            brush = Brush.linearGradient(
+            val topFillBrush = Brush.linearGradient(
                 colors = listOf(fillColor, Color(0xFF1E2129), fillColor),
                 start = Offset(0f, 0f),
                 end = Offset(w, h)
-            ),
-            style = Fill
-        )
-        drawPath(
-            path = bottomPiece,
-            brush = Brush.linearGradient(
+            )
+            val bottomFillBrush = Brush.linearGradient(
                 colors = listOf(fillColor, Color(0xFF1E2129)),
                 start = Offset(0f, 0f),
                 end = Offset(w, h)
-            ),
-            style = Fill
-        )
-
-        // Draw metallic bevel highlight along edges
-        drawPath(
-            path = topPiece,
-            brush = Brush.linearGradient(
+            )
+            val topBevelBrush = Brush.linearGradient(
                 colors = listOf(
                     accentHighlightColor.copy(alpha = 0.7f),
                     Color.Transparent,
@@ -248,22 +216,27 @@ fun KuoteXGeometricK(
                 ),
                 start = Offset(0f, 0f),
                 end = Offset(w, 0f)
-            ),
-            style = Stroke(width = if (strokeWidth > 0) strokeWidth else w * 0.015f)
-        )
-        drawPath(
-            path = bottomPiece,
-            brush = Brush.linearGradient(
+            )
+            val bottomBevelBrush = Brush.linearGradient(
                 colors = listOf(
                     accentHighlightColor.copy(alpha = 0.6f),
                     Color.Transparent
                 ),
                 start = Offset(0f, 0f),
                 end = Offset(w, 0f)
-            ),
-            style = Stroke(width = if (strokeWidth > 0) strokeWidth else w * 0.015f)
-        )
-    }
+            )
+            val bevelStroke = Stroke(width = if (strokeWidth > 0) strokeWidth else w * 0.015f)
+
+            onDrawBehind {
+                drawPath(path = topPiece, color = shadowColor, style = Fill)
+                drawPath(path = bottomPiece, color = shadowColor, style = Fill)
+                drawPath(path = topPiece, brush = topFillBrush, style = Fill)
+                drawPath(path = bottomPiece, brush = bottomFillBrush, style = Fill)
+                drawPath(path = topPiece, brush = topBevelBrush, style = bevelStroke)
+                drawPath(path = bottomPiece, brush = bottomBevelBrush, style = bevelStroke)
+            }
+        }
+    )
 }
 
 /**

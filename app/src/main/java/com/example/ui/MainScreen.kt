@@ -43,6 +43,7 @@ import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
 import com.example.utils.ChatDateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -1116,6 +1117,13 @@ fun ChatListScreen(
     val haptic = LocalHapticFeedback.current
     val activeAccount = LocalActiveAccount.current
     val currentUserId = activeAccount?.id ?: "1"
+    val profileAudioPlayer = com.example.ui.audio.rememberChatAudioPlayerController(
+        chatId = "chat_list_profile"
+    )
+    var showProfilePlaylistSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(currentUserId) {
+        com.example.ui.audio.ProfilePlaylistStore.ensureLoaded(context, currentUserId)
+    }
 
     val persistedStories by viewModel.storyFeed.collectAsStateWithLifecycle()
     val storySettings = rememberStorySettings(viewModel)
@@ -1605,6 +1613,15 @@ fun ChatListScreen(
                             leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) }
                         )
                         DropdownMenuItem(
+                            text = { Text("Плейлист профиля") },
+                            onClick = {
+                                showTopMenu = false
+                                showProfilePlaylistSheet = true
+                            },
+                            leadingIcon = { Icon(Icons.Filled.LibraryMusic, contentDescription = null) },
+                            modifier = Modifier.testTag("menu_profile_playlist")
+                        )
+                        DropdownMenuItem(
                             text = { Text("Папки с чатами") },
                             onClick = {
                                 showTopMenu = false
@@ -1952,6 +1969,12 @@ fun ChatListScreen(
                 }
             }
         }
+
+        com.example.ui.audio.CompactAudioTopPlayerBar(
+            controller = profileAudioPlayer,
+            onJumpToMessage = { showProfilePlaylistSheet = true },
+            onOpenExpandedPlayer = { showProfilePlaylistSheet = true }
+        )
 
         HorizontalPager(
             state = pagerState,
@@ -2660,6 +2683,16 @@ fun ChatListScreen(
         StoryPlayback(viewModel, navController, selected, displayPersistedStories, storySettings) {
             selectedPersistedStory = null
         }
+    }
+
+    if (showProfilePlaylistSheet) {
+        com.example.ui.audio.CompactAudioPlayerSheet(
+            controller = profileAudioPlayer,
+            onDismiss = { showProfilePlaylistSheet = false },
+            accountId = currentUserId,
+            onForwardTrack = null,
+            showJumpToChat = false
+        )
     }
     }
 }

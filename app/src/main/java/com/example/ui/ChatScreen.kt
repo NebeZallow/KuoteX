@@ -6894,7 +6894,22 @@ fun ChatScreen(
                 onDismiss = { showCompactAudioSheet = false },
                 onOpenMenu = { item ->
                     audioQuickMenuTarget = item
-                }
+                },
+                accountId = activeAccount?.id,
+                canForwardItem = { item ->
+                    !chat.isSecret && !isCopyingRestricted && messages.any { it.id == item.messageId }
+                },
+                onForwardTrack = { item ->
+                    messages.find { it.id == item.messageId }?.let { msg ->
+                        showCompactAudioSheet = false
+                        launchForwardPicker(listOf(msg))
+                    }
+                },
+                onShowInChat = { item ->
+                    showCompactAudioSheet = false
+                    jumpToChatMessage(item.messageId)
+                },
+                showJumpToChat = true
             )
         }
         audioQuickMenuTarget?.let { targetItem ->

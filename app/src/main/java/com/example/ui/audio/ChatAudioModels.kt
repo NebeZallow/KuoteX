@@ -26,6 +26,14 @@ enum class AudioRepeatMode {
     ONE
 }
 
+enum class AudioPlaybackMode {
+    NORMAL,
+    REPEAT_ONE,
+    REPEAT_ALL,
+    SHUFFLE,
+    REVERSE
+}
+
 data class ChatAudioItem(
     val messageId: String,
     val chatId: String,
@@ -44,7 +52,8 @@ data class ChatAudioItem(
     val isMe: Boolean,
     val timestamp: Long,
     val waveformBars: List<Float>,
-    val viaInlineSounds: Boolean = false
+    val viaInlineSounds: Boolean = false,
+    val artworkUri: String? = null
 ) {
     val stateKey: String
         get() = messageId.ifBlank { sourceUrl.ifBlank { localUri } }
@@ -168,6 +177,9 @@ data class ChatAudioItem(
                 ?: json?.optString("forwardSenderAvatarUrl")?.takeIf { it.isNotBlank() }
                 ?: message.senderAvatarUrl?.takeIf { it.isNotBlank() }
 
+            val resolvedArtwork = json?.optString("artworkUri")?.takeIf { it.isNotBlank() }
+                ?: json?.optString("coverUrl")?.takeIf { it.isNotBlank() }
+
             return ChatAudioItem(
                 messageId = message.id,
                 chatId = message.chatId,
@@ -186,7 +198,8 @@ data class ChatAudioItem(
                 isMe = isMe,
                 timestamp = message.timestamp,
                 waveformBars = waveform,
-                viaInlineSounds = viaInline
+                viaInlineSounds = viaInline,
+                artworkUri = resolvedArtwork
             )
         }
     }
@@ -334,6 +347,49 @@ fun resolvePreviousAudioTrackIndex(
     if (playlistSize <= 0) return -1
     if (currentIndex <= 0) return playlistSize - 1
     return currentIndex - 1
+}
+
+fun resolveNextPlaylistIndex(
+    currentIndex: Int,
+    playlistSize: Int,
+    mode: AudioPlaybackMode,
+    userInitiated: Boolean,
+    randomIndexProvider: (Int) -> Int = { size -> kotlin.random.Random.nextInt(size) }
+): Int {
+    if (playlistSize <= 0) return -1
+    if (currentIndex !in 0 until playlistSize) return if (mode == AudioPlaybackMode.REVERSE) playlistSize - 1 else 0
+    if (!userInitiated && mode == AudioPlaybackMode.REPEAT_ONE) return currentIndex
+    if (playlistSize == 1) {
+        return if (mode == AudioPlaybackMode.REPEAT_ONE || mode == AudioPlaybackMode.REPEAT_ALL || userInitiated) 0 else -1
+    }
+    return when (mode) {
+        AudioPlaybackMode.SHUFFLE -> {
+            val picked = randomIndexProvider(playlistSize).coerceIn(0, playlistSize - 1)
+            if (picked == currentIndex) (picked + 1) % playlistSize else picked
+        }
+        AudioPlaybackMode.REVERSE -> {
+            val prev = currentIndex - 1
+            if (prev >= 0) prev else if (userInitiated) playlistSize - 1 else -1
+        }
+        AudioPlaybackMode.REPEAT_ALL -> (currentIndex + 1) % playlistSize
+        AudioPlaybackMode.REPEAT_ONE -> if (userInitiated) (currentIndex + 1) % playlistSize else currentIndex
+        AudioPlaybackMode.NORMAL -> {
+            val next = currentIndex + 1
+            if (next < playlistSize) next else if (userInitiated) 0 else -1
+        }
+    }
+}
+
+fun resolvePreviousPlaylistIndex(
+    currentIndex: Int,
+    playlistSize: Int,
+    mode: AudioPlaybackMode
+): Int {
+    if (playlistSize <= 0) return -1
+    if (mode == AudioPlaybackMode.REVERSE) {
+        return if (currentIndex + 1 < playlistSize) currentIndex + 1 else 0
+    }
+    return resolvePreviousAudioTrackIndex(currentIndex, playlistSize)
 }
 
 fun resolveForwardedSenderAvatarUrl(

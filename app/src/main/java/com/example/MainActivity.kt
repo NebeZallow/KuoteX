@@ -96,7 +96,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
+            splashScreenView.remove()
+        }
         super.onCreate(savedInstanceState)
 
         val darkBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -116,6 +119,7 @@ class MainActivity : ComponentActivity() {
         try {
             setContent {
                 var isStartupWarm by androidx.compose.runtime.remember { mutableStateOf(false) }
+                var isMainContentReady by androidx.compose.runtime.remember { mutableStateOf(false) }
                 var splashState by androidx.compose.runtime.remember {
                     mutableStateOf(com.example.ui.SplashTransitionState.ACTIVE)
                 }
@@ -165,6 +169,10 @@ class MainActivity : ComponentActivity() {
                         batteryLevel = prewarmedBattery
                     }
                     isStartupWarm = true
+                    // Let AppViewModel construction and theme application settle for a frame
+                    // before composing the full MainAppNavigation hierarchy underneath SplashOverlayLayer.
+                    androidx.compose.runtime.withFrameNanos { }
+                    isMainContentReady = true
                 }
 
                 val activeViewModel = if (isStartupWarm) viewModel else null
@@ -212,7 +220,7 @@ class MainActivity : ComponentActivity() {
                         color = androidx.compose.material3.MaterialTheme.colorScheme.background
                     ) {
                         androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-                            if (activeViewModel != null) {
+                            if (activeViewModel != null && isMainContentReady) {
                                 MainAppNavigation(
                                     viewModel = activeViewModel,
                                     externalSplashState = splashState
@@ -243,6 +251,8 @@ class MainActivity : ComponentActivity() {
         // Run secondary initialization asynchronously after initial prewarming completes
         lifecycleScope.launch(Dispatchers.IO) {
             startupPrewarmDeferred.await()
+            // Avoid contending with AppViewModel creation and MainAppNavigation first frame sync.
+            kotlinx.coroutines.delay(350)
             try {
                 val lastCrash = com.example.utils.CrashReporter.getLastCrash(appCtx)
                 if (lastCrash != null) {
@@ -258,9 +268,6 @@ class MainActivity : ComponentActivity() {
             }
 
             try {
-                val db = com.example.di.Injector.get().database
-                com.example.ui.botapi.BotRegistry.init(db.botDao())
-
                 com.example.notifications.NotificationHelper.initNotificationChannels(appCtx)
 
                 val workRequest = androidx.work.PeriodicWorkRequestBuilder<com.example.data.MessageSyncWorker>(

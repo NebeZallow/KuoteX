@@ -165,4 +165,101 @@ class ChatAudioPlayerHelpersTest {
             resolveForwardedSenderAvatarUrl(msgWithAccountAvatar, activeAccount = me)
         )
     }
+
+    @Test
+    fun resolvesPlaylistNavigationAcrossAllPlaybackModes() {
+        // NORMAL
+        assertEquals(1, resolveNextPlaylistIndex(0, 3, AudioPlaybackMode.NORMAL, userInitiated = false))
+        assertEquals(-1, resolveNextPlaylistIndex(2, 3, AudioPlaybackMode.NORMAL, userInitiated = false))
+        assertEquals(0, resolveNextPlaylistIndex(2, 3, AudioPlaybackMode.NORMAL, userInitiated = true))
+        assertEquals(2, resolvePreviousPlaylistIndex(0, 3, AudioPlaybackMode.NORMAL))
+
+        // REPEAT_ONE
+        assertEquals(1, resolveNextPlaylistIndex(1, 3, AudioPlaybackMode.REPEAT_ONE, userInitiated = false))
+        assertEquals(2, resolveNextPlaylistIndex(1, 3, AudioPlaybackMode.REPEAT_ONE, userInitiated = true))
+
+        // REPEAT_ALL
+        assertEquals(0, resolveNextPlaylistIndex(2, 3, AudioPlaybackMode.REPEAT_ALL, userInitiated = false))
+        assertEquals(1, resolvePreviousPlaylistIndex(2, 3, AudioPlaybackMode.REPEAT_ALL))
+
+        // SHUFFLE avoids repeating the current index when size > 1
+        assertEquals(
+            1,
+            resolveNextPlaylistIndex(0, 3, AudioPlaybackMode.SHUFFLE, userInitiated = false) { 0 }
+        )
+        assertEquals(
+            2,
+            resolveNextPlaylistIndex(0, 3, AudioPlaybackMode.SHUFFLE, userInitiated = false) { 2 }
+        )
+
+        // REVERSE walks backward and stops at 0 on auto-end, wraps on user tap
+        assertEquals(1, resolveNextPlaylistIndex(2, 3, AudioPlaybackMode.REVERSE, userInitiated = false))
+        assertEquals(-1, resolveNextPlaylistIndex(0, 3, AudioPlaybackMode.REVERSE, userInitiated = false))
+        assertEquals(2, resolveNextPlaylistIndex(0, 3, AudioPlaybackMode.REVERSE, userInitiated = true))
+        assertEquals(2, resolvePreviousPlaylistIndex(1, 3, AudioPlaybackMode.REVERSE))
+        assertEquals(0, resolvePreviousPlaylistIndex(2, 3, AudioPlaybackMode.REVERSE))
+
+        // Single item & empty playlist edge cases
+        assertEquals(-1, resolveNextPlaylistIndex(0, 0, AudioPlaybackMode.REPEAT_ALL, userInitiated = true))
+        assertEquals(0, resolveNextPlaylistIndex(0, 1, AudioPlaybackMode.REPEAT_ONE, userInitiated = false))
+        assertEquals(0, resolveNextPlaylistIndex(0, 1, AudioPlaybackMode.REPEAT_ALL, userInitiated = false))
+        assertEquals(-1, resolveNextPlaylistIndex(0, 1, AudioPlaybackMode.NORMAL, userInitiated = false))
+    }
+
+    @Test
+    fun reordersAndFiltersPlaylistTracksSafely() {
+        val t1 = ProfilePlaylistTrack(id = "1", title = "heal", artist = "rivoices", fileName = "heal.mp3")
+        val t2 = ProfilePlaylistTrack(id = "2", title = "solace", artist = "SHIRO", fileName = "solace.mp3")
+        val t3 = ProfilePlaylistTrack(id = "3", title = "Line 03:33", artist = "Ethereal Love", fileName = "line_0333.flac")
+        val tracks = listOf(t1, t2, t3)
+
+        assertEquals(listOf(t2, t3, t1), moveListItem(tracks, 0, 2))
+        assertEquals(listOf(t3, t1, t2), moveListItem(tracks, 2, 0))
+        assertEquals(tracks, moveListItem(tracks, 1, 1))
+        assertEquals(tracks, moveListItem(tracks, -1, 2))
+        assertEquals(tracks, moveListItem(tracks, 0, 99))
+
+        assertEquals(tracks, filterPlaylistTracks(tracks, "   "))
+        assertEquals(listOf(t2), filterPlaylistTracks(tracks, "shiro"))
+        assertEquals(listOf(t1), filterPlaylistTracks(tracks, "HEAL"))
+        assertEquals(listOf(t3), filterPlaylistTracks(tracks, "flac"))
+        assertTrue(filterPlaylistTracks(tracks, "nonexistent").isEmpty())
+    }
+
+    @Test
+    fun roundTripsProfilePlaylistJsonPreservingArtworkAndMetadata() {
+        val original = listOf(
+            ProfilePlaylistTrack(
+                id = "m_1",
+                title = "solace",
+                artist = "SHIRO",
+                localUri = "content://media/external/audio/media/42",
+                fileName = "solace.mp3",
+                mimeType = "audio/mpeg",
+                sizeBytes = 5_432_100L,
+                durationMs = 160_000L,
+                artworkUri = "content://media/external/audio/albumart/7",
+                albumId = 7L,
+                isCached = true,
+                addedAt = 1_700_000_000_000L
+            ),
+            ProfilePlaylistTrack(
+                id = "m_2",
+                title = "heal",
+                artist = "rivoices",
+                sourceUrl = "https://example.com/heal.mp3",
+                durationMs = 224_000L,
+                artworkUri = null,
+                albumId = -1L,
+                isCached = false,
+                addedAt = 1_700_000_100_000L
+            )
+        )
+
+        val encoded = ProfilePlaylistStore.encodePlaylistJson(original)
+        val decoded = ProfilePlaylistStore.decodePlaylistJson(encoded)
+        assertEquals(original, decoded)
+        assertTrue(ProfilePlaylistStore.decodePlaylistJson("").isEmpty())
+        assertTrue(ProfilePlaylistStore.decodePlaylistJson("{invalid").isEmpty())
+    }
 }

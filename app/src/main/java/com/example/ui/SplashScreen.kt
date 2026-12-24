@@ -43,6 +43,8 @@ fun SplashScreen(
     var animationCompleted by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        // Let Frame 1 commit immediately before kicking off splash entrance animations.
+        androidx.compose.runtime.withFrameNanos { }
         isVisible = true
         // Crisp, responsive iceberg & emblem reveal without artificial blocking
         delay(220)
@@ -94,17 +96,21 @@ fun SplashScreen(
         label = "logoScale"
     )
 
-    // Pulsing halo around the KuoteX logo (only runs while splash is active)
-    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-    val haloPulse by infiniteTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "haloPulse"
-    )
+    // Pulsing halo around the KuoteX logo (only animates while splash is visibly active)
+    val haloPulse = if (splashAlpha > 0.01f) {
+        val infiniteTransition = rememberInfiniteTransition(label = "pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 0.92f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "haloPulse"
+        ).value
+    } else {
+        0.55f
+    }
 
     val icebergPath = remember { Path() }
     val leftFacet = remember { Path() }
@@ -132,24 +138,23 @@ fun SplashScreen(
             .drawWithCache {
                 val width = size.width
                 val height = size.height
-                val grainXList = ArrayList<Pair<Float, Float>>(((width / 24f).toInt() + 1).coerceAtLeast(1))
+                val majorLines = Path()
+                val minorLines = Path()
                 var gx = 0f
                 var idx = 0
                 while (gx < width) {
-                    grainXList.add(gx to (if (idx % 3 == 0) 0.04f else 0.018f))
+                    val target = if (idx % 3 == 0) majorLines else minorLines
+                    target.moveTo(gx, 0f)
+                    target.lineTo(gx, height)
                     gx += 24f
                     idx++
                 }
+                val majorColor = Color.White.copy(alpha = 0.04f)
+                val minorColor = Color.White.copy(alpha = 0.018f)
+                val grainStroke = Stroke(width = 1f)
                 onDrawBehind {
-                    for (i in 0 until grainXList.size) {
-                        val (lineX, lineAlpha) = grainXList[i]
-                        drawLine(
-                            color = Color.White.copy(alpha = lineAlpha),
-                            start = Offset(lineX, 0f),
-                            end = Offset(lineX, height),
-                            strokeWidth = 1f
-                        )
-                    }
+                    drawPath(majorLines, color = majorColor, style = grainStroke)
+                    drawPath(minorLines, color = minorColor, style = grainStroke)
                 }
             }
             .clickable(

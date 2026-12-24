@@ -495,7 +495,8 @@ object AudioCatalogRepository {
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.DURATION
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.ALBUM_ID
         )
         runCatching {
             context.contentResolver.query(
@@ -509,18 +510,21 @@ object AudioCatalogRepository {
                 val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
                 val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
                 val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
                 while (cursor.moveToNext() && result.size < limit) {
                     val id = cursor.getLong(idCol)
                     val title = if (titleCol >= 0) cursor.getString(titleCol) ?: "Audio $id" else "Audio $id"
                     val artist = if (artistCol >= 0) cursor.getString(artistCol) ?: "<unknown>" else "<unknown>"
                     val durMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                    val albumId = if (albumCol >= 0) cursor.getLong(albumCol) else -1L
                     val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                     result += AudioTrackItem(
                         id = "dev_audio_$id",
                         title = title,
                         artist = artist,
                         durationSec = (durMs / 1000L).toInt().coerceAtLeast(1),
-                        uri = uri.toString()
+                        uri = uri.toString(),
+                        coverUrl = com.example.ui.audio.AudioArtworkLoader.albumArtContentUri(albumId)
                     )
                 }
             }
