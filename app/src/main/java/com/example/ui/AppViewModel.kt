@@ -3239,6 +3239,26 @@ class AppViewModel(
                 } else {
                     originalMessage.chatId
                 }
+                val originalAuthorAvatarUrl = if (!hideSender) {
+                    val fromDoc = originalMessage.documentData?.takeIf { it.isNotBlank() }?.let {
+                        runCatching { org.json.JSONObject(it).optString("forwardSenderAvatarUrl") }.getOrNull()
+                    }?.takeIf { it.isNotBlank() }
+                    fromDoc
+                        ?: originalMessage.senderAvatarUrl?.takeIf { it.isNotBlank() }
+                        ?: if (originalAuthorId == activeAccount.value?.id) {
+                            activeAccount.value?.profilePicUrl?.takeIf { it.isNotBlank() }
+                        } else null
+                } else null
+                val forwardedDocData = if (!originalAuthorAvatarUrl.isNullOrBlank() && !originalMessage.documentData.isNullOrBlank()) {
+                    runCatching {
+                        val j = org.json.JSONObject(originalMessage.documentData)
+                        j.put("forwardSenderAvatarUrl", originalAuthorAvatarUrl.take(500))
+                        val encoded = j.toString()
+                        if (encoded.length <= 5900) encoded else originalMessage.documentData
+                    }.getOrDefault(originalMessage.documentData)
+                } else {
+                    originalMessage.documentData
+                }
 
                 val firebaseUid = activeFirebaseUid.value
                 val fsRepo = firestoreChatRepository
@@ -3255,8 +3275,13 @@ class AppViewModel(
                             audioPath = originalMessage.audioPath,
                             mediaPath = originalMessage.mediaPath,
                             mediaType = originalMessage.mediaType,
-                            documentData = originalMessage.documentData,
-                            locationData = originalMessage.locationData
+                            documentData = forwardedDocData,
+                            locationData = originalMessage.locationData,
+                            isForwarded = true,
+                            forwardOriginalSenderId = if (hideSender) null else originalAuthorId,
+                            forwardOriginalSenderName = if (hideSender) null else originalAuthorName,
+                            forwardHideSender = hideSender,
+                            senderAvatarUrl = originalAuthorAvatarUrl
                         ).exceptionOrNull()?.let {
                             _moderationAlertMessage.value = it.message ?: "Не удалось переслать сообщение"
                         }
@@ -3275,14 +3300,15 @@ class AppViewModel(
                     audioPath = originalMessage.audioPath,
                     mediaPath = originalMessage.mediaPath,
                     mediaType = originalMessage.mediaType,
-                    documentData = originalMessage.documentData,
+                    documentData = forwardedDocData,
                     locationData = originalMessage.locationData,
                     timestamp = System.currentTimeMillis() + index * 10L,
                     isDelivered = isOnline,
                     isForwarded = true,
                     forwardOriginalSenderId = originalAuthorId,
                     forwardOriginalSenderName = originalAuthorName,
-                    forwardHideSender = hideSender
+                    forwardHideSender = hideSender,
+                    senderAvatarUrl = originalAuthorAvatarUrl
                 )
                 repository.insertMessageAndUpdateChat(msg, sanitizedText, "You")
 
@@ -3295,7 +3321,7 @@ class AppViewModel(
                         audioPath = originalMessage.audioPath,
                         mediaPath = originalMessage.mediaPath,
                         mediaType = originalMessage.mediaType,
-                        documentData = originalMessage.documentData,
+                        documentData = forwardedDocData,
                         locationData = originalMessage.locationData,
                         isForwarded = true,
                         forwardOriginalSenderId = originalAuthorId,

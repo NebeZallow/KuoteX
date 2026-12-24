@@ -77,7 +77,9 @@ import kotlin.math.roundToInt
 data class ReplyMediaMeta(
     val thumbUrl: String?,
     val summaryLabel: String,
-    val isGif: Boolean = false
+    val isGif: Boolean = false,
+    val thumbBase64: String? = null,
+    val isCircular: Boolean = false
 )
 
 fun extractReplyMediaMeta(message: Message): ReplyMediaMeta? {
@@ -112,7 +114,14 @@ fun extractReplyMediaMeta(message: Message): ReplyMediaMeta? {
                 )
             }
             if (type == "video_note" || message.mediaType == "video_note") {
-                return ReplyMediaMeta(thumbUrl = null, summaryLabel = "Видеосообщение")
+                val thumbB64 = json.optString("thumbBase64", "").trim()
+                    .takeUnless { it.isEmpty() || it == "null" }
+                return ReplyMediaMeta(
+                    thumbUrl = null,
+                    summaryLabel = "Видеосообщение",
+                    thumbBase64 = thumbB64,
+                    isCircular = true
+                )
             }
             if (mime.startsWith("video/") || message.mediaType == "video") {
                 val defaultLabel = if (groupId.isNotBlank()) "Альбом" else "Видео"

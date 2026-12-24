@@ -686,6 +686,39 @@ fun ChatScreen(
     var activeLightboxItems by remember { mutableStateOf<List<LightboxMediaItem>>(emptyList()) }
     var showLightboxViewer by remember { mutableStateOf(false) }
     var activeVideoNoteToView by remember { mutableStateOf<Message?>(null) }
+    var videoNoteContextMessage by remember { mutableStateOf<Message?>(null) }
+    var audioContextMessage by remember { mutableStateOf<Message?>(null) }
+    var audioQuickMenuTarget by remember { mutableStateOf<com.example.ui.audio.ChatAudioItem?>(null) }
+    var showCompactAudioSheet by remember { mutableStateOf(false) }
+    val pauseVideoNoteRef = remember { mutableStateOf<() -> Unit>({}) }
+    val pauseAudioRef = remember { mutableStateOf<() -> Unit>({}) }
+    val videoNotePlayer = com.example.ui.videonote.rememberVideoNotePlaybackController(
+        chatId = chatId,
+        onPlaybackStarted = { pauseAudioRef.value() }
+    )
+    val audioPlayer = com.example.ui.audio.rememberChatAudioPlayerController(
+        chatId = chatId,
+        onPlaybackStarted = { pauseVideoNoteRef.value() }
+    )
+    SideEffect {
+        pauseVideoNoteRef.value = { videoNotePlayer.pause() }
+        pauseAudioRef.value = { audioPlayer.pause() }
+    }
+    val audioPlayerState by audioPlayer.state.collectAsStateWithLifecycle()
+    val jumpToChatMessage: (String) -> Unit = { targetId ->
+        val idx = timelineEntries.indexOfFirst { entry ->
+            when (entry) {
+                is ChatTimelineEntry.Single -> entry.message.id == targetId
+                is ChatTimelineEntry.Album -> entry.messages.any { it.id == targetId }
+            }
+        }
+        if (idx >= 0) {
+            val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
+            coroutineScope.launch {
+                listState.animateScrollToItem(idx + headerOffset)
+            }
+        }
+    }
     val activity = remember(context) {
         var currentContext = context
         while (currentContext is android.content.ContextWrapper) {
@@ -798,6 +831,36 @@ fun ChatScreen(
     val parentLinkedChannel = remember(parentLinkedChannelCustom, chat.linkedChannelId, chats) {
         val targetId = parentLinkedChannelCustom?.chatId ?: chat.linkedChannelId
         targetId?.let { cid -> chats.find { it.id == cid && it.isChannel } }
+    }
+    val allChatAudioItems = remember(messages, chat, chats, parentLinkedChannel, groupMembers, activeAccount) {
+        messages.mapNotNull { msg ->
+            val isChannelOrAnon = msg.senderIdentityType == "CHANNEL" || msg.senderIdentityType == "GROUP"
+            val msgIsMe = msg.senderId == activeAccount?.id && !isChannelOrAnon
+            val msgSenderName = if (msgIsMe) {
+                "Вы"
+            } else {
+                resolveMessageAuthorDisplayName(
+                    message = msg,
+                    chat = chat,
+                    allChats = chats,
+                    parentLinkedChannel = parentLinkedChannel,
+                    groupMembers = groupMembers,
+                    activeAccount = activeAccount
+                )
+            }
+            com.example.ui.audio.ChatAudioItem.fromMessage(
+                message = msg,
+                senderName = msgSenderName,
+                isMe = msgIsMe,
+                senderAvatarUrl = msg.senderAvatarUrl
+            )
+        }
+    }
+    val chatTrackPlaylist = remember(allChatAudioItems) {
+        allChatAudioItems.filter { !it.isVoiceNote }
+    }
+    val chatVoicePlaylist = remember(allChatAudioItems) {
+        allChatAudioItems.filter { it.isVoiceNote }
     }
     val availableSendAsIdentities by viewModel.observeAvailableSendAsIdentities(chatId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -950,10 +1013,13 @@ fun ChatScreen(
         val botObj = com.example.ui.botapi.BotRegistry.getBot(chat.id)
             ?: com.example.ui.botapi.BotRegistry.getCustomBots().find { it.id == chat.id }
         val customBot = botObj as? com.example.ui.botapi.CustomBot
-        val primaryAvatarUrl = if (firstMsg?.senderId == activeAccount?.id) {
+        val firstDocAvatar = firstMsg?.documentData?.takeIf { it.isNotBlank() }?.let {
+            runCatching { org.json.JSONObject(it).optString("forwardSenderAvatarUrl") }.getOrNull()
+        }?.takeIf { it.isNotBlank() }
+        val primaryAvatarUrl = firstDocAvatar ?: if (firstMsg?.senderId == activeAccount?.id) {
             activeAccount?.profilePicUrl?.takeIf { it.isNotBlank() }
         } else {
-                customBot?.botPicUri?.takeIf { it.isNotBlank() } ?: firstMsg?.senderAvatarUrl
+            firstMsg?.senderAvatarUrl?.takeIf { it.isNotBlank() } ?: customBot?.botPicUri?.takeIf { it.isNotBlank() }
         }
         val primarySenderId = when {
             firstMsg?.isForwarded == true && !firstMsg.forwardOriginalSenderId.isNullOrBlank() -> firstMsg.forwardOriginalSenderId
@@ -2079,6 +2145,12 @@ fun ChatScreen(
                         }
                     }
 
+                    com.example.ui.audio.AudioSpeedToastPill(
+                        speed = audioPlayerState.speed,
+                        message = audioPlayerState.speedToastText,
+                        onDismiss = audioPlayer::dismissSpeedToast
+                    )
+
                     // Unified Telegram Single-Capsule Composer (Reply/Quote/Forward strip + Input row + Send/Mic inside ONE capsule)
                     BoxWithConstraints(
                         modifier = Modifier
@@ -2169,10 +2241,16 @@ fun ChatScreen(
                                                     Spacer(modifier = Modifier.width(10.dp))
                                                 }
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    val forwardHeading = if (currentForwardDraft.messages.size > 1) {
-                                                        "Переслать ${currentForwardDraft.messages.size} сообщений"
-                                                    } else {
-                                                        "Переслать 1 сообщение"
+                                                    val forwardHeading = remember(currentForwardDraft.messages) {
+                                                        com.example.ui.audio.formatForwardHeadingForMessages(
+                                                            currentForwardDraft.messages.map { it.first }
+                                                        )
+                                                    }
+                                                    val isAudioOnlyForward = remember(currentForwardDraft.messages) {
+                                                        currentForwardDraft.messages.isNotEmpty() &&
+                                                            currentForwardDraft.messages.all {
+                                                                com.example.ui.audio.ChatAudioItem.isAudioOrVoiceMessage(it.first)
+                                                            }
                                                     }
                                                     Text(
                                                         text = forwardHeading,
@@ -2193,7 +2271,7 @@ fun ChatScreen(
                                                         currentForwardDraft.originalSenderName
                                                     }
                                                     Text(
-                                                        text = "$senderDisplayName: $previewContent",
+                                                        text = if (isAudioOnlyForward) "От $senderDisplayName" else "$senderDisplayName: $previewContent",
                                                         style = MaterialTheme.typography.bodySmall,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -2240,7 +2318,39 @@ fun ChatScreen(
                                                     tint = MaterialTheme.colorScheme.primary
                                                 )
                                                 Spacer(modifier = Modifier.width(10.dp))
-                                                if (!activeReplyIsFragment && !replyMediaMeta?.thumbUrl.isNullOrBlank()) {
+                                                if (!activeReplyIsFragment && replyMediaMeta?.isCircular == true) {
+                                                    val noteThumbBitmap = remember(replyMsg.id, replyMediaMeta.thumbBase64) {
+                                                        com.example.media.ChatVideoTransferManager.decodeThumbnailBitmap(
+                                                            "reply_${replyMsg.id}",
+                                                            replyMediaMeta.thumbBase64
+                                                        )
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFF23293A))
+                                                            .testTag("reply_banner_video_note_thumb"),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        if (noteThumbBitmap != null) {
+                                                            Image(
+                                                                bitmap = noteThumbBitmap.asImageBitmap(),
+                                                                contentDescription = replyMediaMeta.summaryLabel,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                        } else {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Videocam,
+                                                                contentDescription = replyMediaMeta.summaryLabel,
+                                                                tint = Color.White.copy(alpha = 0.85f),
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                } else if (!activeReplyIsFragment && !replyMediaMeta?.thumbUrl.isNullOrBlank()) {
                                                     coil.compose.AsyncImage(
                                                         model = coil.request.ImageRequest.Builder(context)
                                                             .data(replyMediaMeta?.thumbUrl)
@@ -3889,6 +3999,15 @@ fun ChatScreen(
             )
         }
         Column(modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+            com.example.ui.videonote.VideoNoteTopPlayerBar(
+                controller = videoNotePlayer,
+                onJumpToMessage = jumpToChatMessage
+            )
+            com.example.ui.audio.CompactAudioTopPlayerBar(
+                controller = audioPlayer,
+                onJumpToMessage = jumpToChatMessage,
+                onOpenExpandedPlayer = { showCompactAudioSheet = true }
+            )
             val stripCallManager: com.example.webrtc.CallManager = org.koin.compose.koinInject()
             val stripActiveCall by stripCallManager.activeCallState.collectAsStateWithLifecycle()
             if (stripActiveCall != null && stripActiveCall?.displayMode == com.example.webrtc.CallDisplayMode.FLOATING_OVERLAY) {
@@ -4864,6 +4983,8 @@ fun ChatScreen(
                                         onClick = {
                                             if (isSelectionMode) {
                                                 selectedMessageIds = if (isSelected) selectedMessageIds - message.id else selectedMessageIds + message.id
+                                            } else if (com.example.ui.audio.ChatAudioItem.isAudioOrVoiceMessage(message)) {
+                                                audioContextMessage = message
                                             } else {
                                                 showReactionDialogFor = message.id
                                             }
@@ -4876,6 +4997,8 @@ fun ChatScreen(
                                         onLongClick3s = {
                                             if (isSelectionMode) {
                                                 selectedMessageIds = if (isSelected) selectedMessageIds - message.id else selectedMessageIds + message.id
+                                            } else if (com.example.ui.audio.ChatAudioItem.isAudioOrVoiceMessage(message)) {
+                                                audioContextMessage = message
                                             } else {
                                                 selectedMessageIds = setOf(message.id)
                                             }
@@ -5010,6 +5133,38 @@ fun ChatScreen(
                                         },
                                         onOpenVideoNote = {
                                             activeVideoNoteToView = message
+                                        },
+                                        videoNotePlaybackController = videoNotePlayer,
+                                        audioPlayerController = audioPlayer,
+                                        audioTrackPlaylist = chatTrackPlaylist,
+                                        audioVoicePlaylist = chatVoicePlaylist,
+                                        forwardedSenderAvatarUrl = remember(message.id, message.isForwarded, message.forwardOriginalSenderId, message.senderAvatarUrl, message.documentData, activeAccount, chats) {
+                                            if (message.isForwarded && !message.forwardHideSender) {
+                                                com.example.ui.audio.resolveForwardedSenderAvatarUrl(
+                                                    message = message,
+                                                    activeAccount = activeAccount,
+                                                    allChats = chats
+                                                )
+                                            } else null
+                                        },
+                                        onAudioMoreClick = { audioItem ->
+                                            audioQuickMenuTarget = audioItem
+                                        },
+                                        onAudioLongClick = {
+                                            if (!isSelectionMode) {
+                                                audioContextMessage = message
+                                            }
+                                        },
+                                        onVideoNoteLongClick = {
+                                            if (!isSelectionMode) {
+                                                videoNoteContextMessage = message
+                                            }
+                                        },
+                                        onVideoNoteSwipeReply = {
+                                            startInChatReply(message)
+                                        },
+                                        onVideoNoteReactionClick = { emoji ->
+                                            viewModel.reactTo(message, emoji)
                                         },
                                         onPlayBotGame = { game, messageId ->
                                             onPlayBotGame(
@@ -6698,6 +6853,144 @@ fun ChatScreen(
         }
         androidx.activity.compose.BackHandler(enabled = isVoiceRecording) { cancelVoiceRecording() }
         RoundCameraOverlay(roundCamera, Modifier.zIndex(30f))
+        videoNoteContextMessage?.let { contextMsg ->
+            val liveMsg = messages.find { it.id == contextMsg.id } ?: contextMsg
+            Box(modifier = Modifier.fillMaxSize().zIndex(28f)) {
+                com.example.ui.videonote.VideoNoteContextMenuOverlay(
+                    message = liveMsg,
+                    canForward = !chat.isSecret && !isCopyingRestricted,
+                    onReact = { emoji -> viewModel.reactTo(liveMsg, emoji) },
+                    onReply = { startInChatReply(liveMsg) },
+                    onSaveToDownloads = {
+                        val note = com.example.media.VideoNoteMedia.from(liveMsg)
+                        coroutineScope.launch {
+                            val ok = com.example.media.ChatVideoTransferManager.saveVideoToDownloads(
+                                context = context.applicationContext,
+                                stateKey = "note_${liveMsg.id}",
+                                source = note.source,
+                                storagePath = note.storagePath,
+                                suggestedName = "KuoteX_video_note_${liveMsg.timestamp}.mp4"
+                            )
+                            android.widget.Toast.makeText(
+                                context,
+                                if (ok) "Видеосообщение сохранено в загрузки" else "Не удалось сохранить видеосообщение",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onForward = { launchForwardPicker(listOf(liveMsg)) },
+                    onTogglePin = {
+                        if (liveMsg.isPinned) viewModel.unpinMessage(chatId, liveMsg.id)
+                        else viewModel.pinMessage(chatId, liveMsg.id)
+                    },
+                    onDelete = { singleDelete = liveMsg },
+                    onDismiss = { videoNoteContextMessage = null }
+                )
+            }
+        }
+        if (showCompactAudioSheet && audioPlayerState.activeItem != null) {
+            com.example.ui.audio.CompactAudioPlayerSheet(
+                controller = audioPlayer,
+                onDismiss = { showCompactAudioSheet = false },
+                onOpenMenu = { item ->
+                    audioQuickMenuTarget = item
+                }
+            )
+        }
+        audioQuickMenuTarget?.let { targetItem ->
+            val targetMessage = messages.find { it.id == targetItem.messageId }
+            com.example.ui.audio.AudioQuickActionSheet(
+                item = targetItem,
+                canForward = targetMessage != null && !chat.isSecret && !isCopyingRestricted,
+                showJumpToChat = showCompactAudioSheet,
+                onSaveToMusic = {
+                    coroutineScope.launch {
+                        val saved = com.example.ui.audio.saveAudioToMusic(context.applicationContext, targetItem)
+                        android.widget.Toast.makeText(
+                            context,
+                            if (saved) "Сохранено в Музыку/KuoteX" else "Не удалось сохранить аудио",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onForward = {
+                    if (targetMessage != null) {
+                        showCompactAudioSheet = false
+                        launchForwardPicker(listOf(targetMessage))
+                    }
+                },
+                onShare = {
+                    coroutineScope.launch {
+                        val ok = com.example.ui.audio.shareAudioFile(context.applicationContext, targetItem)
+                        if (!ok) {
+                            android.widget.Toast.makeText(context, "Не удалось поделиться аудио", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onShowInChat = {
+                    showCompactAudioSheet = false
+                    jumpToChatMessage(targetItem.messageId)
+                },
+                onDismiss = { audioQuickMenuTarget = null }
+            )
+        }
+        audioContextMessage?.let { contextMsg ->
+            val liveMsg = messages.find { it.id == contextMsg.id } ?: contextMsg
+            val isChannelOrAnon = liveMsg.senderIdentityType == "CHANNEL" || liveMsg.senderIdentityType == "GROUP"
+            val liveIsMe = liveMsg.senderId == activeAccount?.id && !isChannelOrAnon
+            val liveSenderName = if (liveIsMe) "Вы" else resolveMessageAuthorDisplayName(
+                message = liveMsg,
+                chat = chat,
+                allChats = chats,
+                parentLinkedChannel = parentLinkedChannel,
+                groupMembers = groupMembers,
+                activeAccount = activeAccount
+            )
+            val audioItem = com.example.ui.audio.ChatAudioItem.fromMessage(
+                message = liveMsg,
+                senderName = liveSenderName,
+                isMe = liveIsMe,
+                senderAvatarUrl = liveMsg.senderAvatarUrl
+            )
+            Box(modifier = Modifier.fillMaxSize().zIndex(28f)) {
+                com.example.ui.audio.AudioContextMenuOverlay(
+                    message = liveMsg,
+                    isMe = liveIsMe,
+                    canForward = !chat.isSecret && !isCopyingRestricted,
+                    onReact = { emoji -> viewModel.reactTo(liveMsg, emoji) },
+                    onReply = { startInChatReply(liveMsg) },
+                    onSaveToMusic = {
+                        if (audioItem != null) {
+                            coroutineScope.launch {
+                                val saved = com.example.ui.audio.saveAudioToMusic(context.applicationContext, audioItem)
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (saved) "Сохранено в Музыку/KuoteX" else "Не удалось сохранить аудио",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    onForward = { launchForwardPicker(listOf(liveMsg)) },
+                    onShare = {
+                        if (audioItem != null) {
+                            coroutineScope.launch {
+                                val ok = com.example.ui.audio.shareAudioFile(context.applicationContext, audioItem)
+                                if (!ok) {
+                                    android.widget.Toast.makeText(context, "Не удалось поделиться аудио", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    onTogglePin = {
+                        if (liveMsg.isPinned) viewModel.unpinMessage(chatId, liveMsg.id)
+                        else viewModel.pinMessage(chatId, liveMsg.id)
+                    },
+                    onDelete = { singleDelete = liveMsg },
+                    onDismiss = { audioContextMessage = null }
+                )
+            }
+        }
 
     }
 }
@@ -6734,6 +7027,16 @@ fun MessageBubble(
     onCommandClick: ((String) -> Unit)? = null,
     onBotLinkClick: ((String) -> Unit)? = null,
     onOpenVideoNote: (() -> Unit)? = null,
+    videoNotePlaybackController: com.example.ui.videonote.VideoNotePlaybackController? = null,
+    audioPlayerController: com.example.ui.audio.ChatAudioPlayerController? = null,
+    audioTrackPlaylist: List<com.example.ui.audio.ChatAudioItem> = emptyList(),
+    audioVoicePlaylist: List<com.example.ui.audio.ChatAudioItem> = emptyList(),
+    forwardedSenderAvatarUrl: String? = null,
+    onAudioMoreClick: ((com.example.ui.audio.ChatAudioItem) -> Unit)? = null,
+    onAudioLongClick: (() -> Unit)? = null,
+    onVideoNoteLongClick: (() -> Unit)? = null,
+    onVideoNoteSwipeReply: (() -> Unit)? = null,
+    onVideoNoteReactionClick: ((String) -> Unit)? = null,
     onPlayBotGame: ((BotGameMessage, String) -> Unit)? = null,
     gameScores: List<BotGameScore> = emptyList(),
     vipTranslation: String? = null,
@@ -6924,9 +7227,18 @@ fun MessageBubble(
                 isRead = message.isRead,
                 isSelectionMode = isSelectionMode,
                 isSelected = isSelected,
+                isPinned = message.isPinned,
+                reaction = message.reaction,
+                senderName = senderName.orEmpty(),
+                trimStartMs = note.trimStartMs,
+                trimEndMs = note.trimEndMs,
+                defaultMuted = note.muted,
+                playbackController = videoNotePlaybackController,
                 onToggleSelect = onClick,
                 onOpenViewer = onOpenVideoNote,
-                onLongClick = onLongClick3s
+                onLongClick = onVideoNoteLongClick ?: onLongClick3s,
+                onSwipeReply = onVideoNoteSwipeReply,
+                onReactionClick = onVideoNoteReactionClick
             )
         }
         return
@@ -7124,24 +7436,43 @@ fun MessageBubble(
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.width(2.dp))
+                        Spacer(Modifier.width(3.dp))
+                        val fwdContext = androidx.compose.ui.platform.LocalContext.current
+                        val fwdModel = remember(forwardedSenderAvatarUrl) {
+                            forwardedSenderAvatarUrl?.takeIf { it.isNotBlank() }?.let {
+                                com.example.data.ProfilePhotos.model(fwdContext, it)
+                            }
+                        }
                         Box(
                             modifier = Modifier
-                                .size(16.dp)
+                                .size(18.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (isMe) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.25f)
-                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                ),
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                )
+                                .testTag("forwarded_sender_avatar"),
                             contentAlignment = Alignment.Center
                         ) {
-                            val initialLetter = (message.forwardOriginalSenderName.take(1).ifBlank { "U" }).uppercase()
-                            Text(
-                                text = initialLetter,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
-                            )
+                            if (fwdModel != null) {
+                                AsyncImage(
+                                    model = coil.request.ImageRequest.Builder(fwdContext)
+                                        .data(fwdModel)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = message.forwardOriginalSenderName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                val initialLetter = (message.forwardOriginalSenderName.take(1).ifBlank { "U" }).uppercase()
+                                Text(
+                                    text = initialLetter,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                    color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                         Spacer(Modifier.width(5.dp))
                         Text(
@@ -7318,6 +7649,47 @@ fun MessageBubble(
                         onContactChat = onContactChat,
                         isSelectionMode = isSelectionMode
                     )
+                } else if (com.example.ui.audio.ChatAudioItem.isAudioOrVoiceMessage(message) && audioPlayerController != null) {
+                    val audioItem = remember(message, senderName, isMe) {
+                        com.example.ui.audio.ChatAudioItem.fromMessage(
+                            message = message,
+                            senderName = senderName.orEmpty(),
+                            isMe = isMe,
+                            senderAvatarUrl = message.senderAvatarUrl
+                        )
+                    }
+                    if (audioItem != null) {
+                        Column {
+                            if (audioItem.isVoiceNote) {
+                                com.example.ui.audio.VoiceMessageBubbleContent(
+                                    item = audioItem,
+                                    playlist = if (audioVoicePlaylist.isNotEmpty()) audioVoicePlaylist else listOf(audioItem),
+                                    controller = audioPlayerController,
+                                    isMe = isMe,
+                                    isSelectionMode = isSelectionMode,
+                                    onSelectionClick = onClick
+                                )
+                            } else {
+                                com.example.ui.audio.AudioFileBubbleContent(
+                                    item = audioItem,
+                                    playlist = if (audioTrackPlaylist.isNotEmpty()) audioTrackPlaylist else listOf(audioItem),
+                                    controller = audioPlayerController,
+                                    isMe = isMe,
+                                    isSelectionMode = isSelectionMode,
+                                    onSelectionClick = onClick,
+                                    onMoreClick = { onAudioMoreClick?.invoke(audioItem) }
+                                )
+                            }
+                            if (message.text.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = vipTranslation ?: message.text,
+                                    color = if (isMe) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
                 } else if (SoundAttachmentPayload.fromDocumentJson(message.documentData) != null) {
                     val soundPayload = remember(message.documentData) {
                         SoundAttachmentPayload.fromDocumentJson(message.documentData)!!

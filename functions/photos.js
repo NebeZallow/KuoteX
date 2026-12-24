@@ -205,7 +205,8 @@ function installPhotos(app, { auth, db, store, origin }) {
   app.put(route + "/messages", authorize, require("express").json({ limit: "96kb" }), async (req, res) => {
     const { uid } = req;
     const { id, chatId, receiverId, text, mediaPath, mediaType, documentData,
-      timestamp, expiresAt, replyToMessageId, replyToMessageText } = req.body || {};
+      timestamp, expiresAt, replyToMessageId, replyToMessageText,
+      isForwarded, forwardOriginalSenderId, forwardOriginalSenderName, senderAvatarUrl } = req.body || {};
     const direct = validId(receiverId) && receiverId !== uid &&
       chatId === "direct_" + [uid, receiverId].sort().join("_");
     const group = validId(chatId) && chatId.startsWith("group_") && receiverId === "";
@@ -219,6 +220,10 @@ function installPhotos(app, { auth, db, store, origin }) {
         (expiresAt != null && (!Number.isSafeInteger(expiresAt) || expiresAt <= timestamp)) ||
         (replyToMessageId != null && !validId(replyToMessageId)) ||
         (replyToMessageText != null && !bounded(replyToMessageText, 500)) ||
+        (isForwarded != null && typeof isForwarded !== "boolean") ||
+        (forwardOriginalSenderId != null && !bounded(forwardOriginalSenderId, 128)) ||
+        (forwardOriginalSenderName != null && !bounded(forwardOriginalSenderName, 100)) ||
+        (senderAvatarUrl != null && !bounded(senderAvatarUrl, 500)) ||
         (documentData != null && !bounded(documentData, 6000))) return res.sendStatus(400);
 
     const ref = db.collection("chats").doc(chatId);
@@ -228,12 +233,16 @@ function installPhotos(app, { auth, db, store, origin }) {
     if (expiresAt != null) payload.expiresAt = expiresAt;
     if (replyToMessageId != null) payload.replyToMessageId = replyToMessageId;
     if (replyToMessageText != null) payload.replyToMessageText = replyToMessageText;
+    if (isForwarded === true) payload.isForwarded = true;
+    if (forwardOriginalSenderId != null) payload.forwardOriginalSenderId = forwardOriginalSenderId;
+    if (forwardOriginalSenderName != null) payload.forwardOriginalSenderName = forwardOriginalSenderName;
+    if (senderAvatarUrl != null) payload.senderAvatarUrl = senderAvatarUrl;
     let meta;
     try { meta = JSON.parse(documentData || "{}"); } catch { return res.sendStatus(400); }
     if (!meta || typeof meta !== "object" || Array.isArray(meta)) return res.sendStatus(400);
     const info = { uri: mediaPath };
-    for (const key of ["name", "groupId", "thumbBase64", "duration", "title", "artist", "fileName"]) {
-      if (bounded(meta[key], key === "thumbBase64" ? 5000 : 256)) info[key] = meta[key];
+    for (const key of ["name", "groupId", "thumbBase64", "duration", "title", "artist", "fileName", "forwardSenderAvatarUrl"]) {
+      if (bounded(meta[key], key === "thumbBase64" ? 5000 : key === "forwardSenderAvatarUrl" ? 500 : 256)) info[key] = meta[key];
     }
     for (const key of ["width", "height", "originalSize", "savedBytes", "compressionRatio", "durationMs", "durationSeconds", "durationSec", "trimStartMs", "trimEndMs", "videoQualityLevel"]) {
       if (Number.isFinite(meta[key]) && meta[key] >= 0) info[key] = meta[key];
@@ -272,7 +281,7 @@ function installPhotos(app, { auth, db, store, origin }) {
       tx.create(message, payload);
       const preview = {};
       if ((chat.get("lastMessageTimestamp") || 0) <= timestamp) {
-        Object.assign(preview, { lastMessage: text.trim().slice(0, 200) || (kind === "video" ? "Видео" : kind === "audio" ? "Аудио" : mediaType === "file" ? "Файл" : "Фото"),
+        Object.assign(preview, { lastMessage: text.trim().slice(0, 200) || (mediaType === "video_note" ? "📹 Видеосообщение" : (mediaType === "voice" || mediaType === "voice_note") ? "🎤 Голосовое сообщение" : kind === "video" ? "Видео" : kind === "audio" ? "🎵 Аудио" : mediaType === "file" ? "Файл" : "Фото"),
           lastMessageTimestamp: timestamp, lastSenderId: uid });
       }
       if (direct) preview.unreadCounts = { [receiverId]: FieldValue.increment(1) };

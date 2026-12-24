@@ -222,24 +222,11 @@ object ChatVideoTransferManager {
                 mimeType = detectedMime
             }
 
-            val rawFrame = runCatching {
-                val targetTimeUs = if (durationMs > 1200L) 400_000L else 0L
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                    retriever.getScaledFrameAtTime(
-                        targetTimeUs,
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                        320,
-                        320
-                    )
-                } else {
-                    retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                }
-            }.getOrNull() ?: runCatching {
-                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            }.getOrNull()
+            val rawFrame = pickBestPreviewFrame(retriever, durationMs, maxSize = 320)
 
             if (rawFrame != null) {
                 thumbBase64 = encodeCompactThumbBase64(rawFrame)
+                runCatching { rawFrame.recycle() }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Metadata extraction failed for $uri: ${t.message}")
@@ -258,8 +245,93 @@ object ChatVideoTransferManager {
         )
     }
 
+    private fun pickBestPreviewFrame(
+        retriever: MediaMetadataRetriever,
+        durationMs: Long,
+        maxSize: Int
+    ): Bitmap? {
+        val candidatesUs = buildList {
+            if (durationMs > 900L) {
+                add(500_000L)
+                add(minOf(1_200_000L, (durationMs * 500L)))
+                add(250_000L)
+            } else if (durationMs > 200L) {
+                add((durationMs * 500L))
+                add(150_000L)
+            }
+            add(0L)
+        }.distinct()
+
+        var brightest: Bitmap? = null
+        var bestScore = -1f
+        for (timeUs in candidatesUs) {
+            val frame = runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        maxSize,
+                        maxSize
+                    )
+                } else {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                }
+            }.getOrNull() ?: runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        maxSize,
+                        maxSize
+                    )
+                } else {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            }.getOrNull() ?: continue
+
+            val score = estimateAverageLuminance(frame)
+            if (score >= MIN_BRIGHT_LUMA) {
+                if (brightest != null && brightest !== frame) runCatching { brightest.recycle() }
+                return frame
+            }
+            if (score > bestScore) {
+                if (brightest != null && brightest !== frame) runCatching { brightest.recycle() }
+                brightest = frame
+                bestScore = score
+            } else if (frame !== brightest) {
+                runCatching { frame.recycle() }
+            }
+        }
+        return brightest
+    }
+
+    internal fun estimateAverageLuminance(bitmap: Bitmap): Float {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return 0f
+        val stepX = (w / 10).coerceAtLeast(1)
+        val stepY = (h / 10).coerceAtLeast(1)
+        var sum = 0.0
+        var count = 0
+        var y = stepY / 2
+        while (y < h) {
+            var x = stepX / 2
+            while (x < w) {
+                val pixel = bitmap.getPixel(x, y)
+                val r = (pixel shr 16) and 0xFF
+                val g = (pixel shr 8) and 0xFF
+                val b = pixel and 0xFF
+                sum += 0.299 * r + 0.587 * g + 0.114 * b
+                count++
+                x += stepX
+            }
+            y += stepY
+        }
+        return if (count > 0) (sum / count).toFloat() else 0f
+    }
+
     private fun encodeCompactThumbBase64(source: Bitmap): String {
-        val attempts = listOf(180 to 55, 144 to 45, 112 to 38)
+        val attempts = listOf(168 to 52, 136 to 44, 108 to 36, 84 to 32)
         for ((maxEdge, quality) in attempts) {
             val scaled = scaleBitmapDown(source, maxEdge)
             val baos = ByteArrayOutputStream()
@@ -657,16 +729,9 @@ object ChatVideoTransferManager {
                 }
                 else -> return@withContext null
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                retriever.getScaledFrameAtTime(
-                    0L,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    480,
-                    480
-                )
-            } else {
-                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            }
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            pickBestPreviewFrame(retriever, durationMs, maxSize = 480)
         } catch (_: Throwable) {
             null
         } finally {
@@ -679,6 +744,57 @@ object ChatVideoTransferManager {
         frame
     }
 
+    suspend fun saveVideoToDownloads(
+        context: Context,
+        stateKey: String,
+        source: String?,
+        storagePath: String? = null,
+        suggestedName: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val file = findExistingLocalOrCachedFile(context, source, storagePath)
+            ?: ensureVideoCached(context, stateKey, source, storagePath)
+            ?: return@withContext false
+
+        val cleanName = (suggestedName?.takeIf { it.isNotBlank() } ?: "KuoteX_video_note_${System.currentTimeMillis()}.mp4")
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".mp4", ignoreCase = true)) it else "$it.mp4" }
+
+        runCatching {
+            val resolver = context.contentResolver
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, cleanName)
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                    put(android.provider.MediaStore.Downloads.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_DOWNLOADS}/KuoteX")
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@withContext false
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                } ?: run {
+                    resolver.delete(uri, null, null)
+                    return@withContext false
+                }
+                val done = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                true
+            } else {
+                val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS
+                )?.let { File(it, "KuoteX") } ?: return@withContext false
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, cleanName)
+                file.copyTo(dest, overwrite = true)
+                dest.exists() && dest.length() > 0L
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed saving video to Downloads: ${err.message}")
+        }.getOrDefault(false)
+    }
+
     private fun updateState(key: String, state: VideoDownloadState) {
         _downloadStates.update { current ->
             current + (key to state)
@@ -689,4 +805,6 @@ object ChatVideoTransferManager {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }.take(32)
     }
+
+    private const val MIN_BRIGHT_LUMA = 18f
 }

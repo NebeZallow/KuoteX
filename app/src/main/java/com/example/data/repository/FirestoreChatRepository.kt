@@ -85,7 +85,12 @@ interface FirestoreChatRepository {
         locationData: String? = null,
         replyToMessageId: String? = null,
         replyToMessageText: String? = null,
-        expiresIn: Long? = null
+        expiresIn: Long? = null,
+        isForwarded: Boolean = false,
+        forwardOriginalSenderId: String? = null,
+        forwardOriginalSenderName: String? = null,
+        forwardHideSender: Boolean = false,
+        senderAvatarUrl: String? = null
     ): Result<Message>
 
     /**
@@ -248,6 +253,9 @@ class FirestoreChatRepositoryImpl(
             "locationData" to message.locationData,
             "replyToMessageId" to message.replyToMessageId,
             "replyToMessageText" to message.replyToMessageText?.take(500),
+            "isForwarded" to if (message.isForwarded) true else null,
+            "forwardOriginalSenderId" to message.forwardOriginalSenderId?.take(128)?.takeIf { it.isNotBlank() },
+            "forwardOriginalSenderName" to message.forwardOriginalSenderName?.take(100)?.takeIf { it.isNotBlank() },
             "timestamp" to message.createdAt,
             "expiresAt" to message.expiresIn?.let { message.createdAt + it },
             "isDelivered" to true,
@@ -375,7 +383,12 @@ class FirestoreChatRepositoryImpl(
         locationData: String?,
         replyToMessageId: String?,
         replyToMessageText: String?,
-        expiresIn: Long?
+        expiresIn: Long?,
+        isForwarded: Boolean,
+        forwardOriginalSenderId: String?,
+        forwardOriginalSenderName: String?,
+        forwardHideSender: Boolean,
+        senderAvatarUrl: String?
     ): Result<Message> = withContext(Dispatchers.IO) {
         try {
             chatAttachment(mediaType, mediaPath, audioPath, documentData, true)
@@ -398,6 +411,11 @@ class FirestoreChatRepositoryImpl(
             locationData = locationData,
             replyToMessageId = replyToMessageId,
             replyToMessageText = replyToMessageText,
+            isForwarded = isForwarded,
+            forwardOriginalSenderId = forwardOriginalSenderId,
+            forwardOriginalSenderName = forwardOriginalSenderName,
+            forwardHideSender = forwardHideSender,
+            senderAvatarUrl = senderAvatarUrl,
             timestamp = timestamp,
             expiresAt = expiresAt,
             isDelivered = false,
@@ -440,6 +458,10 @@ class FirestoreChatRepositoryImpl(
             locationData = locationData,
             replyToMessageId = replyToMessageId,
             replyToMessageText = replyToMessageText,
+            isForwarded = isForwarded,
+            forwardOriginalSenderId = forwardOriginalSenderId,
+            forwardOriginalSenderName = forwardOriginalSenderName,
+            forwardHideSender = forwardHideSender,
             expiresIn = expiresIn,
             createdAt = timestamp
         )
