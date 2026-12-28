@@ -39,14 +39,15 @@ function settings(env) {
   return { port, database, account, phone, vip, gemini };
 }
 
-function createApp({ db, auth, phone, vip, gemini, photos, origin }) {
+function createApp({ db, auth, phone, vip, gemini, photos, origin, bridgeReady = () => true }) {
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
     next();
   });
-  app.get("/healthz", (req, res) => res.json({ ok: true }));
+  app.get("/healthz", (req, res) => bridgeReady()
+    ? res.json({ ok: true }) : res.status(503).json({ ok: false }));
   installPhotos(app, { db, auth, store: photos, origin });
   const disabled = (req, res) => res.status(503).json({ error: "NOT_CONFIGURED" });
   const json = express.json({
@@ -89,11 +90,15 @@ function start(env) {
   const config = readObject(env, "KUOTEX_PHOTOS");
   const photos = config ? bucketStore(config) : null;
   const origin = env.KUOTEX_PHOTO_ORIGIN || "https://" + env.RAILWAY_PUBLIC_DOMAIN;
-  const app = createApp({ db, auth: getAuth(firebase), phone, vip, gemini, photos, origin });
+  let bridge;
+  const app = createApp({ db, auth: getAuth(firebase), phone, vip, gemini, photos, origin,
+    bridgeReady: () => !bridge || bridge.ready });
   const server = app.listen(port, "0.0.0.0", () => console.log("KuoteX API listening on port", port));
+  if (env.KUOTEX_MTP_BRIDGE === "1") bridge = require("./mtproto-bridge").attachBridge(server);
   server.requestTimeout = 540000;
   server.headersTimeout = 15000;
   const stop = () => {
+    bridge?.stop();
     stopStories?.();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 30000).unref();

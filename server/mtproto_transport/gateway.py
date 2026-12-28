@@ -28,7 +28,7 @@ from .keystore import DEFAULT_MAX_AGE_SECONDS, AuthKeyStore
 from .server import Connection, MTProtoServer, ServerConfig
 from .session_registry import SessionRegistry, UnknownAuthKey
 from .tl import (
-    REQ_DH_PARAMS, REQ_PQ_MULTI, SET_CLIENT_DH_PARAMS, Reader, Writer,
+    MSGS_ACK, REQ_DH_PARAMS, REQ_PQ_MULTI, SET_CLIENT_DH_PARAMS, Reader, Writer,
 )
 
 log = logging.getLogger("kuotex.mtproto.gateway")
@@ -146,7 +146,7 @@ class MTProtoGateway:
         if handshake.state is State.DONE and handshake.auth_key is not None:
             self._handshakes.pop(conn, None)
             try:
-                key_id = self.registry.register(
+                self.registry.register(
                     handshake.auth_key, server_salt=handshake.server_salt
                 )
             except Exception:
@@ -154,7 +154,7 @@ class MTProtoGateway:
                 conn.close()
                 raise
             self.stats.handshakes_completed += 1
-            log.info("auth_key %s created for %s", key_id, conn.peer)
+            log.info("handshake completed for %s", conn.peer)
         await conn.send(self._wrap_unencrypted(response))
 
     def _unwrap_unencrypted(self, payload: bytes) -> bytes | None:
@@ -205,14 +205,17 @@ class MTProtoGateway:
 
         # Разворачиваем контейнер, если он есть.
         try:
-            inner = crypto.parse_container(message.body)
-            items = [(mid, body) for mid, _seq, body in inner]
+            items = crypto.parse_container(message.body)
         except SecurityViolation:
-            items = [(message.msg_id, message.body)]
+            items = [(message.msg_id, message.seq_no, message.body)]
 
         acks: list[int] = []
-        for msg_id, body in items:
-            acks.append(msg_id)
+        for msg_id, seq_no, body in items:
+            # ACKs are never content-related and must not trigger another ACK.
+            if int.from_bytes(body[:4], "little") == MSGS_ACK:
+                continue
+            if seq_no & 1:
+                acks.append(msg_id)
             self.stats.messages_handled += 1
             try:
                 reply = await self.handler(session, msg_id, body)

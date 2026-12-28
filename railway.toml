@@ -1,7 +1,7 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
-watchPatterns = ["/functions/**", "/Dockerfile", "/.dockerignore", "/railway.toml"]
+watchPatterns = ["/functions/**", "/server/mtproto_transport/*.py", "/Dockerfile", "/.dockerignore", "/railway.toml"]
 
 [deploy]
 healthcheckPath = "/healthz"

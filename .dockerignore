@@ -5,6 +5,13 @@ functions/**
 !functions/package.json
 !functions/package-lock.json
 !functions/railway.js
+!functions/mtproto-bridge.js
+!server/
+server/**
+!server/mtproto_transport/
+server/mtproto_transport/**
+!server/mtproto_transport/*.py
+server/mtproto_transport/proxy.py
 !functions/photos.js
 !functions/story-push.js
 !functions/gemini.js

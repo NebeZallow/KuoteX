@@ -3,6 +3,7 @@ package com.example.data
 import kotlinx.coroutines.ensureActive
 
 import com.example.BuildConfig
+import com.example.mtproto.RailwayMtProto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -123,17 +124,23 @@ internal object RailwayPhotos {
         call(uid, Request.Builder().url("$origin/v1/photos/$path"))
 
     suspend fun update(uid: String, path: String, values: Map<String, Any>) {
-        val body = JSONObject(values).toString().toRequestBody("application/json".toMediaType())
-        call(uid, Request.Builder().url("$origin/v1/photos/$path").put(body))
+        val json = JSONObject(values).toString()
+        val body = json.toRequestBody("application/json".toMediaType())
+        call(uid, Request.Builder().url("$origin/v1/photos/$path").put(body), json)
     }
 
-    private suspend fun call(uid: String, builder: Request.Builder): JSONObject =
+    private suspend fun call(uid: String, builder: Request.Builder, json: String = ""): JSONObject =
         withContext(Dispatchers.IO) {
             for (refresh in listOf(false, true)) {
                 val token = checkUser(uid).getIdToken(refresh).await().token ?: throw PhotoFailure(401)
                 checkUser(uid)
                 val request = builder.header("Authorization", "Bearer $token").build()
-                val response = runInterruptible {
+                // Multipart uploads keep their streaming body and progress reporting.
+                val rpc = if (request.method == "GET" || request.method == "PUT") {
+                    val path = request.url.encodedPath + request.url.encodedQuery?.let { "?$it" }.orEmpty()
+                    RailwayMtProto.call(origin, uid, token, request.method, path, json)
+                } else null
+                val response = rpc ?: runInterruptible {
                     client.newCall(request).execute().use { it.code to it.body?.string().orEmpty() }
                 }
                 if (response.first == 401 && !refresh) continue

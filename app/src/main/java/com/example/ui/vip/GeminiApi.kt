@@ -3,6 +3,7 @@ package com.example.ui.vip
 import com.example.BuildConfig
 import com.example.auth.FirebaseAuthManager
 import com.example.data.apiBaseUrl
+import com.example.mtproto.RailwayMtProto
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -34,10 +35,18 @@ internal object GeminiApi {
         val user = checkNotNull(auth.currentUser?.takeUnless { it.isAnonymous })
         val token = checkNotNull(user.getIdToken(false).await().token)
         check(auth.currentUser?.uid == user.uid)
+        val origin = apiBaseUrl("", BuildConfig.KUOTEX_AI_BASE_URL)
+        val json = payload.toString()
+        val rpc = RailwayMtProto.call(origin, user.uid, token, "POST", "/ai/$action", json)
+        if (rpc != null) {
+            check(auth.currentUser?.uid == user.uid)
+            check(rpc.first in 200..299)
+            return JSONObject(rpc.second).getString("text")
+        }
         val request = Request.Builder()
-            .url(apiBaseUrl("", BuildConfig.KUOTEX_AI_BASE_URL) + "/ai/$action")
+            .url("$origin/ai/$action")
             .header("Authorization", "Bearer $token")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .post(json.toRequestBody("application/json".toMediaType()))
             .build()
         val result = suspendCancellableCoroutine<String> { continuation ->
             val call = client.newCall(request)

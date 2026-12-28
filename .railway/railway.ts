@@ -6,7 +6,7 @@ export const partial = "KuoteX";
 export default defineRailway(() => {
   const KuoteX = service("KuoteX", {
     source: github("NebeZallow/KuoteX", { branch: "main", checkSuites: false }),
-    build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile", watchPatterns: ["/functions/**", "/Dockerfile", "/.dockerignore", "/railway.toml"] },
+    build: { buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "Dockerfile", watchPatterns: ["/functions/**", "/server/mtproto_transport/*.py", "/Dockerfile", "/.dockerignore", "/railway.toml"] },
     healthcheck: "/healthz",
     healthcheckTimeout: 90,
     replicas: { "iad": 1 },
