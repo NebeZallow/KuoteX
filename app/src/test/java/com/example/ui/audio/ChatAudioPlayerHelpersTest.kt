@@ -262,4 +262,110 @@ class ChatAudioPlayerHelpersTest {
         assertTrue(ProfilePlaylistStore.decodePlaylistJson("").isEmpty())
         assertTrue(ProfilePlaylistStore.decodePlaylistJson("{invalid").isEmpty())
     }
+
+    @Test
+    fun buildsLockScreenMediaMetadataForTracksAndVoiceNotes() {
+        val fakeCover = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+        val track = ChatAudioItem(
+            messageId = "m_song",
+            chatId = "chat_channel",
+            isVoiceNote = false,
+            title = "MSG",
+            artist = "Don Toliver",
+            sourceUrl = "https://example.com/msg.mp3",
+            localUri = "",
+            storagePath = "",
+            fileName = "msg.mp3",
+            mimeType = "audio/mpeg",
+            sizeBytes = 1024L,
+            durationMs = 160_000L,
+            senderName = "Канал",
+            senderAvatarUrl = null,
+            isMe = false,
+            timestamp = 1_700_000_000_000L,
+            waveformBars = emptyList()
+        )
+        val trackMeta = AudioNotificationArtworkHelper.buildAudioMediaMetadata(
+            item = track,
+            artworkBytes = fakeCover,
+            durationMs = 160_000L
+        )
+        assertEquals("MSG", trackMeta.title.toString())
+        assertEquals("Don Toliver", trackMeta.artist.toString())
+        assertEquals(androidx.media3.common.MediaMetadata.MEDIA_TYPE_MUSIC, trackMeta.mediaType)
+        assertTrue(trackMeta.artworkData?.contentEquals(fakeCover) == true)
+        assertEquals(
+            160_000L,
+            trackMeta.extras?.getLong(AudioNotificationArtworkHelper.EXTRA_DURATION_MS)
+        )
+        assertEquals(
+            "m_song",
+            trackMeta.extras?.getString(AudioNotificationArtworkHelper.EXTRA_MESSAGE_ID)
+        )
+
+        val voice = track.copy(
+            messageId = "m_voice_bg",
+            isVoiceNote = true,
+            title = "",
+            artist = "",
+            senderName = "Максим",
+            durationMs = 17_000L
+        )
+        val voiceMeta = AudioNotificationArtworkHelper.buildAudioMediaMetadata(
+            item = voice,
+            artworkBytes = fakeCover,
+            durationMs = 17_000L
+        )
+        assertEquals("Голосовое сообщение", voiceMeta.title.toString())
+        assertEquals("Максим", voiceMeta.artist.toString())
+        assertEquals(androidx.media3.common.MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE, voiceMeta.mediaType)
+        assertEquals(
+            true,
+            voiceMeta.extras?.getBoolean(AudioNotificationArtworkHelper.EXTRA_IS_VOICE)
+        )
+    }
+
+    @Test
+    fun generatesPlaceholderArtworkBytesAndPreservesStateOnSwipeDismiss() {
+        val musicBytes = AudioNotificationArtworkHelper.cachedPlaceholderBytes(isVoiceNote = false)
+        val voiceBytes = AudioNotificationArtworkHelper.cachedPlaceholderBytes(isVoiceNote = true)
+        assertTrue(musicBytes.isNotEmpty())
+        assertTrue(voiceBytes.isNotEmpty())
+
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val engine = BackgroundAudioEngine.getInstance(ctx)
+        val item = ChatAudioItem(
+            messageId = "m_bg_test",
+            chatId = "c_bg",
+            isVoiceNote = false,
+            title = "solace",
+            artist = "SHIRO",
+            sourceUrl = "https://example.com/solace.mp3",
+            localUri = "",
+            storagePath = "",
+            fileName = "solace.mp3",
+            mimeType = "audio/mpeg",
+            sizeBytes = 2048L,
+            durationMs = 160_000L,
+            senderName = "SHIRO",
+            senderAvatarUrl = null,
+            isMe = false,
+            timestamp = 1_700_000_000_000L,
+            waveformBars = emptyList()
+        )
+        engine.updatePlaylist(listOf(item))
+        engine.setPlaybackMode(AudioPlaybackMode.REPEAT_ALL)
+        assertEquals(AudioPlaybackMode.REPEAT_ALL, engine.state.value.playbackMode)
+        assertEquals(AudioRepeatMode.ALL, engine.state.value.repeatMode)
+        assertEquals(1, engine.state.value.playlist.size)
+
+        // Swiping notification away pauses cleanly while keeping playlist state intact
+        engine.pauseAndPreserveState()
+        assertFalse(engine.state.value.isPlaying)
+        assertEquals(1, engine.state.value.playlist.size)
+
+        // Reset clean state after test
+        engine.stop()
+        assertEquals(null, engine.state.value.activeItem)
+    }
 }

@@ -142,6 +142,7 @@ dependencies {
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
+  implementation(libs.androidx.media3.session)
   implementation("androidx.media3:media3-effect:${libs.versions.media3.get()}")
   implementation("androidx.media3:media3-transformer:${libs.versions.media3.get()}")
   implementation(libs.androidx.camera.camera2)
