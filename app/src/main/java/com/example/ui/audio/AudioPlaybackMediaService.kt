@@ -6,9 +6,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaMetadata
@@ -39,6 +43,7 @@ class AudioPlaybackMediaService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var forwardingPlayer: SessionForwardingPlayer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var isForegroundPromoted = false
 
     override fun onCreate() {
         super.onCreate()
@@ -56,15 +61,7 @@ class AudioPlaybackMediaService : MediaSessionService() {
         val wrappedPlayer = SessionForwardingPlayer(engine, engine.getOrCreatePlayer())
         forwardingPlayer = wrappedPlayer
 
-        val contentIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val contentPendingIntent = PendingIntent.getActivity(
-            this,
-            SESSION_ACTIVITY_REQUEST_CODE,
-            contentIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val contentPendingIntent = createContentPendingIntent()
 
         mediaSession = MediaSession.Builder(this, wrappedPlayer)
             .setId(SESSION_ID)
@@ -80,6 +77,39 @@ class AudioPlaybackMediaService : MediaSessionService() {
         }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Satisfy Android's strict 5-second startForegroundService() contract synchronously
+        // before Media3 asynchronously builds/updates its full MediaStyle notification.
+        val action = intent?.action
+        val shouldPromote = action == ACTION_START_FOREGROUND || action == null || !isForegroundPromoted
+        if (shouldPromote) {
+            val promoted = promoteToForegroundImmediately(startId)
+            if (!promoted) {
+                return START_NOT_STICKY
+            }
+        }
+
+        val engine = BackgroundAudioEngine.getInstance(this)
+        val result = super.onStartCommand(intent, flags, startId)
+
+        val activeItem = engine.state.value.activeItem
+        val hasPlaybackIntent = engine.state.value.isPlaying || engine.state.value.isBuffering || activeItem != null
+        if (!hasPlaybackIntent && action == ACTION_START_FOREGROUND) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundPromoted = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        mediaSession?.let { session ->
+            val requireFg = engine.state.value.isPlaying || engine.state.value.isBuffering
+            serviceScope.launch {
+                onUpdateNotification(session, requireFg)
+            }
+        }
+        return result
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
     }
@@ -87,6 +117,9 @@ class AudioPlaybackMediaService : MediaSessionService() {
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
         try {
             super.onUpdateNotification(session, startInForegroundRequired)
+            if (startInForegroundRequired) {
+                isForegroundPromoted = true
+            }
         } catch (e: Exception) {
             Log.w("AudioMediaService", "Notification update skipped: ${e.message}")
         }
@@ -101,11 +134,14 @@ class AudioPlaybackMediaService : MediaSessionService() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         BackgroundAudioEngine.getInstance(this).pauseAndPreserveState()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        isForegroundPromoted = false
         stopSelf()
         super.onTimeout(startId, fgsType)
     }
 
     override fun onDestroy() {
+        isForegroundPromoted = false
         serviceScope.cancel()
         mediaSession?.run {
             release()
@@ -113,6 +149,68 @@ class AudioPlaybackMediaService : MediaSessionService() {
         }
         forwardingPlayer = null
         super.onDestroy()
+    }
+
+    private fun promoteToForegroundImmediately(startId: Int): Boolean {
+        return try {
+            val notification = buildInitialNotification()
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            isForegroundPromoted = true
+            true
+        } catch (e: Exception) {
+            Log.w("AudioMediaService", "Immediate startForeground failed: ${e.message}")
+            isForegroundPromoted = false
+            stopSelf(startId)
+            false
+        }
+    }
+
+    private fun createContentPendingIntent(): PendingIntent {
+        val contentIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            SESSION_ACTIVITY_REQUEST_CODE,
+            contentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildInitialNotification(): Notification {
+        val engine = BackgroundAudioEngine.getInstance(this)
+        val active = engine.state.value.activeItem
+        val metadata = engine.currentMetadata.value
+        val title = active?.displayTitle
+            ?: metadata.title?.toString()?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.audio_notification_channel_name)
+        val artist = active?.displayArtist
+            ?: metadata.artist?.toString()?.takeIf { it.isNotBlank() }
+            ?: getString(R.string.app_name)
+        val largeIcon = metadata.artworkData?.takeIf { it.isNotEmpty() }?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_audio_notification)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setContentIntent(createContentPendingIntent())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
+        return builder.build()
     }
 
     private fun createNotificationChannel() {
@@ -244,10 +342,13 @@ class AudioPlaybackMediaService : MediaSessionService() {
         const val CHANNEL_ID = "kuotex_audio_playback"
         const val NOTIFICATION_ID = 4105
         const val SESSION_ID = "kuotex_audio_media_session"
+        const val ACTION_START_FOREGROUND = "com.example.ui.audio.ACTION_START_FOREGROUND"
         private const val SESSION_ACTIVITY_REQUEST_CODE = 4105
 
         fun ensureStarted(context: Context) {
-            val intent = Intent(context, AudioPlaybackMediaService::class.java)
+            val intent = Intent(context, AudioPlaybackMediaService::class.java).apply {
+                action = ACTION_START_FOREGROUND
+            }
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (e: Exception) {
