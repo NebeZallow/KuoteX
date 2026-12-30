@@ -683,7 +683,7 @@ fun CompactAudioPlayerSheet(
                                 if (isInProfile) {
                                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                                     DropdownMenuItem(
-                                        text = { Text("Удалить из профиля", color = Color(0xFFFF6B6B), fontSize = 15.sp) },
+                                        text = { Text("Убрать из профиля", color = Color(0xFFFF6B6B), fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = Icons.Filled.DeleteOutline,
@@ -702,7 +702,7 @@ fun CompactAudioPlayerSheet(
                                                     controller.stop()
                                                 }
                                             }
-                                            Toast.makeText(context, "Удалено из профиля", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Убрано из профиля", Toast.LENGTH_SHORT).show()
                                         },
                                         modifier = Modifier.testTag("audio_more_remove_profile")
                                     )

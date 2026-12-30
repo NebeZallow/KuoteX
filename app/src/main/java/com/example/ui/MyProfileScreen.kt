@@ -124,6 +124,12 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
     var showStoryArchive by remember { mutableStateOf(false) }
     var selectedProfileStory by remember { mutableStateOf<com.example.data.story.StoryRecord?>(null) }
     var showRatingSheet by remember { mutableStateOf(false) }
+    var showProfilePlaylistSheet by remember { mutableStateOf(false) }
+    val profileAudioPlayer = com.example.ui.audio.rememberChatAudioPlayerController(chatId = "my_profile")
+    val profilePlaylistTracks by com.example.ui.audio.ProfilePlaylistStore.tracks.collectAsStateWithLifecycle()
+    LaunchedEffect(activeAccount.id) {
+        com.example.ui.audio.ProfilePlaylistStore.ensureLoaded(context, activeAccount.id)
+    }
 
     val ownRatingState by remember(activeAccount.id) {
         viewModel.observeUserRating(userId = activeAccount.id, isOwnProfile = true)
@@ -304,6 +310,13 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Плейлист профиля") },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showProfilePlaylistSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Архив историй") },
                                 onClick = { showMoreMenu = false; showStoryArchive = true }
                             )
@@ -417,6 +430,12 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                         )
                     }
                 }
+            )
+
+            com.example.ui.audio.ProfileMusicBar(
+                tracks = profilePlaylistTracks,
+                controller = profileAudioPlayer,
+                onOpenPlaylist = { showProfilePlaylistSheet = true }
             )
 
             LazyColumn(
@@ -702,6 +721,16 @@ fun MyProfileScreen(viewModel: AppViewModel, navController: NavController) {
                 isOwnProfile = true,
                 ratingState = ownRatingState,
                 onDismiss = { showRatingSheet = false }
+            )
+        }
+
+        if (showProfilePlaylistSheet) {
+            com.example.ui.audio.CompactAudioPlayerSheet(
+                controller = profileAudioPlayer,
+                onDismiss = { showProfilePlaylistSheet = false },
+                accountId = activeAccount.id,
+                onForwardTrack = null,
+                showJumpToChat = false
             )
         }
 

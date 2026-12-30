@@ -17,11 +17,13 @@ import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -60,6 +62,8 @@ fun AudioContextMenuOverlay(
     onTogglePin: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onDelete: () -> Unit,
+    isInProfile: Boolean = false,
+    onToggleProfileTrack: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var expandedReactions by remember(message.id) { mutableStateOf(false) }
@@ -217,6 +221,18 @@ fun AudioContextMenuOverlay(
                                     onDismiss()
                                 }
                             )
+                            if (onToggleProfileTrack != null) {
+                                AudioMenuActionRow(
+                                    icon = if (isInProfile) Icons.Filled.DeleteOutline else Icons.Filled.PlaylistAdd,
+                                    label = if (isInProfile) "Убрать из профиля" else "Сохранить в профиль",
+                                    tint = if (isInProfile) Color(0xFFFF6B6B) else Color(0xFF6EA0FF),
+                                    testTag = if (isInProfile) "audio_action_remove_profile" else "audio_action_save_profile",
+                                    onClick = {
+                                        onToggleProfileTrack()
+                                        onDismiss()
+                                    }
+                                )
+                            }
                             if (canForward) {
                                 AudioMenuActionRow(
                                     icon = Icons.AutoMirrored.Filled.Forward,
@@ -298,6 +314,8 @@ fun AudioQuickActionSheet(
     onForward: () -> Unit,
     onShare: () -> Unit,
     onShowInChat: () -> Unit,
+    isInProfile: Boolean = false,
+    onToggleProfileTrack: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -351,6 +369,18 @@ fun AudioQuickActionSheet(
                     onDismiss()
                 }
             )
+            if (onToggleProfileTrack != null) {
+                AudioMenuActionRow(
+                    icon = if (isInProfile) Icons.Filled.DeleteOutline else Icons.Filled.PlaylistAdd,
+                    label = if (isInProfile) "Убрать из профиля" else "Сохранить в профиль",
+                    tint = if (isInProfile) Color(0xFFFF6B6B) else Color(0xFF6EA0FF),
+                    testTag = if (isInProfile) "audio_quick_remove_profile" else "audio_quick_save_profile",
+                    onClick = {
+                        onToggleProfileTrack()
+                        onDismiss()
+                    }
+                )
+            }
             if (canForward) {
                 AudioMenuActionRow(
                     icon = Icons.AutoMirrored.Filled.Forward,

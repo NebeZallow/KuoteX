@@ -382,4 +382,28 @@ class ChatAudioPlayerHelpersTest {
         assertTrue(AudioPlaybackMediaService.NOTIFICATION_ID > 0)
         assertTrue(AudioPlaybackMediaService.CHANNEL_ID.isNotBlank())
     }
+
+    @Test
+    fun formatsProfileMusicBarLabelLikeTelegram() {
+        val withArtist = ProfilePlaylistTrack(
+            id = "p1",
+            title = "Rock'n'Roll Queen.mp3",
+            artist = "The Subways"
+        )
+        assertEquals("The Subways - Rock'n'Roll Queen.mp3", formatProfileMusicLabel(withArtist))
+
+        val unknownArtist = ProfilePlaylistTrack(
+            id = "p2",
+            title = "Мастер и Маргарита (minus).mp3",
+            artist = "<unknown>"
+        )
+        assertEquals("Мастер и Маргарита (minus).mp3", formatProfileMusicLabel(unknownArtist))
+
+        val blankArtist = ProfilePlaylistTrack(
+            id = "p3",
+            title = "solace",
+            artist = "   "
+        )
+        assertEquals("solace", formatProfileMusicLabel(blankArtist))
+    }
 }

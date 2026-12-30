@@ -705,6 +705,10 @@ fun ChatScreen(
         pauseAudioRef.value = { audioPlayer.pause() }
     }
     val audioPlayerState by audioPlayer.state.collectAsStateWithLifecycle()
+    val profilePlaylistTracks by com.example.ui.audio.ProfilePlaylistStore.tracks.collectAsStateWithLifecycle()
+    LaunchedEffect(activeAccount?.id) {
+        com.example.ui.audio.ProfilePlaylistStore.ensureLoaded(context, activeAccount?.id)
+    }
     val jumpToChatMessage: (String) -> Unit = { targetId ->
         val idx = timelineEntries.indexOfFirst { entry ->
             when (entry) {
@@ -6914,10 +6918,40 @@ fun ChatScreen(
         }
         audioQuickMenuTarget?.let { targetItem ->
             val targetMessage = messages.find { it.id == targetItem.messageId }
+            val isInProfile = !targetItem.isVoiceNote && profilePlaylistTracks.any { track ->
+                track.id == targetItem.messageId.removePrefix("profile_") ||
+                    (targetItem.localUri.isNotBlank() && track.localUri == targetItem.localUri) ||
+                    (targetItem.sourceUrl.isNotBlank() && track.sourceUrl == targetItem.sourceUrl)
+            }
             com.example.ui.audio.AudioQuickActionSheet(
                 item = targetItem,
                 canForward = targetMessage != null && !chat.isSecret && !isCopyingRestricted,
                 showJumpToChat = showCompactAudioSheet,
+                isInProfile = isInProfile,
+                onToggleProfileTrack = if (!targetItem.isVoiceNote) {
+                    {
+                        if (isInProfile) {
+                            com.example.ui.audio.ProfilePlaylistStore.removeTrack(
+                                context,
+                                activeAccount?.id,
+                                targetItem.messageId
+                            )
+                            android.widget.Toast.makeText(context, "Убрано из профиля", android.widget.Toast.LENGTH_SHORT).show()
+                        } else {
+                            val newTrack = com.example.ui.audio.ProfilePlaylistTrack.fromChatAudioItem(targetItem)
+                            val added = com.example.ui.audio.ProfilePlaylistStore.addTrack(
+                                context,
+                                activeAccount?.id,
+                                newTrack
+                            )
+                            android.widget.Toast.makeText(
+                                context,
+                                if (added) "Сохранено в профиль" else "Трек уже в профиле",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } else null,
                 onSaveToMusic = {
                     coroutineScope.launch {
                         val saved = com.example.ui.audio.saveAudioToMusic(context.applicationContext, targetItem)
@@ -6967,11 +7001,41 @@ fun ChatScreen(
                 isMe = liveIsMe,
                 senderAvatarUrl = liveMsg.senderAvatarUrl
             )
+            val isCtxInProfile = audioItem != null && !audioItem.isVoiceNote && profilePlaylistTracks.any { track ->
+                track.id == audioItem.messageId.removePrefix("profile_") ||
+                    (audioItem.localUri.isNotBlank() && track.localUri == audioItem.localUri) ||
+                    (audioItem.sourceUrl.isNotBlank() && track.sourceUrl == audioItem.sourceUrl)
+            }
             Box(modifier = Modifier.fillMaxSize().zIndex(28f)) {
                 com.example.ui.audio.AudioContextMenuOverlay(
                     message = liveMsg,
                     isMe = liveIsMe,
                     canForward = !chat.isSecret && !isCopyingRestricted,
+                    isInProfile = isCtxInProfile,
+                    onToggleProfileTrack = if (audioItem != null && !audioItem.isVoiceNote) {
+                        {
+                            if (isCtxInProfile) {
+                                com.example.ui.audio.ProfilePlaylistStore.removeTrack(
+                                    context,
+                                    activeAccount?.id,
+                                    audioItem.messageId
+                                )
+                                android.widget.Toast.makeText(context, "Убрано из профиля", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                val newTrack = com.example.ui.audio.ProfilePlaylistTrack.fromChatAudioItem(audioItem)
+                                val added = com.example.ui.audio.ProfilePlaylistStore.addTrack(
+                                    context,
+                                    activeAccount?.id,
+                                    newTrack
+                                )
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (added) "Сохранено в профиль" else "Трек уже в профиле",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    } else null,
                     onReact = { emoji -> viewModel.reactTo(liveMsg, emoji) },
                     onReply = { startInChatReply(liveMsg) },
                     onSaveToMusic = {

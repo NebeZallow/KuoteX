@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Message
 import androidx.compose.material.icons.filled.MoreVert
@@ -268,6 +269,14 @@ fun ProfileScreen(
     var selectedGiftDetail by remember { mutableStateOf<PinnedGift?>(null) }
     var selectedCollectibleDetail by remember { mutableStateOf<CollectibleGift?>(null) }
     var showRatingSheet by remember { mutableStateOf(false) }
+    var showProfilePlaylistSheet by remember { mutableStateOf(false) }
+    val profileAudioPlayer = com.example.ui.audio.rememberChatAudioPlayerController(chatId = "profile_$userId")
+    val profilePlaylistTracks by com.example.ui.audio.ProfilePlaylistStore.tracks.collectAsStateWithLifecycle()
+    LaunchedEffect(activeAccount?.id, isMe) {
+        if (isMe) {
+            com.example.ui.audio.ProfilePlaylistStore.ensureLoaded(context, activeAccount?.id)
+        }
+    }
     var showOptionsMenu by remember(activeAccount?.id, userId) { mutableStateOf(false) }
     val isMuted = chat.isMuted
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
@@ -567,6 +576,14 @@ fun ProfileScreen(
                                     )
                                 }
                             )
+                            if (isMe) DropdownMenuItem(
+                                text = { Text("Плейлист профиля", color = MaterialTheme.colorScheme.onSurface) },
+                                leadingIcon = { Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    showProfilePlaylistSheet = true
+                                }
+                            )
                             if (canManageContact) {
                                 if (username != null) DropdownMenuItem(
                                     text = { Text("Поделиться контактом", color = MaterialTheme.colorScheme.onSurface) },
@@ -785,6 +802,14 @@ fun ProfileScreen(
                     }
                 }
             )
+
+            if (isMe) {
+                com.example.ui.audio.ProfileMusicBar(
+                    tracks = profilePlaylistTracks,
+                    controller = profileAudioPlayer,
+                    onOpenPlaylist = { showProfilePlaylistSheet = true }
+                )
+            }
 
             LazyColumn(
                 state = listState,
@@ -1093,6 +1118,16 @@ fun ProfileScreen(
             isOwnProfile = isMe,
             ratingState = profileRatingState,
             onDismiss = { showRatingSheet = false }
+        )
+    }
+
+    if (showProfilePlaylistSheet && isMe) {
+        com.example.ui.audio.CompactAudioPlayerSheet(
+            controller = profileAudioPlayer,
+            onDismiss = { showProfilePlaylistSheet = false },
+            accountId = activeAccount?.id,
+            onForwardTrack = null,
+            showJumpToChat = false
         )
     }
 }
