@@ -442,9 +442,11 @@ class BackgroundAudioEngine private constructor(private val appContext: Context)
         refreshNotificationArtwork(item, resolvedArtworkUri(item))
         resolveArtworkIfNeeded(item)
 
-        // Prepare the shared player instance without starting foreground until playWhenReady is set
+        // Prepare the shared player and show the MediaStyle shade/lock-screen card immediately.
+        // AudioPlaybackMediaService promotes synchronously in onStartCommand so async buffering is safe.
         val exo = getOrCreatePlayer()
         exo.pause()
+        AudioPlaybackMediaService.ensureStarted(appContext)
 
         loadJob = scope.launch {
             val directContentUri = item.localUri.takeIf { it.startsWith("content://") }?.let {

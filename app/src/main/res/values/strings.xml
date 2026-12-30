@@ -15,4 +15,8 @@
     <string name="audio_notification_channel_name">Аудиоплеер</string>
     <string name="audio_notification_channel_desc">Фоновое воспроизведение треков, плейлиста и голосовых сообщений</string>
     <string name="audio_voice_note_title">Голосовое сообщение</string>
+    <string name="audio_action_previous">Предыдущий трек</string>
+    <string name="audio_action_play">Воспроизвести</string>
+    <string name="audio_action_pause">Пауза</string>
+    <string name="audio_action_next">Следующий трек</string>
 </resources>

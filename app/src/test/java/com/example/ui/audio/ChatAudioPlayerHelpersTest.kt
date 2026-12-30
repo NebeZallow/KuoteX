@@ -368,4 +368,18 @@ class ChatAudioPlayerHelpersTest {
         engine.stop()
         assertEquals(null, engine.state.value.activeItem)
     }
+
+    @Test
+    fun definesDistinctMediaNotificationActionsForShadeControls() {
+        val actions = setOf(
+            AudioPlaybackMediaService.ACTION_START_FOREGROUND,
+            AudioPlaybackMediaService.ACTION_PREVIOUS,
+            AudioPlaybackMediaService.ACTION_PLAY_PAUSE,
+            AudioPlaybackMediaService.ACTION_NEXT,
+            AudioPlaybackMediaService.ACTION_DISMISS
+        )
+        assertEquals(5, actions.size)
+        assertTrue(AudioPlaybackMediaService.NOTIFICATION_ID > 0)
+        assertTrue(AudioPlaybackMediaService.CHANNEL_ID.isNotBlank())
+    }
 }
