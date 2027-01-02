@@ -439,7 +439,13 @@ fun MainAppNavigation(
                     WindowInsets.ime.getBottom(LocalDensity.current) == 0
 
                 LaunchedEffect(currentRoute) {
-                    isThemeBgPaused = currentRoute != null && currentRoute != AppDestinations.CHAT_LIST
+                    if (currentRoute != null && currentRoute != AppDestinations.CHAT_LIST) {
+                        isThemeBgPaused = true
+                    } else {
+                        // Let the pop/slide transition finish smoothly before resuming heavy particle canvases
+                        kotlinx.coroutines.delay(300L)
+                        isThemeBgPaused = false
+                    }
                 }
 
                 // Firebase Analytics: Track Screen Transitions
@@ -529,15 +535,29 @@ fun MainAppNavigation(
                             onCreateGroupClick = { showCreateGroupDialog = true },
                             onCreateChannelClick = { showCreateChannelDialog = true }
                         )
-                        if (showSections && fullRoute != null) {
-                            val inbox by viewModel.chats.collectAsStateWithLifecycle()
-                            val unread = remember(inbox) {
-                                inbox.sumOf { if (it.isArchived || it.isBlocked || it.isMuted) 0 else it.unreadCount }
-                            }
-                            val photo = activeAccount?.let {
-                                rememberAccountPhotos(it.id, it.profilePicUrl, thumbnail = true).firstOrNull()
-                            }
-                            KuoteXNavigation(fullRoute, unread, photo) { target ->
+                        val navInbox by viewModel.chats.collectAsStateWithLifecycle()
+                        val navUnread = remember(navInbox) {
+                            navInbox.sumOf { if (it.isArchived || it.isBlocked || it.isMuted) 0 else it.unreadCount }
+                        }
+                        val navPhoto = activeAccount?.let {
+                            rememberAccountPhotos(it.id, it.profilePicUrl, thumbnail = true).firstOrNull()
+                        }
+                        var lastSectionRoute by remember { mutableStateOf(AppDestinations.CHAT_LIST) }
+                        if (fullRoute != null && isMainSection(fullRoute)) {
+                            lastSectionRoute = fullRoute
+                        }
+                        AnimatedVisibility(
+                            visible = showSections && fullRoute != null,
+                            enter = expandVertically(
+                                expandFrom = Alignment.Bottom,
+                                animationSpec = tween(220, easing = FastOutSlowInEasing)
+                            ) + fadeIn(tween(180)),
+                            exit = shrinkVertically(
+                                shrinkTowards = Alignment.Bottom,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing)
+                            ) + fadeOut(tween(140))
+                        ) {
+                            KuoteXNavigation(lastSectionRoute, navUnread, navPhoto) { target ->
                                 mainNavController.navigateToTopLevel(target)
                             }
                         }
@@ -1778,6 +1798,22 @@ fun ChatListScreen(
         }
         }
 
+        val unreadCountsByTab = remember(chats, tabs) {
+            val activeChats = chats.filter { !it.isArchived && !it.isBlocked }
+            val map = HashMap<String, Int>(tabs.size)
+            for (tabItem in tabs) {
+                map[tabItem.key] = when (tabItem) {
+                    is ChatTabItem.All -> activeChats.sumOf { it.unreadCount }
+                    is ChatTabItem.Personal -> activeChats.sumOf { if (!it.isGroup && !it.isChannel && !it.isBot) it.unreadCount else 0 }
+                    is ChatTabItem.Groups -> activeChats.sumOf { if (it.isGroup) it.unreadCount else 0 }
+                    is ChatTabItem.Channels -> activeChats.sumOf { if (it.isChannel) it.unreadCount else 0 }
+                    is ChatTabItem.Bots -> activeChats.sumOf { if (it.isBot) it.unreadCount else 0 }
+                    is ChatTabItem.Custom -> activeChats.sumOf { if (tabItem.folder.matches(it)) it.unreadCount else 0 }
+                }
+            }
+            map
+        }
+
         ScrollableTabRow(
             selectedTabIndex = safeTabIndex,
             containerColor = Color.Transparent,
@@ -1797,16 +1833,7 @@ fun ChatListScreen(
                     is ChatTabItem.Bots -> "Боты"
                     is ChatTabItem.Custom -> tabItem.title
                 }
-                val tabUnreadCount = remember(chats, tabItem) {
-                    when (tabItem) {
-                        is ChatTabItem.All -> chats.filter { !it.isArchived && !it.isBlocked }.sumOf { it.unreadCount }
-                        is ChatTabItem.Personal -> chats.filter { !it.isGroup && !it.isChannel && !it.isBot && !it.isArchived && !it.isBlocked }.sumOf { it.unreadCount }
-                        is ChatTabItem.Groups -> chats.filter { it.isGroup && !it.isArchived && !it.isBlocked }.sumOf { it.unreadCount }
-                        is ChatTabItem.Channels -> chats.filter { it.isChannel && !it.isArchived && !it.isBlocked }.sumOf { it.unreadCount }
-                        is ChatTabItem.Bots -> chats.filter { it.isBot && !it.isArchived && !it.isBlocked }.sumOf { it.unreadCount }
-                        is ChatTabItem.Custom -> chats.filter { !it.isArchived && !it.isBlocked && tabItem.folder.matches(it) }.sumOf { it.unreadCount }
-                    }
-                }
+                val tabUnreadCount = unreadCountsByTab[tabItem.key] ?: 0
 
                 val isPressing = pressingTabIndex == index
                 val tabScale by animateFloatAsState(
@@ -1976,9 +2003,13 @@ fun ChatListScreen(
             onOpenExpandedPlayer = { showProfilePlaylistSheet = true }
         )
 
+        val archivedCount = remember(chats) { chats.count { it.isArchived && !it.isBlocked } }
+        val emptySearchResults = remember { DatabaseSearchResults() }
+
         HorizontalPager(
             state = pagerState,
             key = { tabs[it].key },
+            beyondViewportPageCount = 1,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -2007,11 +2038,10 @@ fun ChatListScreen(
                 )
             }
 
-            val emptySearchResults = remember { DatabaseSearchResults() }
-            val searchFlow = remember(pageQuery, pageTab) {
-                if (pageQuery.isBlank()) {
-                    kotlinx.coroutines.flow.flowOf(emptySearchResults)
-                } else {
+            val pageDbSearchResults: DatabaseSearchResults = if (pageQuery.isBlank()) {
+                emptySearchResults
+            } else {
+                val searchFlow = remember(pageQuery, pageTab) {
                     val searchCategoryIndex = when (pageTab) {
                         is ChatTabItem.All -> 0
                         is ChatTabItem.Personal -> 1
@@ -2022,19 +2052,18 @@ fun ChatListScreen(
                     }
                     viewModel.searchDatabase(pageQuery, searchCategoryIndex)
                 }
-            }
-            val pageDbSearchResults by key(searchFlow) {
-                val searchingPeople = pageQuery.trim().removePrefix("@").isNotBlank() &&
-                    (pageTab is ChatTabItem.All || pageTab is ChatTabItem.Personal || pageTab is ChatTabItem.Custom)
-                searchFlow.collectAsStateWithLifecycle(
-                    initialValue = if (searchingPeople) DatabaseSearchResults(directoryStatus = DirectoryStatus.LOADING)
-                    else emptySearchResults
-                )
+                val collected by key(searchFlow) {
+                    val searchingPeople = pageQuery.trim().removePrefix("@").isNotBlank() &&
+                        (pageTab is ChatTabItem.All || pageTab is ChatTabItem.Personal || pageTab is ChatTabItem.Custom)
+                    searchFlow.collectAsStateWithLifecycle(
+                        initialValue = if (searchingPeople) DatabaseSearchResults(directoryStatus = DirectoryStatus.LOADING)
+                        else emptySearchResults
+                    )
+                }
+                collected
             }
 
             val pageListState = tabListStates[page]
-
-            val archivedCount = remember(chats) { chats.count { it.isArchived && !it.isBlocked } }
 
             Box(
                 modifier = Modifier

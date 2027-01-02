@@ -320,12 +320,10 @@ fun MainAppNavGraph(
         navController = navController,
         startDestination = AppDestinations.CHAT_LIST,
         modifier = modifier,
-        // Destinations share a transparent wallpaper. Cross-fading them exposes both
-        // toolbars and both sets of click targets for the duration of the transition.
-        enterTransition = { EnterTransition.None },
-        exitTransition = { ExitTransition.None },
-        popEnterTransition = { EnterTransition.None },
-        popExitTransition = { ExitTransition.None }
+        enterTransition = { kuoteXEnterTransition() },
+        exitTransition = { kuoteXExitTransition() },
+        popEnterTransition = { kuoteXPopEnterTransition() },
+        popExitTransition = { kuoteXPopExitTransition() }
     ) {
         composable(AppDestinations.CHAT_LIST) {
             ChatListScreen(

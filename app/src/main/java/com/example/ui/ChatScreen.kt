@@ -340,9 +340,12 @@ fun ChatScreen(
         }
     }
 
+    var lastPersistedDraft by remember(chatId) { mutableStateOf<String?>(null) }
+
     // Load persisted draft from Room database on entering chat
     androidx.compose.runtime.LaunchedEffect(chatId) {
         val savedDraft = viewModel.getDraft(chatId, chatOwner)
+        lastPersistedDraft = savedDraft?.takeIf { it.isNotBlank() }
         if (!savedDraft.isNullOrBlank() && inputText.isEmpty()) {
             inputText = savedDraft
         }
@@ -372,11 +375,15 @@ fun ChatScreen(
     DisposableEffect(chatId) {
         onDispose {
             if (typingSent) viewModel.setTyping(chatId, false)
-            // Persist unsent draft locally in Room when navigating away
-            if (currentInputText.isNotBlank()) {
-                viewModel.saveDraft(chatId, currentInputText, chatOwner)
-            } else if (draftReady) {
-                viewModel.clearDraft(chatId, chatOwner)
+            // Only write to Room when the draft actually changed, avoiding main-thread/flow churn on exit
+            val normalizedDraft = currentInputText.takeIf { it.isNotBlank() }
+            if (draftReady && normalizedDraft != lastPersistedDraft) {
+                if (normalizedDraft != null) {
+                    viewModel.saveDraft(chatId, normalizedDraft, chatOwner)
+                } else {
+                    viewModel.clearDraft(chatId, chatOwner)
+                }
+                lastPersistedDraft = normalizedDraft
             }
         }
     }
@@ -384,11 +391,15 @@ fun ChatScreen(
     // Auto-save draft changes to Room database with debouncing
     LaunchedEffect(chatId, inputText, draftReady) {
         if (!draftReady) return@LaunchedEffect
-        if (inputText.isNotBlank()) {
+        val normalizedDraft = inputText.takeIf { it.isNotBlank() }
+        if (normalizedDraft == lastPersistedDraft) return@LaunchedEffect
+        if (normalizedDraft != null) {
             kotlinx.coroutines.delay(350L)
-            viewModel.saveDraft(chatId, inputText, chatOwner)
+            viewModel.saveDraft(chatId, normalizedDraft, chatOwner)
+            lastPersistedDraft = normalizedDraft
         } else {
             viewModel.clearDraft(chatId, chatOwner)
+            lastPersistedDraft = null
         }
     }
 
@@ -709,6 +720,18 @@ fun ChatScreen(
     LaunchedEffect(activeAccount?.id) {
         com.example.ui.audio.ProfilePlaylistStore.ensureLoaded(context, activeAccount?.id)
     }
+    val allRegisteredUsers by viewModel.registeredUsers.collectAsStateWithLifecycle()
+    val peerRegisteredUser = remember(allRegisteredUsers, peerId) {
+        peerId?.let { id -> allRegisteredUsers.firstOrNull { it.id == id } }
+    }
+    val lastIncomingPeerMessage = remember(messages, peerId, chatId) {
+        if (peerId == null) null
+        else messages.lastOrNull { it.senderId == peerId && it.chatId == chatId }
+    }
+    val isEligibleDirectPeer = chatOwner != null && peerId != null && peerId != chatOwner &&
+        !chat.isGroup && !chat.isChannel && !chat.isBot && !chat.isBlocked && !chat.isSecret
+    val showPeerNotInContactsCard = isEligibleDirectPeer &&
+        !chat.isContact && !chat.isActionMenuDismissed && !isSearchMode && lastIncomingPeerMessage != null
     val jumpToChatMessage: (String) -> Unit = { targetId ->
         val idx = timelineEntries.indexOfFirst { entry ->
             when (entry) {
@@ -717,7 +740,8 @@ fun ChatScreen(
             }
         }
         if (idx >= 0) {
-            val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
+            val headerOffset = (if (hasMoreMessages && !isSearchMode) 1 else 0) +
+                (if (showPeerNotInContactsCard) 1 else 0)
             coroutineScope.launch {
                 listState.animateScrollToItem(idx + headerOffset)
             }
@@ -1632,13 +1656,37 @@ fun ChatScreen(
                         }
                     }
                 } else if (chat.isBlocked) {
-                    Surface(modifier = Modifier.fillMaxWidth().padding(16.dp), color = Color.Transparent) {
-                        Text(
-                            "You blocked this user.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally)
-                        )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Вы заблокировали этого пользователя.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    viewModel.unblockUser(chat.id)
+                                    android.widget.Toast.makeText(context, "Пользователь разблокирован", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.testTag("chat_unblock_user_button")
+                            ) {
+                                Text("Разблокировать")
+                            }
+                        }
                     }
                 } else if (chat.isChannel && !isChannelOrGroupAdmin) {
                     Surface(
@@ -3856,7 +3904,8 @@ fun ChatScreen(
                         }
                     }
                     if (targetEntryIndex != -1) {
-                        val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
+                        val headerOffset = (if (hasMoreMessages && !isSearchMode) 1 else 0) +
+                            (if (showPeerNotInContactsCard) 1 else 0)
                         coroutineScope.launch {
                             listState.animateScrollToItem(targetEntryIndex + headerOffset)
                         }
@@ -4146,11 +4195,20 @@ fun ChatScreen(
                     }
                 }
             }
-            if (chatOwner != null && peerId != null && peerId != chatOwner && !chat.isGroup &&
-                !chat.isChannel && !chat.isBot && !chat.isBlocked && !chat.isSecret) {
+            if (isEligibleDirectPeer) {
                 com.example.ui.contacts.DirectContactBanner(
-                    viewModel, chat, chatOwner, peerId, headerName, expiresIn, chatError,
-                    hasIncoming = messages.any { it.senderId == peerId && it.chatId == chatId }
+                    viewModel = viewModel,
+                    chat = chat,
+                    ownerId = chatOwner!!,
+                    peerId = peerId!!,
+                    peerName = headerName,
+                    expiresIn = expiresIn,
+                    chatError = chatError,
+                    hasIncoming = lastIncomingPeerMessage != null,
+                    peerUsername = peerRegisteredUser?.username.orEmpty(),
+                    lastIncomingMessageId = lastIncomingPeerMessage?.id,
+                    lastIncomingMessageText = lastIncomingPeerMessage?.text,
+                    onChatDeleted = triggerSmoothBack
                 )
             }
             ConversationToolsBar(vipChat, vipPrefs, vipPeer, privateProtection)
@@ -4175,7 +4233,8 @@ fun ChatScreen(
                     }
                 }
                 if (entryIndex >= 0) {
-                    val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
+                    val headerOffset = (if (hasMoreMessages && !isSearchMode) 1 else 0) +
+                        (if (showPeerNotInContactsCard) 1 else 0)
                     coroutineScope.launch {
                         listState.animateScrollToItem(entryIndex + headerOffset)
                     }
@@ -4313,7 +4372,8 @@ fun ChatScreen(
             // Smart scroll handling for initial load, new messages, and prepending paginated history
             LaunchedEffect(messages.size, timelineEntries.size) {
                 if (timelineEntries.isNotEmpty()) {
-                    val headerOffset = if (hasMoreMessages && !isSearchMode) 1 else 0
+                    val headerOffset = (if (hasMoreMessages && !isSearchMode) 1 else 0) +
+                        (if (showPeerNotInContactsCard) 1 else 0)
                     val bottomIndex = (timelineEntries.size - 1 + headerOffset).coerceAtLeast(0)
                     if (!positioned) {
                         listState.scrollToItem(bottomIndex)
@@ -4481,6 +4541,16 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                    if (showPeerNotInContactsCard) {
+                        item(key = "peer_not_in_contacts_card", contentType = "peer_info_card") {
+                            com.example.ui.contacts.PeerNotInContactsCard(
+                                displayName = headerName,
+                                phoneNumber = peerRegisteredUser?.phoneNumber,
+                                registeredTimestamp = peerRegisteredUser?.registeredTimestamp,
+                                isOfficial = peerRegisteredUser?.isAdmin == true
+                            )
                         }
                     }
                     items(
